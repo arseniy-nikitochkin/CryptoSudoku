@@ -674,9 +674,20 @@ A solver commits at any time and may reveal once the commitment is older than a 
 
 The solver proves "I know a valid solution, and this proof is bound to my wallet" without revealing the solution. The program verifies a Groth16 proof.
 
-- **For.** The only design that meets the brief literally under its threat assumption: one transaction, instant payout, close after the Nth winner. The solution never becomes public, and a proof cannot be reused by another wallet. On-chain verification is affordable; the `groth16-solana` library reports about 80,000 to 110,000 compute units for 1 to 8 public inputs.
-- **Against.** A circuit per board size. A setup ceremony per circuit, and a compromised setup lets an attacker forge proofs and take the pool. Proof generation in the browser and again in the Rust SDK. Much harder to review than account checks.
-- **Why rejected.** Cost and risk are out of proportion for a first version. It is the upgrade path if instant payout becomes a requirement.
+- **For.**
+  - The only design that meets the brief literally under its threat assumption: one transaction, instant payout, close after the Nth winner.
+  - The solution never becomes public, and a proof cannot be reused by another wallet. There is no reveal phase, so no waiting for a commit deadline, no missed reveals (12.3) and no leak between bounties that share a puzzle.
+  - On-chain verification is affordable; the `groth16-solana` library reports about 80,000 to 110,000 compute units for 1 to 8 public inputs.
+- **Against.**
+  - **Setup secret.** Groth16 needs a setup per circuit, and the setup uses secret random values. Whoever keeps them can forge a proof without a solution and drain every bounty of that board size. Nobody can verify that the values were destroyed. Unlike an upgrade authority, this power cannot be revoked or seen on-chain. The defence is a ceremony with several independent participants, repeated after every circuit change.
+  - **Missing constraint.** The sudoku rules must be restated as equations, and a proof covers only what the equations pin down. One missing equation lets a non-solution pass. For example, checking that a row sums to 45 and multiplies to 362,880 accepts `1,2,4,4,4,5,7,9,9`. Tests with honest inputs still pass, so the flaw stays silent until someone exploits it. Finding such flaws is specialist review work.
+  - **A circuit per board size.** A circuit has a fixed size, so 4x4, 9x9 and 16x16 each need their own circuit, setup and verifying key.
+  - **Two provers.** Both SDKs submit solutions, so proof generation is built twice, in the browser and in Rust, with identical encodings. Each client ships circuit files and proving keys.
+  - **A second kind of code.** The circuits sit next to the program, whether written in a circuit language or with a Rust library. Review effort moves from account security, which the brief's review focuses on, to cryptography.
+- **Does not fix.** One person using several wallets, or a creator who solves their own puzzle (12.2).
+- **Why rejected.** The weaknesses left in commit-reveal are bounded and testable: a payout is delayed, or a solver loses their own prize by missing the reveal window or being crowded out of it (12.3, 12.4). The failures this design adds are total and silent: a leaked setup secret or a missing constraint lets an outsider take every pool, and ordinary tests show neither. That is the wrong trade for a first version. It is the upgrade path if instant payout becomes a requirement (13.1).
+
+**Variant: zkVM.** The check is written as ordinary Rust, and a zero-knowledge virtual machine proves that it ran. That removes the hand-written circuits and the missing-constraint risk. Verifiers for such proofs exist on Solana (`sp1-solana`). It is rejected on one requirement: solvers submit from the browser (R10), and a proof small enough for a Solana transaction has to be produced on a server-class machine. For SP1, published figures for that step range from about 32 GB to 128 GB of memory, depending on the version. The app has no backend (11.9), and handing the solution to an outside proving service means trusting it not to claim the prize itself. Proving time, service cost and the verifier's compute cost were not checked.
 
 ### 11.5 Wrapped SOL only
 
