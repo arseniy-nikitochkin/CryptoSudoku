@@ -2,9 +2,9 @@
 
 - Status: draft
 - Date: 2026-12-04
-- Sources: the [project brief](https://claude.ai/artifact/UKg7H941vBarLceymBTkVT) and the [Solana on-chain learning plan](https://claude.ai/artifact/GXuHNDgQHA22JKjgHF4RUh). Both are internal and written in Russian.
+- Sources: the [project brief](https://claude.ai/artifact/UKg7H941vBarLceymBTkVT) and the [Solana on-chain learning plan](https://claude.ai/artifact/GXuHNDgQHA22JKjgHF4RUh).
 
-This file restates the brief in English and adds the constraints the learning plan places on the build. Where the two disagree, the brief wins. The design that answers this intent is in [spec.md](spec.md).
+This file restates the brief and adds the constraints the learning plan places on the build. Where the two disagree, the brief wins. The design that answers this intent is in [spec.md](spec.md).
 
 ## Problem
 
