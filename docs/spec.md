@@ -1,0 +1,797 @@
+# Sudoku Bounty: requirements and design
+
+- Status: draft for team review
+- Date: 2026-12-04
+- Answers: [intent.md](intent.md)
+- Next: `plan.md` (files, order of work, risks, proof) is written after this spec is accepted.
+
+## 1. Summary
+
+Sudoku Bounty is a Solana program where a creator posts a sudoku with a prize pool, and the first N solvers each receive an equal share. It ships with a TypeScript SDK, a Rust SDK, a CLI and a web app on devnet.
+
+The design turns on one fact: everything sent to the chain is public. A program that verifies a solution and pays on the spot pays whoever copies fastest. This spec therefore uses a two-phase commit-reveal protocol:
+
+1. **Commit phase.** A solver posts a hash of their solution and gets a sequence number. The solution stays private.
+2. **Reveal phase.** After the commit deadline, solvers post the solution. The program checks it against the hash and the sudoku rules.
+3. **Payout.** The N verified solvers with the lowest sequence numbers win.
+
+This departs from the brief's wording in two places, both flagged in [section 12](#12-areas-of-concern):
+
+- A winner is paid when they reveal, not when they first submit.
+- A bounty closes right after the Nth winner only when the first N committers all reveal and are paid. Otherwise it stays open until the reveal deadline, and after that until every winner is paid.
+
+The program has no admin, no cancel and no fee. Prize money leaves a bounty only to a verified winner, or back to the creator for prizes nobody won. Rent deposits return to whoever paid them.
+
+## 2. Requirements
+
+### 2.1 From the brief
+
+| ID | Requirement | Where addressed |
+| --- | --- | --- |
+| R1 | A creator posts a board, a prize pool and a winner count N | 5.3 `create_bounty_*` |
+| R2 | The pool is deposited at creation in SOL, an SPL token or a Token-2022 token | 5.6 |
+| R3 | The pool is split equally among N winners | 5.6 "Amounts" |
+| R4 | Anyone can submit; the program verifies the solution | 5.3 `commit`, `reveal`; 5.5 |
+| R5 | The first N correct solvers are paid | 5.4. Departure: see 12.1 |
+| R6 | The bounty closes after the Nth winner | 5.4. Partly met: see 12.1 |
+| R7 | At least two board sizes | 5.5: 4x4, 9x9, 16x16 |
+| R8 | Assume mainnet, real money, self-interested participants | 6 |
+| R9 | TypeScript and Rust SDKs in task terms | 7 |
+| R10 | Web app on devnet with a real wallet, creator and solver modes, built on the TypeScript SDK | 8 |
+| R11 | Script or CLI that runs the full scenario on devnet per prize type | 7.4 |
+| R12 | README, devnet deployment, limitations list, updated design doc | 10, 14 |
+
+### 2.2 What the brief asks the design doc to cover
+
+| Topic | Section |
+| --- | --- |
+| Accounts, instructions, bounty lifecycle | 5.1 to 5.4 |
+| Token handling | 5.6 |
+| What can go wrong | 6 |
+| Alternatives considered | 11 |
+| Testing and deployment | 9, 10 |
+| What the SDK looks like | 7 |
+| How the interface is built and where it gets data | 8 |
+| What is still unclear | 13 |
+
+## 3. The core problem
+
+Transaction data on Solana is public in three ways:
+
+- **After landing.** The first winner's transaction contains the solution in its instruction data, forever. Winners 2 to N can copy it.
+- **In flight.** A validator, or anyone it shares its transaction stream with, sees a transaction before it lands. They can submit the same solution from their own wallet, ahead of the real solver.
+- **On failure.** A transaction that the program rejects is still recorded with its data.
+
+So "verify and pay on submit" rewards copying. Any safe design must make sure that seeing a solution is useless to someone who did not already have it. Two families of design do that:
+
+- **Hide the solution until it no longer helps.** This is commit-reveal, used here.
+- **Never show the solution.** This is a zero-knowledge proof, considered in [11.4](#114-zero-knowledge-proof).
+
+## 4. Architecture
+
+```mermaid
+flowchart LR
+  APP[Web app] --> TSSDK[TypeScript SDK]
+  CLI[CLI] --> RSSDK[Rust SDK]
+  TSSDK --> TSGEN[Generated TS client]
+  RSSDK --> RSGEN[Generated Rust client]
+  IDL[IDL] -. generates .-> TSGEN
+  IDL -. generates .-> RSGEN
+  APP -. signs with .-> WALLET[Browser wallet]
+  TSGEN --> RPC[(Solana RPC)]
+  RSGEN --> RPC
+  RPC --> PROG[Sudoku Bounty program]
+  PROG --> SYS[System Program]
+  PROG --> TOK[SPL Token and Token-2022]
+  PROG --> ATA[Associated Token Account program]
+```
+
+There is no backend. All state lives in the program's accounts, and both clients read it over RPC.
+
+### 4.1 Repository layout
+
+```
+program/              Pinocchio program, with Shank annotations for the IDL
+crates/sudoku-core/   no_std board and solution checks, shared by the program and the Rust SDK
+idl/                  generated IDL, committed
+clients/js/           generated TypeScript client (Solana Kit)
+clients/rust/         generated Rust client
+sdk/ts/               hand-written TypeScript SDK
+sdk/rust/             hand-written Rust SDK
+cli/                  Rust CLI built on the Rust SDK
+app/                  web app
+tests/                LiteSVM integration and attack tests
+docs/                 intent.md, spec.md, plan.md
+```
+
+### 4.2 Toolchain
+
+Versions are the latest stable ones seen on 2026-12-04 on crates.io, the npm registry, docs.rs and GitHub releases. They are pinned in lockfiles when the repo is scaffolded.
+
+| Layer | Choice | Version seen |
+| --- | --- | --- |
+| Program library | `pinocchio` | 0.12.0 |
+| Cross-program call helpers | `pinocchio-system`, `pinocchio-token`, `pinocchio-token-2022`, `pinocchio-associated-token-account` | 0.7.1, 0.8.0, 0.5.1, 0.5.0 |
+| CLI and build | Agave (`solana`, `cargo build-sbf`) | 4.4.2 |
+| IDL | `shank`, converted with `@codama/nodes-from-anchor` | 0.4.9, 1.5.6 |
+| Client generation | `codama`, `@codama/renderers-js`, `@codama/renderers-rust` | 1.11.0, 2.9.1, 3.2.0 |
+| Program tests | `mollusk-svm`, `litesvm` | 0.18.1, 0.18.3 |
+| TypeScript client | `@solana/kit`, `@solana/kit-plugin-rpc`, `@solana/kit-plugin-wallet`, `@solana/kit-plugin-litesvm` | 8.6.0, 0.23.0, 0.23.0, 0.23.0 |
+
+## 5. On-chain program
+
+### 5.1 Accounts
+
+The program owns two account types. Both are program derived addresses (PDAs), so nobody holds a key for them and their addresses can be computed from known inputs.
+
+- **Layout.** All multi-byte integers are little-endian and stored as byte arrays, so every struct has alignment 1 and no padding.
+- **Access.** Accounts are read in place, without deserialization, through Pinocchio's borrow-checked accessors. The data length is checked before any cast. Each `unsafe` block carries a written argument for why it is sound.
+
+#### Bounty
+
+Seeds: `["bounty", creator, id]`, where `id` is a `u64` chosen by the client (the SDK picks it at random).
+
+| Field | Size | Meaning |
+| --- | --- | --- |
+| `discriminator` | 1 | `1` for a Bounty |
+| `version` | 1 | layout version, `1` |
+| `bump` | 1 | canonical PDA bump, stored so later checks are cheap |
+| `asset` | 1 | `0` SOL, `1` SPL Token, `2` Token-2022 |
+| `box_side` | 1 | 2, 3 or 4; the board side is `box_side` squared |
+| `max_winners` | 1 | N, from 1 to 32 |
+| `winners_len` | 1 | entries used in `winners` |
+| `claimed` | 1 | prizes paid so far |
+| `refunded` | 1 | `1` once the unwon prizes have gone back to the creator |
+| `creator` | 32 | who funded it and who gets unwon prizes back |
+| `mint` | 32 | token mint; all zeros for SOL |
+| `vault` | 32 | token account holding the pool; all zeros for SOL |
+| `id` | 8 | the seed value |
+| `prize_per_winner` | 8 | `u64`, in base units of the asset |
+| `created_slot` | 8 | slot of creation; ties submissions to this bounty instance |
+| `commit_deadline` | 8 | `i64` Unix time; commits are accepted before it |
+| `reveal_deadline` | 8 | `i64` Unix time; reveals are accepted before it |
+| `commit_count` | 4 | next sequence number to hand out |
+| `winners` | 128 | up to 32 sequence numbers (`u32`), sorted ascending |
+| `cells` | 256 | the givens in row-major order, `0` for empty; unused tail is zero |
+
+Total: 533 bytes, the same for every bounty.
+
+- **Rent.** The creator pays the rent deposit and gets it back when the bounty closes.
+- **SOL custody.** For a SOL bounty the prize lamports sit in this account, on top of the rent deposit.
+
+#### Submission
+
+Seeds: `["submission", bounty, solver]`. One per solver per bounty.
+
+| Field | Size | Meaning |
+| --- | --- | --- |
+| `discriminator` | 1 | `2` for a Submission |
+| `version` | 1 | layout version, `1` |
+| `bump` | 1 | canonical PDA bump |
+| `state` | 1 | `1` Committed, `2` Verified |
+| `bounty` | 32 | the bounty it belongs to |
+| `solver` | 32 | who committed |
+| `commitment` | 32 | the hash defined in 5.5 |
+| `seq` | 4 | sequence number assigned at commit |
+| `bounty_created_slot` | 8 | copy of the bounty's `created_slot` at commit time |
+
+Total: 112 bytes.
+
+- **Rent.** The solver pays the rent deposit and gets it back when the submission closes, which happens automatically on claim.
+
+#### Token vault
+
+For a token bounty the pool sits in the associated token account of the Bounty PDA for that mint. Its authority is the Bounty PDA, so only the program can move the tokens. Its address is stored in the Bounty at creation and compared on every later use. The creator pays its rent and gets it back at close.
+
+### 5.2 Constants
+
+| Constant | Value | Purpose |
+| --- | --- | --- |
+| `MAX_WINNERS` | 32 | bounds the winners list |
+| `MIN_COMMIT_WINDOW` | 60 s | `commit_deadline` is at least this far after creation |
+| `REVEAL_GAP` | 60 s | reveals open this long after `commit_deadline` |
+| `MIN_REVEAL_WINDOW` | 1 hour | reveals stay open at least this long |
+| `MAX_SCHEDULE` | 365 days | `reveal_deadline` is at most this far after creation |
+
+- **Why a gap.** Commits must be firmly closed before any solution can usefully be sent (6, row 3).
+- **Why an hour.** Solvers have to come back to reveal, and a short window is easy to crowd out (6, row 20).
+- **Devnet runs stay short.** A bounty whose first N committers all reveal and are paid can close at once, so the devnet scenario takes a few minutes. The slower paths are tested with a moved clock.
+
+The values are an open question (13.6).
+
+### 5.3 Instructions
+
+Each instruction starts with a 1-byte discriminator. Arguments follow in a fixed little-endian layout. A variable-length byte argument carries a `u32` length prefix, so the IDL can describe it as `bytes`.
+
+#### Rules for every instruction
+
+- **Existence.** A Bounty or Submission "exists" when the account is owned by this program and has the expected discriminator. Lamports sitting at an address do not make an account exist. An existing account whose `version` is not 1 is an error, never treated as absent.
+- **Accounts that may be absent.** The bounty and the vault in `create_bounty_*`; the submission in `commit`; the bounty in `close_submission`. Everywhere else the account must exist.
+- **PDA checks.**
+  - A Bounty address is checked against `(creator, id)`.
+  - A Submission address is checked against `(bounty, solver)`. The solver is the signer in `commit`, `reveal` and `close_submission`, and the payee account in `claim`. It is never taken from the fields stored in the account.
+  - The program computes the canonical bump at creation and stores it. A bump is never accepted from the client.
+- **Flags.** Signer and writable flags are checked on every account that needs them.
+- **Program ids.** The System, token and Associated Token Account program ids are checked before any cross-program call.
+- **Asset.** The `*_sol` instructions require `asset == 0`. The `*_token` instructions require the token program passed in to match `asset`, the mint to equal `bounty.mint`, and the vault to equal `bounty.vault`.
+- **Distinct accounts.** Where an instruction takes two accounts of the same kind they must differ. A destination token account is never the vault.
+- **Arithmetic.** All arithmetic is checked.
+
+Below, **s** marks a signer and **w** a writable account. "Now" is `Clock.unix_timestamp`.
+
+#### `create_bounty_sol` and `create_bounty_token`
+
+Arguments: `id`, `box_side`, `max_winners`, `prize_per_winner`, `commit_deadline`, `reveal_deadline`, `cells` (bytes).
+
+| Variant | Accounts |
+| --- | --- |
+| `create_bounty_sol` | creator (s, w), bounty (w), System Program |
+| `create_bounty_token` | creator (s, w), bounty (w), mint, creator token account (w), vault (w), token program, Associated Token Account program, System Program |
+
+Checks:
+
+- `box_side` is 2, 3 or 4, and `cells` has exactly `box_side^4` bytes.
+- The givens are well-formed (5.5).
+- `max_winners` is between 1 and 32, and `prize_per_winner` is above zero.
+- `prize_per_winner * max_winners` does not overflow.
+- The schedule respects 5.2: `commit_deadline >= now + MIN_COMMIT_WINDOW`, `reveal_deadline >= commit_deadline + REVEAL_GAP + MIN_REVEAL_WINDOW`, and `reveal_deadline <= now + MAX_SCHEDULE`.
+- The bounty address is the PDA for `(creator, id)`, and no Bounty exists there.
+- Token variant: the token program is SPL Token or Token-2022, it owns the mint, and the mint passes the rules in 5.6.
+
+Effects:
+
+- Create the Bounty account. If lamports already sit at the address, top up to the rent deposit, then allocate and assign.
+- SOL variant: transfer `prize_per_winner * max_winners` lamports from the creator into the Bounty account.
+- Token variant: create the vault with the idempotent create instruction and store its address. Transfer the total from the creator's token account with `TransferChecked`. The vault balance must have grown by exactly the total.
+- Write the state, with `created_slot` set to the current slot.
+
+#### `commit`
+
+Arguments: `commitment` (32 bytes).
+
+Accounts: solver (s, w), bounty (w), submission (w), System Program.
+
+Checks:
+
+- Now is before `commit_deadline`.
+- The submission address is the PDA for `(bounty, signer)`.
+
+Effects:
+
+- If no Submission exists at the address, create it the same way as the Bounty, tolerating lamports already there. Otherwise overwrite it.
+- Set `commitment`, `state = Committed`, `seq = bounty.commit_count`, and `bounty_created_slot`.
+- Increment `bounty.commit_count`.
+
+Committing again replaces the earlier commitment and takes a new, later sequence number.
+
+#### `reveal`
+
+Arguments: `solution` (bytes).
+
+Accounts: solver (s), bounty (w), submission (w).
+
+Checks, cheapest first:
+
+- Now is at or after `commit_deadline + REVEAL_GAP` and before `reveal_deadline`.
+- The submission is the PDA for `(bounty, signer)`, is `Committed`, and its `bounty_created_slot` equals the bounty's `created_slot`.
+- The submission can still win: the winners list is not full, or its `seq` is lower than the highest one in the list.
+- The solution has exactly `n * n` bytes.
+- The hash of the solution equals the stored commitment (5.5).
+- The solution is valid for the board (5.5).
+
+Effects:
+
+- Set `state = Verified`.
+- Insert `seq` into `winners`, keeping the list sorted. If the list then holds more than `max_winners` entries, drop the highest.
+
+`reveal` moves no funds, so it is the same for every asset.
+
+#### `claim_sol` and `claim_token`
+
+No arguments. Anyone may send a claim; the prize can only go to the submission's solver.
+
+| Variant | Accounts |
+| --- | --- |
+| `claim_sol` | solver (w), bounty (w), submission (w) |
+| `claim_token` | solver (w), bounty (w), submission (w), mint, vault (w), solver token account (w), token program |
+
+Checks:
+
+- The submission is the PDA for `(bounty, solver account)`, is `Verified`, and matches the bounty's `created_slot`.
+- Its `seq` is in `winners`.
+- Either now is at or after `reveal_deadline`, or `seq < max_winners`. The second case is explained in 5.4.
+- Token variant: the destination token account's authority is the solver. If the solver did not sign the transaction, the destination must also be the solver's associated token account for the mint. `TransferChecked` itself enforces that the destination holds the same mint.
+
+Effects:
+
+- Pay `prize_per_winner` to the solver. SOL moves by debiting the Bounty account directly. Tokens move with `TransferChecked`, signed with the Bounty PDA's seeds.
+- Increment `bounty.claimed`.
+- Close the Submission account and return its rent to the solver. This is what prevents a second claim.
+
+#### `close_bounty_sol` and `close_bounty_token`
+
+No arguments.
+
+| Variant | Accounts |
+| --- | --- |
+| `close_bounty_sol` | creator (s, w), bounty (w) |
+| `close_bounty_token` | creator (s, w), bounty (w), mint, vault (w), creator token account (w), token program |
+
+Checks:
+
+- The signer is `bounty.creator`.
+- Either now is at or after `reveal_deadline`, or `claimed == max_winners`.
+- Token variant: the destination token account's authority is the creator.
+
+Effects, in two stages:
+
+1. **Refund.** If `refunded` is not set, pay `(max_winners - winners_len) * prize_per_winner` to the creator and set `refunded`.
+2. **Close.** If `claimed == winners_len`, send any token balance left in the vault to the creator (skipped when it is zero), close the vault, and close the Bounty account, returning all lamports to the creator. Otherwise leave the accounts open.
+
+A transfer of zero is skipped in both stages, and the vault balance is read after the refund, never before.
+
+Prizes that have been won never return to the creator. If winners are still unpaid, the creator can pay them with `claim` and call `close_bounty` again.
+
+#### `close_submission`
+
+No arguments.
+
+Accounts: solver (s, w), submission (w), bounty.
+
+Lets a solver recover the rent of a submission that will never be paid.
+
+Checks:
+
+- The submission is the PDA for `(submission.bounty, signer)`.
+- The bounty account passed in is at the address stored in `submission.bounty`.
+- One of these holds:
+  - the submission is `Committed`;
+  - no Bounty exists at that address, or its `created_slot` differs from the submission's;
+  - the submission is `Verified`, the Bounty's `created_slot` matches, and `seq` is not in `winners`.
+
+A submission that is in `winners` leaves only through `claim`.
+
+### 5.4 Lifecycle
+
+```mermaid
+stateDiagram-v2
+  [*] --> CommitPhase: create_bounty
+  CommitPhase --> RevealPhase: commit_deadline plus gap
+  RevealPhase --> Closed: all N prizes paid
+  RevealPhase --> Settlement: reveal_deadline
+  Settlement --> Closed: unwon prizes refunded and every winner paid
+  Closed --> [*]
+```
+
+Phases are derived from the clock and the two deadlines; no instruction moves a bounty between them.
+
+| Action | When it is allowed |
+| --- | --- |
+| `commit` | before `commit_deadline` |
+| `reveal` | from `commit_deadline + REVEAL_GAP` until `reveal_deadline` |
+| `claim`, sequence number below N | any time after that submission's reveal |
+| `claim`, other winners | from `reveal_deadline` |
+| `close_bounty`, refund of unwon prizes | from `reveal_deadline`, or as soon as all N prizes are paid |
+| `close_bounty`, closing the accounts | under the same time condition as the refund, and only once every winner is paid |
+
+```mermaid
+sequenceDiagram
+  participant S as Solver
+  participant P as Program
+  Note over S,P: Commit phase
+  S->>P: commit(hash of bounty, solver, solution)
+  P-->>S: sequence number
+  Note over S,P: Reveal phase
+  S->>P: reveal(solution)
+  P->>P: check hash, check sudoku rules, update winners
+  S->>P: claim
+  P-->>S: prize, plus submission rent
+```
+
+**Who wins.** The winners are the N verified submissions with the lowest sequence numbers. A sequence number is the order in which commit transactions landed. This is how the spec reads "the first N solvers".
+
+**Why some winners can be paid at once.** A submission with `seq < N` has at most `seq` submissions ahead of it, which is fewer than N. It can never be pushed out of the winners list, so paying it right after its reveal is safe. The SDK sends `reveal` and `claim` in one transaction in that case. Any other winner might still be displaced by a lower sequence number until reveals stop, so it waits for `reveal_deadline`.
+
+**Closing after the Nth winner.** If all N prizes are paid before `reveal_deadline`, every one of them went to a sequence number below N. No other submission can enter the list, so the bounty can close at that point.
+
+**No winners, or fewer than N.** From `reveal_deadline` the creator takes back the prizes nobody won. Prizes that were won stay until they are paid.
+
+### 5.5 Board, verification and commitment
+
+- **Sizes.** 4x4, 9x9 and 16x16. The board side is `n = box_side^2`.
+- **Encoding.** One byte per cell, row by row. In the givens, `0` means empty. In a solution every cell is from 1 to n.
+- **Solution check.** The solution has `n * n` cells; it equals the givens wherever they are filled; every row, every column and every box contains each value from 1 to n exactly once. The check uses one bitmask per row, column and box.
+- **Givens check at creation.** Every value is from 0 to n, and no filled value repeats in a row, column or box.
+- **No solvability check.** The program does not check that a puzzle can be solved or has only one solution. That would mean solving it on-chain. Any valid solution wins. An unsolvable puzzle locks only the creator's own money until `reveal_deadline`.
+- **Commitment.** `SHA-256("sudoku-bounty/commit/v1" || bounty address || solver address || solution bytes)`.
+  - The solver address stops anyone from reusing another solver's commitment.
+  - The bounty address stops reuse across bounties.
+  - There is no salt. Guessing a solution from a commitment is the same work as solving the puzzle.
+
+`sudoku-core` holds these checks as plain `no_std` Rust, shared by the program and the Rust SDK. The TypeScript SDK has its own port, tested against the same vectors.
+
+### 5.6 Token handling
+
+**Three assets, two paths.**
+
+- **SOL** is held as lamports in the Bounty account and paid by direct debit. No token program is involved.
+- **SPL Token and Token-2022** share one code path, generic over the token program. Every transfer uses `TransferChecked` with the mint's decimals.
+
+**Amounts.** The instruction takes `prize_per_winner` and `max_winners`, and the deposit is their product. An equal split is exact by construction and there is no remainder to assign. The SDKs also accept a total and report how it rounds.
+
+**Mint rules.**
+
+- The mint is owned by SPL Token or Token-2022.
+- A Token-2022 mint may carry only extensions on the allowlist below. The program checks the account-type byte, reads the extension list to its end, and rejects any entry it does not recognize. Extensions added to Token-2022 in the future are therefore rejected until someone reviews them.
+- An extension is judged by its presence, not its settings. A mint with a zero fee or an unset hook program is still rejected (13.4).
+- After the deposit, the vault balance must have grown by exactly the total.
+
+The escrow makes three promises: the vault holds exactly the deposited amount, only the program can move it, and transfers out of it work. An extension is rejected if it lets someone break one of them.
+
+| Mint extension | What it does | Decision |
+| --- | --- | --- |
+| `TransferFeeConfig` | Takes a cut of every transfer; the rate can change | Rejected: winners would receive less than the stated prize |
+| `TransferHook` | Calls an issuer-chosen program on every transfer | Rejected: outside code in the payout path can block claims |
+| `PermanentDelegate` | An address that can move or burn tokens in any account | Rejected: it can empty the vault |
+| `NonTransferable` | Tokens cannot be transferred | Rejected: nothing can be deposited or paid |
+| `DefaultAccountState` | New token accounts can start frozen | Rejected: a winner's new account may be unable to receive |
+| `Pausable` | The issuer can pause all transfers | Rejected: a pause can hold up every payout |
+| `ConfidentialTransferMint`, `ConfidentialTransferFeeConfig`, `ConfidentialMintBurn` | Encrypted balances and amounts | Rejected in v1: not a theft risk, but they add balance states this design does not handle |
+| `PermissionedBurn` | Burning needs an authority's approval | Rejected until reviewed (13.10) |
+| `MintCloseAuthority` | The mint can be closed when supply is zero | Allowed: supply is not zero while the vault holds tokens |
+| `InterestBearingConfig`, `ScaledUiAmount` | Change the displayed amount only | Allowed: raw amounts are unchanged |
+| `MetadataPointer`, `TokenMetadata`, `GroupPointer`, `TokenGroup`, `GroupMemberPointer`, `TokenGroupMember` | Descriptive data | Allowed: no effect on transfers |
+
+**Freeze authority.** This is not an extension; any mint under either program can have one, and it can freeze the vault or a winner's account. Mints with a freeze authority are accepted, because USDC and USDT have one. The SDK and the app flag it. Where this line sits is an open question (13.3).
+
+**Destination accounts.** A prize goes only to a token account whose authority is the solver. When someone else sends the claim, it must be the solver's associated token account, so a third party cannot pick an account the solver does not watch. A refund goes only to a token account whose authority is the creator. The SDK creates the associated token account first if it is missing.
+
+### 5.7 Errors
+
+The program returns distinct error codes, mapped to typed errors in both SDKs. The main ones:
+
+| Group | Errors |
+| --- | --- |
+| Accounts | `UnsupportedVersion` |
+| Creation | `InvalidBoard`, `InvalidGivens`, `InvalidWinnerCount`, `InvalidPrize`, `InvalidSchedule`, `AmountOverflow` |
+| Tokens | `WrongAsset`, `UnsupportedTokenProgram`, `UnsupportedMintExtension`, `VaultMismatch`, `DepositMismatch`, `DestinationNotOwned` |
+| Phase | `CommitClosed`, `RevealNotOpen`, `RevealClosed`, `ClaimNotOpen`, `CloseNotAllowed` |
+| Submission | `CommitmentMismatch`, `InvalidSolution`, `AlreadyVerified`, `StaleSubmission`, `NotAWinner` |
+
+### 5.8 Compute and transaction size
+
+Both are measured, with Mollusk's compute-unit bencher and with tests on the largest transactions, and the results are recorded in the repo.
+
+- **Compute.** The target is that every instruction, including `reveal` on a 16x16 board, stays well under the default 200,000 units per instruction. The SDK still sets an explicit limit and a priority fee (7.2).
+- **Size.** Every transaction must fit the 1,232-byte limit. The largest are creating a 16x16 token bounty, and `reveal` with `claim_token` and token-account creation on a 16x16 board. Each carries 256 bytes of board data and is estimated to fit.
+
+## 6. Threat model
+
+The assumption from the brief: mainnet, real money, every participant acts in their own interest. Each row gets at least one test that attempts the attack.
+
+| # | Attack | Defense |
+| --- | --- | --- |
+| 1 | Copy a solution from a landed reveal | Commits close at `commit_deadline`; reveals open only after the gap |
+| 2 | Front-run a reveal that is still in flight | Same: a copied solution has no commitment to match |
+| 3 | Catch a solution from a reveal sent too early, then commit | The gap means a reveal sent after `commit_deadline` by the chain's clock is harmless even if rejected. The SDK sends a reveal only once the chain's own clock, read at finalized commitment, has passed the opening time. A solver who reveals before commits close with another client has published the solution; the program cannot undo that |
+| 4 | Reuse another solver's commitment | The commitment includes the solver's address |
+| 5 | Reuse a commitment on another bounty | The commitment includes the bounty's address |
+| 6 | Post junk commits to take low sequence numbers | Only verified submissions are ranked. Honest winners with higher numbers are paid from `reveal_deadline` on; won prizes never return to the creator |
+| 7 | Outbid others at reveal time to win | Ranking uses commit order, so reveal order earns nothing |
+| 8 | Claim twice | The submission is closed on claim, and commits are closed by then |
+| 9 | Close another solver's submission to remove a rival | The submission must be the PDA of the signer |
+| 10 | Pass a fake bounty, someone else's submission, a fake mint or a fake token program | Owner, discriminator, PDA, mint and program-id checks on every account |
+| 11 | Pass a different token account as the vault | The vault must equal the address stored at creation |
+| 12 | Use the SOL instructions on a token bounty, or the reverse | The `asset` check |
+| 13 | Pass a Submission where a Bounty is expected, or the reverse | Discriminator byte |
+| 14 | Re-initialize a live bounty | Creation requires that no Bounty exists at the address |
+| 15 | Close a bounty, re-create it at the same address, and use a leftover submission | `bounty_created_slot` must equal the bounty's `created_slot`. Two instances cannot share a slot: commits end before `commit_deadline`, closing starts after it, and the clock is constant within a slot |
+| 16 | Block creation or a commit by sending lamports to the address first, or by pre-creating the vault | Bounty and Submission creation tolerate a pre-funded address; the vault uses the idempotent create |
+| 17 | Use a mint that taxes, hooks, seizes or blocks transfers | Extension allowlist and the deposit-delta check |
+| 18 | Overflow the total, a counter or the winners list | Checked arithmetic; fixed bounds on N and the list |
+| 19 | Creator withdraws early, cancels, or takes back prizes that were won | No cancel exists. The refund covers only unwon prizes and only once the winners list is final |
+| 20 | Crowd the Bounty account during the reveal phase so reveals do not land. Solana caps the compute spent on one writable account per block, and any transaction can name the account | Reveal window of at least an hour. The SDK sets a tight compute limit and a priority fee and resends until the deadline. Payouts carry no deadline. A residual risk remains (12.4) |
+| 21 | A malicious front end redirects a payout | The destination's authority must be the solver, or the creator for a refund |
+| 22 | Drain the SOL bounty below its rent deposit | Payouts and the refund are exact multiples of the prize, at most N in total; only the final close takes the rest |
+| 23 | Whoever holds the upgrade authority replaces the program | Devnet: one developer key, stated openly. Mainnet: multisig or no authority (14.2) |
+| 24 | Take the refund of unwon prizes twice | The `refunded` flag |
+| 25 | Take the refund before the winners list is final | The refund runs only from `reveal_deadline`, or once all N prizes are paid, when the list can no longer change |
+| 26 | Send someone else's claim into a token account they do not watch | A claim not signed by the solver pays only their associated token account |
+
+**Clock.** Deadlines use `Clock.unix_timestamp`, a stake-weighted median of validator vote times, bounded against drift. Treat deadlines as accurate to seconds, not exact. The design assumes this value never decreases from one block to the next (12.7).
+
+**Not defended.** These are stated as limitations in 14.1:
+
+- One person with N wallets can take all N prizes.
+- A creator who knows the solution can win their own bounty.
+- Solvers can share a solution off-chain during the commit phase.
+- The same puzzle can be posted in two bounties. A reveal in the one that opens first publishes the solution while the other still accepts commits.
+- A token issuer with a freeze authority can freeze the vault or a winner's account.
+
+## 7. SDKs
+
+### 7.1 Layers
+
+1. **IDL.** Extracted from the program's Shank annotations and converted to a Codama IDL.
+2. **Generated clients.** Codama renders a TypeScript client for Solana Kit and a Rust client. They are committed, and CI fails if regeneration changes them.
+3. **Domain SDKs.** Hand-written, one per language, built on the generated clients. This is what the web app, the CLI and outside developers use.
+
+### 7.2 Principles
+
+- **Task terms.** Callers say "create a bounty", "commit a solution", "get the status". They never name a PDA, an associated token account or a token program.
+- **Asset detection.** The caller passes `SOL` or a mint address. The SDK reads the mint, picks the token program, derives the vault and creates missing token accounts.
+- **Early failure.** The SDK validates the board, the schedule and the mint's extensions before sending, so a mistake costs no fee. It also detects a source token account with `CpiGuard` enabled, which would make the deposit fail.
+- **Chain time, not local time.** Phase and countdowns come from the chain's clock. A reveal is sent only after that clock, read at finalized commitment, has passed the opening time.
+- **Landing transactions.** Each transaction carries a compute limit close to the measured cost. Its priority fee is set above the recent fees of transactions that write the same Bounty account, raised on each resend, and capped at a fraction of the prize. Time-critical transactions are resent until they land or the deadline passes.
+- **Two levels.** Each action is available as a function that sends and confirms, and as a function that returns instructions for callers who build their own transactions.
+- **Status computed for the caller.** Status includes the phase, the deadlines, commits so far, winners so far, and the caller's own submission and next allowed action.
+- **Solution storage.** Between commit and reveal the solver must still have the solution. The SDK stores it through a small interface with memory, file and browser-storage implementations.
+- **Typed errors.** Program error codes map to named errors.
+
+### 7.3 Shape
+
+The names below are a sketch to review, not a frozen API.
+
+TypeScript, as a Solana Kit plugin:
+
+```ts
+const client = await createClient()
+  .use(walletSigner(wallet))
+  .use(solanaDevnetRpc())
+  .use(sudokuBounty());
+
+const { bounty } = await client.sudokuBounty.createBounty({
+  board: Board.parse("53..7....6..195..."),
+  prize: { asset: "SOL", perWinner: lamports(100_000_000n) }, // or { mint, perWinner }
+  winners: 5,
+  schedule: { commitFor: hours(1), revealFor: hours(2) },
+});
+
+const open = await client.sudokuBounty.listBounties({ phase: "commit" });
+const status = await client.sudokuBounty.getStatus(bounty);
+
+await client.sudokuBounty.commit({ bounty, solution });
+await client.sudokuBounty.reveal({ bounty });       // also claims when it can
+await client.sudokuBounty.claim({ bounty });        // for the caller, or for a named solver
+await client.sudokuBounty.closeBounty({ bounty });  // refunds unwon prizes; closes once winners are paid
+```
+
+Rust:
+
+```rust
+let client = SudokuBountyClient::new(rpc_url, payer);
+
+let bounty = client.create_bounty(CreateBounty {
+    board,
+    prize: Prize::Sol { per_winner: 100_000_000 }, // or Prize::Token { mint, per_winner }
+    winners: 5,
+    schedule,
+})?;
+
+let status = client.status(&bounty)?;
+client.commit(&bounty, &solution)?;
+client.reveal(&bounty)?;        // also claims when it can
+client.close_bounty(&bounty)?;
+```
+
+### 7.4 CLI
+
+A Rust binary on the Rust SDK, with one subcommand per action and an `e2e` subcommand.
+
+`e2e` runs the whole scenario on devnet for one asset:
+
+1. Create a test mint where needed.
+2. Create a bounty with N = 2 and the shortest allowed commit window.
+3. Commit from two wallets.
+4. Wait for reveals to open, then reveal and claim from both.
+5. Close the bounty.
+6. Print every transaction signature.
+
+It is run once each for SOL, SPL Token and Token-2022, and takes a few minutes per asset.
+
+## 8. Web app
+
+- **Stack.** A single-page app in TypeScript with React, built with Vite. No backend. It talks to the chain only through the TypeScript SDK.
+- **Wallet.** Wallet Standard discovery and signing through `@solana/kit-plugin-wallet`.
+- **Hosting.** Static hosting with a public URL. Cloudflare Pages is proposed (13.8).
+- **Network.** Devnet, through the public RPC endpoint by default, configurable at build time.
+
+**Where the data comes from.** The app lists accounts with `getProgramAccounts`, filtered by account size and discriminator, plus the creator or solver address for the "mine" views. Phase is computed from the deadlines and the chain's clock. This needs no infrastructure and is enough for devnet. It does not scale (12.6).
+
+**Creator mode.**
+
+- A form for the board, the asset, the prize per winner, the winner count and the schedule. The board can be typed or pasted.
+- A list of the creator's bounties with phase, commits so far, winners so far and time left.
+- A close action: it refunds unwon prizes after the reveal deadline and closes the bounty once every winner is paid. Unpaid winners can be paid from here.
+
+**Solver mode.**
+
+- A list of bounties in the commit phase, with prize, board size, time left and number of commits already made.
+- A board to fill in, checked in the browser before anything is sent.
+- A list of the solver's submissions, each with its next action and when it opens: reveal, claim, or recover rent.
+- The result: won and paid, verified but not a winner, or missed.
+
+**Warnings the app shows.**
+
+- The mint has a freeze authority, or is not a well-known token.
+- N or more commits already exist. Commits cost nothing to make and may be junk; only verified reveals count.
+- The solution is stored only in this browser until reveal.
+- The same board is still in its commit phase in another bounty, so revealing here publishes the solution there.
+
+## 9. Testing
+
+| Level | Tool | What it covers |
+| --- | --- | --- |
+| Unit | `cargo test`, property tests | `sudoku-core`: valid boards pass, any single-cell change fails, malformed givens fail |
+| Instruction | Mollusk | Each instruction alone: the success path, and one test per check that makes it fail |
+| Flow | LiteSVM | Whole lifecycles with real SPL Token, Token-2022 and Associated Token Account programs; clock moved across deadlines |
+| Attack | LiteSVM | Every row of the threat model |
+| Compute | Mollusk bencher | Compute units per instruction and board size, committed as a report |
+| SDK | LiteSVM through the Kit plugin, and the Rust crate | Each SDK action end to end; both SDKs produce the same commitment for shared vectors |
+| Devnet | CLI `e2e` | The full scenario for SOL, SPL Token and Token-2022 |
+| Manual | Web app | Creator and solver walkthroughs with a real wallet |
+
+**Coverage rule.** Each item of the manual security checklist maps to at least one failing test: wrong signer, wrong owner, not writable, wrong PDA, wrong account type, re-initialization, duplicate accounts, wrong program id in a cross-program call, overflow, incorrect close. Each `unsafe` block has a test at its length boundary.
+
+**Token matrix.** Flow tests run on an SPL Token mint, a plain Token-2022 mint, a Token-2022 mint with allowed extensions, and one mint per rejected extension.
+
+## 10. Deployment
+
+- **Build.** `cargo build-sbf`.
+- **Deploy.** `solana program deploy` to devnet, run by the developer. The program id comes from a keypair kept outside the repo.
+- **Upgrade authority.** The developer's devnet key for the duration of the project. This is stated in the README.
+- **IDL on-chain.** Published with the Program Metadata program, so explorers can decode the program's instructions and accounts.
+- **CI.** Format, lint, build, all test levels except devnet and manual, and the generated-code drift check.
+- **Keys.** Automated agents hold only a throwaway devnet key. Deploys and anything touching the upgrade authority are done by the developer.
+
+## 11. Alternatives considered and rejected
+
+### 11.1 Plaintext submit
+
+The solver sends the solution; the program checks it and pays at once.
+
+- **For.** One instruction, one transaction, instant payout. Matches the brief's wording literally. Least code.
+- **Against.** Winners 2 to N can copy the first winner's transaction. A validator can copy a solution in flight and land first.
+- **Why rejected.** The prize goes to the fastest copier, which fails the brief's threat assumption.
+
+### 11.2 Creator-supplied solution hash
+
+The creator stores a hash of the answer; the program compares hashes and skips the sudoku rules.
+
+- **For.** The cheapest possible check. Works for any puzzle type.
+- **Against.** The creator can post a hash of junk, so a bounty can look real and be unwinnable. A puzzle with several valid solutions accepts only one. Copying is not addressed.
+- **Why rejected.** It adds trust in the creator and solves nothing. Checking sudoku rules on-chain is cheap.
+
+### 11.3 Rolling commit-reveal with a per-solver delay
+
+A solver commits at any time and may reveal once the commitment is older than a fixed delay. Commits made after the first reveal, or within the delay before it, are void.
+
+- **For.** The first solver is paid within a minute or two. No schedule. The bounty can close right after the Nth winner, as the brief says.
+- **Against.** The first reveal publishes the solution, so later commits must be refused. A solver who finishes a minute after the first one gets nothing, even with N = 5. The delay must outlast a transaction's lifetime, so safety rests on network timing details.
+- **Why rejected.** It breaks the multi-winner requirement for honest solvers. This was the closest call: its payout speed is a real advantage that the chosen design gives up.
+
+### 11.4 Zero-knowledge proof
+
+The solver proves "I know a valid solution, and this proof is bound to my wallet" without revealing the solution. The program verifies a Groth16 proof.
+
+- **For.** The only design that meets the brief literally under its threat assumption: one transaction, instant payout, close after the Nth winner. The solution never becomes public, and a proof cannot be reused by another wallet. On-chain verification is affordable; the `groth16-solana` library reports about 80,000 to 110,000 compute units for 1 to 8 public inputs.
+- **Against.** A circuit per board size. A setup ceremony per circuit, and a compromised setup lets an attacker forge proofs and take the pool. Proof generation in the browser and again in the Rust SDK. Much harder to review than account checks.
+- **Why rejected.** Cost and risk are out of proportion for a first version. It is the upgrade path if instant payout becomes a requirement.
+
+### 11.5 Wrapped SOL only
+
+Treat SOL as a token, so the program has one custody path.
+
+- **For.** Less program code and fewer tests. Uniform accounting.
+- **Against.** The brief names native SOL as a prize type. Every SOL user needs a wrapped-SOL token account, with extra steps to wrap, create and unwrap.
+- **Why rejected.** The brief's wording, and the user experience. A close call: the native path is small, but it is a second path to secure.
+
+### 11.6 Anchor, native `solana-program`, Quasar
+
+| Option | For | Against |
+| --- | --- | --- |
+| Anchor | Most widely used. Generates account checks, serialization and the IDL | More compute and a larger binary. Checks are generated by macros, so a reviewer must know what they expand to |
+| Native `solana-program` | No generated code. Long track record | Copies and deserializes account data. Being displaced by Pinocchio for new programs |
+| Quasar | Anchor-style ergonomics without copying | Beta and unaudited |
+
+**Why rejected.** The team's direction is Pinocchio, and writing every check by hand is part of the purpose of this project.
+
+### 11.7 Global bounty counter
+
+One program-wide account hands out sequential ids; a bounty's address is derived from its id alone.
+
+- **For.** Ids are never reused, which removes threat 15 outright. Bounties can be listed by counting. Ids are short.
+- **Against.** Every creation writes the same account, so creations cannot run in parallel. It needs an initialize instruction and a singleton to protect.
+- **Why rejected.** A shared write-locked account is the pattern Solana's execution model penalizes, and the chosen design gets the same safety from one stored slot number. At this project's scale the contention would not be noticeable.
+
+### 11.8 One instruction with optional accounts
+
+A single `create_bounty`, `claim` and `close_bounty`, where the token accounts are present only for token bounties.
+
+- **For.** Six instructions in place of nine. A smaller IDL.
+- **Against.** The handler branches on which accounts are present, which is a common source of validation bugs. Each path is harder to read and to test exhaustively.
+- **Why rejected.** A fixed account list per instruction is easier to verify by hand, and the SDKs hide the instruction count from users.
+
+### 11.9 Backend indexer
+
+A server follows the chain and serves bounties from a database.
+
+- **For.** Fast filtering, sorting and history. No reliance on `getProgramAccounts`.
+- **Against.** A service to build, host and keep in sync. If it is down or wrong, so is the app.
+- **Why rejected.** Direct RPC reads are enough on devnet. It is on the pre-mainnet list (14.2).
+
+### 11.10 Smaller decisions
+
+| Decision | Chosen | Alternative | Reason |
+| --- | --- | --- | --- |
+| Ranking | Commit order | Reveal order | Reveal order starts a fee auction when reveals open |
+| Unclaimed prizes | Stay in the bounty until paid | Return to the creator after a claim deadline | A creator could set a short deadline, fill the low sequence numbers with junk commits, and take back prizes that were won |
+| Who may send a claim | Anyone; the payee is fixed | Only the solver | The payee cannot be changed, and a creator can pay winners to close the bounty |
+| Bounty account size | Fixed 533 bytes | Sized to the board and N | One layout, a simple size filter and a plain IDL type; the extra rent is refunded |
+| Cell encoding | One byte per cell | Packed nibbles | Half the bytes is not worth the bit handling |
+| Vault | Associated token account, address stored | Custom PDA token account | Standard address, and the ATA program sizes Token-2022 accounts correctly |
+| Deadlines | Unix time | Slots | Creators think in wall-clock time; slot length is not a constant |
+| Starting the reveal phase | Fixed deadline | When N commits exist | N junk commits would start it at once; fixing that needs a bond per commit |
+| IDL source | Shank annotations | Codama's Rust macros | Shank is documented and stable; see 13.7 |
+
+## 12. Areas of concern
+
+These need a decision from the reviewers before the build starts.
+
+1. **Departure from the brief.** The brief says the program pays the first N correct solutions and closes after the Nth winner. This design pays at reveal, so a solver who solves in an hour may wait days for a long commit phase to end. It closes after the Nth winner only when the first N committers all reveal. The only design that avoids both is the zero-knowledge one (11.4).
+2. **"N winners" cannot be enforced against one determined person.** One solver can commit from N wallets. A creator who knows the solution can do the same and take the pool back. No on-chain rule distinguishes wallets from people.
+3. **A missed reveal is a lost prize.** Solvers must come back after `commit_deadline` and must still have their solution. The SDK and app reduce the risk; they cannot remove it.
+4. **The reveal phase can be crowded.** Every commit, reveal and claim writes the one Bounty account, and anyone can spend that account's per-block compute allowance. Someone who gains when reveals fail, such as a creator or a lower-ranked solver, can pay to do it. A longer window and priority fees raise the cost; they do not remove the attack.
+5. **Issuer risk is accepted for freeze authority and refused for `Pausable` and `DefaultAccountState`.** The line is drawn by practicality, not principle (13.3).
+6. **Listing through `getProgramAccounts` does not scale**, and public RPC endpoints rate-limit it.
+7. **Some facts are unconfirmed.** Versions in 4.2 are a snapshot of a toolchain that moves quickly. solana.com was rate-limiting requests while this was written, so these were not checked against primary documentation:
+   - the wallet-connection approach the official docs currently recommend;
+   - the Rust toolchain version the install guide names;
+   - that `Clock.unix_timestamp` never decreases between blocks;
+   - the current per-account compute cap per block.
+8. **The devnet program is upgradeable by a single developer key.**
+
+## 13. Open questions
+
+1. Is scheduled commit-reveal an acceptable reading of "pays the first N correct", or is the zero-knowledge design expected?
+2. Is resistance to one person using many wallets in scope? If so, what identity source is acceptable?
+3. Where should the line on issuer control sit? Today a freeze authority is accepted, and `Pausable` and `DefaultAccountState` are rejected.
+4. Should a mint be accepted when a rejected extension is present but inert, such as a zero fee or an unset hook program? Is `TransferFeeConfig` worth supporting by treating the amount received as the pool?
+5. Should the creator be able to end the commit phase early?
+6. Are the bounds right: 60 s minimum commit window, 60 s gap, 1 hour minimum reveal window, 365 days maximum?
+7. Shank or Codama's Rust macros for the IDL? The `codama` crate reached 1.0.0 in November 2026, but its documentation is still thin.
+8. Which static host and which RPC provider for the public app?
+9. Is a single-key upgrade authority acceptable on devnet?
+10. Should `PermissionedBurn` be allowed? From its description it does not affect transfers.
+11. Should `claim` stay open to any sender, or be limited to the solver and the creator?
+
+## 14. Limitations and pre-mainnet work
+
+This list is updated during the build and delivered with the project.
+
+### 14.1 Known limitations
+
+- One person with several wallets can take several prizes, up to all N.
+- A creator who knows the solution can win their own bounty. A bounty is only as credible as its creator.
+- Prizes are paid once reveals open at the earliest, not at the moment of solving.
+- A solver who misses the reveal phase, or loses the solution, gets nothing.
+- Someone willing to pay can crowd a bounty's reveal phase and keep reveals from landing.
+- The same puzzle posted in two bounties with different schedules leaks its solution from one to the other.
+- The program does not check that a puzzle is solvable or has one solution.
+- A token issuer with a freeze authority can freeze the vault or a winner's account. A winner whose associated token account is frozen can still claim to another account they own, but nobody else can pay them.
+- A bounty's accounts stay open, with their rent, until every winner is paid. A winner who never claims, or cannot be paid, keeps that rent locked. The creator's refund of unwon prizes is not affected.
+- Token-2022 mints with fee, hook, delegate, pause, non-transferable, default-state or confidential extensions are not accepted, even when the extension is configured to do nothing. This excludes any stablecoin issued with them.
+- At most 32 winners. Three board sizes.
+- Deadlines are accurate to seconds, not exact.
+- The web app's bounty list relies on `getProgramAccounts`.
+
+### 14.2 Before mainnet
+
+- Decide the upgrade authority: a multisig, or none.
+- External audit.
+- Verified build, so anyone can check the deployed code against the source.
+- `security.txt` with a disclosure contact.
+- An indexer, or an RPC provider that supports the listing queries at scale.
+- Review the schedule bounds against real usage.
+- Rent and compute costs calculated per bounty and per solver.
+- A decision on each open question in section 13.
