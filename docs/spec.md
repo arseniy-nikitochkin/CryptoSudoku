@@ -532,14 +532,24 @@ The assumption from the brief: mainnet, real money, every participant acts in th
 
 The names below are a sketch to review, not a frozen API.
 
-TypeScript, as a Solana Kit plugin:
+TypeScript. Most callers create the client with one call:
+
+```ts
+const client = await createSudokuBountyClient({ wallet, cluster: "devnet" }); // or { wallet, rpcUrl }
+```
+
+That call is a shortcut. The SDK is a Solana Kit plugin, and the same client can be composed by hand. Tests use this form to replace the devnet connection with LiteSVM, or the wallet with a generated key:
 
 ```ts
 const client = await createClient()
   .use(walletSigner(wallet))
   .use(solanaDevnetRpc())
   .use(sudokuBounty());
+```
 
+Either way the client is used the same:
+
+```ts
 const { bounty } = await client.sudokuBounty.createBounty({
   board: Board.parse("53..7....6..195..."),
   prize: { asset: "SOL", perWinner: lamports(100_000_000n) }, // or { mint, perWinner }
