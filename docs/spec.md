@@ -1,7 +1,7 @@
 # Sudoku Bounty: requirements and design
 
 - Status: draft for team review
-- Date: 2026-12-04
+- Date: 2026-12-04, revised 2026-12-14
 - Answers: [intent.md](intent.md)
 - Next: `plan.md` (files, order of work, risks, proof) is written after this spec is accepted.
 
@@ -22,6 +22,13 @@ This departs from the brief's wording in two places, both flagged in [section 12
 
 The program has no admin, no cancel and no fee. Prize money leaves a bounty only to a verified winner, or back to the creator for prizes nobody won. Rent deposits return to whoever paid them.
 
+The work is in two phases:
+
+- **Phase 1, this spec.** Commit-reveal, as described above.
+- **Phase 2, outlined in [section 15](#15-phase-2-outline-pluggable-proof-schemes).** A solver sends a zero-knowledge proof and is paid in that same transaction. It aims to meet the brief's wording literally.
+
+So that phase 2 builds on phase 1, the program keeps two concerns apart: settlement, which holds and pays the pool, and admission, which decides who wins. Commit-reveal is the first admission method. What phase 2 reuses and what it changes is listed in 15.2.
+
 ## 2. Requirements
 
 ### 2.1 From the brief
@@ -32,8 +39,8 @@ The program has no admin, no cancel and no fee. Prize money leaves a bounty only
 | R2 | The pool is deposited at creation in SOL, an SPL token or a Token-2022 token | 5.6 |
 | R3 | The pool is split equally among N winners | 5.6 "Amounts" |
 | R4 | Anyone can submit; the program verifies the solution | 5.3 `commit`, `reveal`; 5.5 |
-| R5 | The first N correct solvers are paid | 5.4. Departure: see 12.1 |
-| R6 | The bounty closes after the Nth winner | 5.4. Partly met: see 12.1 |
+| R5 | The first N correct solvers are paid | 5.4. Departure: see 12.1. Phase 2 aims to meet it literally (15) |
+| R6 | The bounty closes after the Nth winner | 5.4. Partly met: see 12.1. Phase 2 aims to meet it literally (15) |
 | R7 | At least two board sizes | 5.5: 4x4, 9x9, 16x16 |
 | R8 | Assume mainnet, real money, self-interested participants | 6 |
 | R9 | TypeScript and Rust SDKs in task terms | 7 |
@@ -65,7 +72,7 @@ Transaction data on Solana is public in three ways:
 So "verify and pay on submit" rewards copying. Any safe design must make sure that seeing a solution is useless to someone who did not already have it. Two families of design do that:
 
 - **Hide the solution until it no longer helps.** This is commit-reveal, used here.
-- **Never show the solution.** This is a zero-knowledge proof, considered in [11.4](#114-zero-knowledge-proof).
+- **Never show the solution.** This is a zero-knowledge proof. It is deferred to phase 2: [11.4](#114-zero-knowledge-proof-deferred-to-phase-2) gives the reasons and [section 15](#15-phase-2-outline-pluggable-proof-schemes) the outline.
 
 ## 4. Architecture
 
@@ -88,10 +95,19 @@ flowchart LR
 
 There is no backend. All state lives in the program's accounts, and both clients read it over RPC.
 
+**Settlement and admission.** The program's code is split in two:
+
+- **Settlement** is a set of internal routines: hold the pool, pay one prize, refund unwon prizes, close the accounts. `create_bounty_*` and `close_bounty_*` are built on them, and every admission method shares them.
+- **Admission** decides which solvers hold the N winner slots and when each is paid. In phase 1 this is commit-reveal: `commit`, `reveal`, `claim_*` and `close_submission`, plus the schedule checks in `create_bounty_*`. `claim_*` checks commit-reveal's rules and then calls the routine that pays one prize.
+
+A Bounty records its admission method in a `mode` field, fixed at creation (5.1). Phase 1 accepts only commit-reveal. Phase 2 adds a second mode beside it. It reuses the settlement routines, adds its own instructions and changes the creation checks for its own mode (15.2).
+
 ### 4.1 Repository layout
 
 ```
 program/              Pinocchio program, with Shank annotations for the IDL
+  src/settlement/     pool custody, payout, refund and close
+  src/admission/      commit_reveal in phase 1; proof schemes in phase 2
 crates/sudoku-core/   no_std board and solution checks, shared by the program and the Rust SDK
 idl/                  generated IDL, committed
 clients/js/           generated TypeScript client (Solana Kit)
@@ -142,6 +158,8 @@ Seeds: `["bounty", creator, id]`, where `id` is a `u64` chosen by the client (th
 | `winners_len` | 1 | entries used in `winners` |
 | `claimed` | 1 | prizes paid so far |
 | `refunded` | 1 | `1` once the unwon prizes have gone back to the creator |
+| `mode` | 1 | admission method: `0` commit-reveal. Other values are reserved for phase 2 (15.2) |
+| `schemes` | 2 | `u16` bitmask of accepted proof schemes; `0` in commit-reveal mode |
 | `creator` | 32 | who funded it and who gets unwon prizes back |
 | `mint` | 32 | token mint; all zeros for SOL |
 | `vault` | 32 | token account holding the pool; all zeros for SOL |
@@ -154,7 +172,7 @@ Seeds: `["bounty", creator, id]`, where `id` is a `u64` chosen by the client (th
 | `winners` | 128 | up to 32 sequence numbers (`u32`), sorted ascending |
 | `cells` | 256 | the givens in row-major order, `0` for empty; unused tail is zero |
 
-Total: 533 bytes, the same for every bounty.
+Total: 536 bytes, the same for every bounty.
 
 - **Rent.** The creator pays the rent deposit and gets it back when the bounty closes.
 - **SOL custody.** For a SOL bounty the prize lamports sit in this account, on top of the rent deposit.
@@ -214,6 +232,7 @@ Each instruction starts with a 1-byte discriminator. Arguments follow in a fixed
 - **Flags.** Signer and writable flags are checked on every account that needs them.
 - **Program ids.** The System, token and Associated Token Account program ids are checked before any cross-program call.
 - **Asset.** The `*_sol` instructions require `asset == 0`. The `*_token` instructions require the token program passed in to match `asset`, the mint to equal `bounty.mint`, and the vault to equal `bounty.vault`.
+- **Mode.** `commit`, `reveal` and `claim_*` require `bounty.mode == 0`. So does the last case of `close_submission`, the only one that reads the Bounty's winners list. Any other mode fails with `UnsupportedMode`. No bounty in another mode can exist in phase 1, because creation rejects it. The checks are there so that phase 2 cannot, by omission, let a commit-reveal instruction act on a proof-mode bounty.
 - **Distinct accounts.** Where an instruction takes two accounts of the same kind they must differ. A destination token account is never the vault.
 - **Arithmetic.** All arithmetic is checked.
 
@@ -221,7 +240,7 @@ Below, **s** marks a signer and **w** a writable account. "Now" is `Clock.unix_t
 
 #### `create_bounty_sol` and `create_bounty_token`
 
-Arguments: `id`, `box_side`, `max_winners`, `prize_per_winner`, `commit_deadline`, `reveal_deadline`, `cells` (bytes).
+Arguments: `id`, `box_side`, `max_winners`, `mode`, `schemes`, `prize_per_winner`, `commit_deadline`, `reveal_deadline`, `cells` (bytes).
 
 | Variant | Accounts |
 | --- | --- |
@@ -230,6 +249,7 @@ Arguments: `id`, `box_side`, `max_winners`, `prize_per_winner`, `commit_deadline
 
 Checks:
 
+- `mode` and `schemes` are both zero. Any other value fails with `UnsupportedMode`. Why the two arguments exist in phase 1 is in 12.9.
 - `box_side` is 2, 3 or 4, and `cells` has exactly `box_side^4` bytes.
 - The givens are well-formed (5.5).
 - `max_winners` is between 1 and 32, and `prize_per_winner` is above zero.
@@ -347,7 +367,7 @@ Checks:
 - One of these holds:
   - the submission is `Committed`;
   - no Bounty exists at that address, or its `created_slot` differs from the submission's;
-  - the submission is `Verified`, the Bounty's `created_slot` matches, and `seq` is not in `winners`.
+  - the submission is `Verified`, the Bounty's `mode` is 0, its `created_slot` matches, and `seq` is not in `winners`.
 
 A submission that is in `winners` leaves only through `claim`.
 
@@ -452,7 +472,7 @@ The program returns distinct error codes, mapped to typed errors in both SDKs. T
 
 | Group | Errors |
 | --- | --- |
-| Accounts | `UnsupportedVersion` |
+| Accounts | `UnsupportedVersion`, `UnsupportedMode` |
 | Creation | `InvalidBoard`, `InvalidGivens`, `InvalidWinnerCount`, `InvalidPrize`, `InvalidSchedule`, `AmountOverflow` |
 | Tokens | `WrongAsset`, `UnsupportedTokenProgram`, `UnsupportedMintExtension`, `VaultMismatch`, `DepositMismatch`, `DestinationNotOwned` |
 | Phase | `CommitClosed`, `RevealNotOpen`, `RevealClosed`, `ClaimNotOpen`, `CloseNotAllowed` |
@@ -497,6 +517,7 @@ The assumption from the brief: mainnet, real money, every participant acts in th
 | 24 | Take the refund of unwon prizes twice | The `refunded` flag |
 | 25 | Take the refund before the winners list is final | The refund runs only from `reveal_deadline`, or once all N prizes are paid, when the list can no longer change |
 | 26 | Send someone else's claim into a token account they do not watch | A claim not signed by the solver pays only their associated token account |
+| 27 | Create a bounty in an admission mode the program does not implement, or use a commit-reveal instruction on one | Creation rejects any non-zero `mode` or `schemes`. `commit`, `reveal`, `claim_*` and the last case of `close_submission` require `mode == 0` |
 
 **Clock.** Deadlines use `Clock.unix_timestamp`, a stake-weighted median of validator vote times, bounded against drift. Treat deadlines as accurate to seconds, not exact. The design assumes this value never decreases from one block to the next (12.7).
 
@@ -527,6 +548,7 @@ The assumption from the brief: mainnet, real money, every participant acts in th
 - **Status computed for the caller.** Status includes the phase, the deadlines, commits so far, winners so far, and the caller's own submission and next allowed action.
 - **Solution storage.** Between commit and reveal the solver must still have the solution. The SDK stores it through a small interface with memory, file and browser-storage implementations.
 - **Typed errors.** Program error codes map to named errors.
+- **Mode-aware.** The SDK reads a bounty's `mode` before acting on it. In phase 1 it knows only commit-reveal: it lists only bounties whose `mode` is 0 and refuses to act on any other with a typed error. Phase 2 adds a `solve` action that picks the admission method from the mode, and a `SolutionProver` interface with one implementation per proof scheme (15.2).
 
 ### 7.3 Shape
 
@@ -606,7 +628,7 @@ It is run once each for SOL, SPL Token and Token-2022, and takes a few minutes p
 - **Hosting.** Static hosting with a public URL. Cloudflare Pages is proposed (13.8).
 - **Network.** Devnet, through the public RPC endpoint by default, configurable at build time.
 
-**Where the data comes from.** The app lists accounts with `getProgramAccounts`, filtered by account size and discriminator, plus the creator or solver address for the "mine" views. Phase is computed from the deadlines and the chain's clock. This needs no infrastructure and is enough for devnet. It does not scale (12.6).
+**Where the data comes from.** The app lists accounts with `getProgramAccounts`, filtered by account size, discriminator and the `mode` byte, plus the creator or solver address for the "mine" views. The mode filter keeps a phase 1 client from showing a bounty it cannot handle. Phase is computed from the deadlines and the chain's clock. This needs no infrastructure and is enough for devnet. It does not scale (12.6).
 
 **Creator mode.**
 
@@ -645,6 +667,8 @@ It is run once each for SOL, SPL Token and Token-2022, and takes a few minutes p
 
 **Token matrix.** Flow tests run on an SPL Token mint, a plain Token-2022 mint, a Token-2022 mint with allowed extensions, and one mint per rejected extension.
 
+**Mode.** Creation fails for a non-zero `mode` and for a non-zero `schemes`. `commit`, `reveal`, `claim_*` and the last case of `close_submission` fail on a Bounty account built by the test with `mode` set to 1. Both SDKs leave such a bounty out of their listings.
+
 ## 10. Deployment
 
 - **Build.** `cargo build-sbf`.
@@ -654,7 +678,9 @@ It is run once each for SOL, SPL Token and Token-2022, and takes a few minutes p
 - **CI.** Format, lint, build, all test levels except devnet and manual, and the generated-code drift check.
 - **Keys.** Automated agents hold only a throwaway devnet key. Deploys and anything touching the upgrade authority are done by the developer.
 
-## 11. Alternatives considered and rejected
+## 11. Alternatives considered
+
+All were rejected except 11.4, which is deferred to phase 2.
 
 ### 11.1 Plaintext submit
 
@@ -680,24 +706,24 @@ A solver commits at any time and may reveal once the commitment is older than a 
 - **Against.** The first reveal publishes the solution, so later commits must be refused. A solver who finishes a minute after the first one gets nothing, even with N = 5. The delay must outlast a transaction's lifetime, so safety rests on network timing details.
 - **Why rejected.** It breaks the multi-winner requirement for honest solvers. This was the closest call: its payout speed is a real advantage that the chosen design gives up.
 
-### 11.4 Zero-knowledge proof
+### 11.4 Zero-knowledge proof (deferred to phase 2)
 
-The solver proves "I know a valid solution, and this proof is bound to my wallet" without revealing the solution. The program verifies a Groth16 proof.
+The solver proves "I know a valid solution, and this proof is bound to my wallet" without revealing the solution, and the program verifies the proof. The points below are written for Groth16, the proof system that is cheapest to verify on Solana. Section 15 compares it with others.
 
 - **For.**
   - The only design that meets the brief literally under its threat assumption: one transaction, instant payout, close after the Nth winner.
   - The solution never becomes public, and a proof cannot be reused by another wallet. There is no reveal phase, so no waiting for a commit deadline, no missed reveals (12.3) and no leak between bounties that share a puzzle.
-  - On-chain verification is affordable; the `groth16-solana` library reports about 80,000 to 110,000 compute units for 1 to 8 public inputs.
+  - On-chain verification is affordable; the `groth16-solana` library reports about 78,000 to 109,000 compute units for 1 to 8 public inputs.
 - **Against.**
   - **Setup secret.** Groth16 needs a setup per circuit, and the setup uses secret random values. Whoever keeps them can forge a proof without a solution and drain every bounty of that board size. Nobody can verify that the values were destroyed. Unlike an upgrade authority, this power cannot be revoked or seen on-chain. The defence is a ceremony with several independent participants, repeated after every circuit change.
   - **Missing constraint.** The sudoku rules must be restated as equations, and a proof covers only what the equations pin down. One missing equation lets a non-solution pass. For example, checking that a row sums to 45 and multiplies to 362,880 accepts `1,2,4,4,4,5,7,9,9`. Tests with honest inputs still pass, so the flaw stays silent until someone exploits it. Finding such flaws is specialist review work.
   - **A circuit per board size.** A circuit has a fixed size, so 4x4, 9x9 and 16x16 each need their own circuit, setup and verifying key.
-  - **Two provers.** Both SDKs submit solutions, so proof generation is built twice, in the browser and in Rust, with identical encodings. Each client ships circuit files and proving keys.
+  - **Proving in two places.** Both SDKs submit solutions, so proofs are made in the browser and in Rust with identical encodings. Depending on the toolchain that is one prover or two (15.5). Each client ships circuit files and proving keys.
   - **A second kind of code.** The circuits sit next to the program, whether written in a circuit language or with a Rust library. Review effort moves from account security, which the brief's review focuses on, to cryptography.
 - **Does not fix.** One person using several wallets, or a creator who solves their own puzzle (12.2).
-- **Why rejected.** The weaknesses left in commit-reveal are bounded and testable: a payout is delayed, or a solver loses their own prize by missing the reveal window or being crowded out of it (12.3, 12.4). The failures this design adds are total and silent: a leaked setup secret or a missing constraint lets an outsider take every pool, and ordinary tests show neither. That is the wrong trade for a first version. It is the upgrade path if instant payout becomes a requirement (13.1).
+- **Why not first.** The weaknesses left in commit-reveal are bounded and testable: a payout is delayed, or a solver loses their own prize by missing the reveal window or being crowded out of it (12.3, 12.4). The failures this design adds are total and silent: a leaked setup secret or a missing constraint lets an outsider take every pool, and ordinary tests show neither. That is the wrong trade for a first version. It follows as phase 2, once commit-reveal has shipped (15).
 
-**Variant: zkVM.** The check is written as ordinary Rust, and a zero-knowledge virtual machine proves that it ran. That removes the hand-written circuits and the missing-constraint risk. Verifiers for such proofs exist on Solana (`sp1-solana`). It is rejected on one requirement: solvers submit from the browser (R10), and a proof small enough for a Solana transaction has to be produced on a server-class machine. For SP1, published figures for that step range from about 32 GB to 128 GB of memory, depending on the version. The app has no backend (11.9), and handing the solution to an outside proving service means trusting it not to claim the prize itself. Proving time, service cost and the verifier's compute cost were not checked.
+**Variant: zkVM, rejected.** The check is written as ordinary Rust, and a zero-knowledge virtual machine proves that it ran. That removes the hand-written circuits and the missing-constraint risk. Verifiers for such proofs exist on Solana (`sp1-solana`). It is rejected on one requirement: solvers submit from the browser (R10), and a proof small enough for a Solana transaction has to be produced on a server-class machine. For SP1, published figures for that step range from about 32 GB to 128 GB of memory, depending on the version. The app has no backend (11.9), and handing the solution to an outside proving service means trusting it not to claim the prize itself. Proving time, service cost and the verifier's compute cost were not checked.
 
 ### 11.5 Wrapped SOL only
 
@@ -748,7 +774,7 @@ A server follows the chain and serves bounties from a database.
 | Ranking | Commit order | Reveal order | Reveal order starts a fee auction when reveals open |
 | Unclaimed prizes | Stay in the bounty until paid | Return to the creator after a claim deadline | A creator could set a short deadline, fill the low sequence numbers with junk commits, and take back prizes that were won |
 | Who may send a claim | Anyone; the payee is fixed | Only the solver | The payee cannot be changed, and a creator can pay winners to close the bounty |
-| Bounty account size | Fixed 533 bytes | Sized to the board and N | One layout, a simple size filter and a plain IDL type; the extra rent is refunded |
+| Bounty account size | Fixed 536 bytes | Sized to the board and N | One layout, a simple size filter and a plain IDL type; the extra rent is refunded |
 | Cell encoding | One byte per cell | Packed nibbles | Half the bytes is not worth the bit handling |
 | Vault | Associated token account, address stored | Custom PDA token account | Standard address, and the ATA program sizes Token-2022 accounts correctly |
 | Deadlines | Unix time | Slots | Creators think in wall-clock time; slot length is not a constant |
@@ -759,7 +785,7 @@ A server follows the chain and serves bounties from a database.
 
 These need a decision from the reviewers before the build starts.
 
-1. **Departure from the brief.** The brief says the program pays the first N correct solutions and closes after the Nth winner. This design pays at reveal, so a solver who solves in an hour may wait days for a long commit phase to end. It closes after the Nth winner only when the first N committers all reveal. The only design that avoids both is the zero-knowledge one (11.4).
+1. **Departure from the brief.** The brief says the program pays the first N correct solutions and closes after the Nth winner. This design pays at reveal, so a solver who solves in an hour may wait days for a long commit phase to end. It closes after the Nth winner only when the first N committers all reveal. The only design that avoids both is the zero-knowledge one, which is deferred to phase 2 (11.4, 15).
 2. **"N winners" cannot be enforced against one determined person.** One solver can commit from N wallets. A creator who knows the solution can do the same and take the pool back. No on-chain rule distinguishes wallets from people.
 3. **A missed reveal is a lost prize.** Solvers must come back after `commit_deadline` and must still have their solution. The SDK and app reduce the risk; they cannot remove it.
 4. **The reveal phase can be crowded.** Every commit, reveal and claim writes the one Bounty account, and anyone can spend that account's per-block compute allowance. Someone who gains when reveals fail, such as a creator or a lower-ranked solver, can pay to do it. A longer window and priority fees raise the cost; they do not remove the attack.
@@ -771,10 +797,11 @@ These need a decision from the reviewers before the build starts.
    - that `Clock.unix_timestamp` never decreases between blocks;
    - the current per-account compute cap per block.
 8. **The devnet program is upgradeable by a single developer key.**
+9. **Phase 1 carries two fields that only phase 2 uses.** `mode` and `schemes` cost three bytes per bounty, two instruction arguments with a zero check at creation, a mode check in five other instructions, one error and their tests. The benefit is modest: both phases share one account layout with no version change or migration, and the commit-reveal instructions refuse other modes from the first deployment. The creation arguments may still change in phase 2 (13.16). If phase 2 is not wanted, the fields should be removed before the build.
 
 ## 13. Open questions
 
-1. Is scheduled commit-reveal an acceptable reading of "pays the first N correct", or is the zero-knowledge design expected?
+1. Is commit-reveal as phase 1, with proof-based admission as phase 2, an acceptable order? Or is the zero-knowledge design expected first?
 2. Is resistance to one person using many wallets in scope? If so, what identity source is acceptable?
 3. Where should the line on issuer control sit? Today a freeze authority is accepted, and `Pausable` and `DefaultAccountState` are rejected.
 4. Should a mint be accepted when a rejected extension is present but inert, such as a zero fee or an unset hook program? Is `TransferFeeConfig` worth supporting by treating the amount received as the pool?
@@ -785,6 +812,15 @@ These need a decision from the reviewers before the build starts.
 9. Is a single-key upgrade authority acceptable on devnet?
 10. Should `PermissionedBurn` be allowed? From its description it does not affect transfers.
 11. Should `claim` stay open to any sender, or be limited to the solver and the creator?
+
+Questions 12 to 17 are about phase 2 (15) and do not block phase 1.
+
+12. Which toolchain comes first? arkworks is proposed (15.5).
+13. How are the givens and the wallet address encoded as public inputs? Is the bounty address bound into the proof as well?
+14. May one bounty accept several proof schemes, given that it is then as safe as the weakest?
+15. Which board sizes get a circuit first?
+16. When does a proof-mode bounty expire, so that the creator can take back unwon prizes, and which schedule arguments does its creation take?
+17. How is a scheme that turns out to be broken switched off, and what happens to funded bounties that accept it?
 
 ## 14. Limitations and pre-mainnet work
 
@@ -808,7 +844,7 @@ This list is updated during the build and delivered with the project.
 
 ### 14.2 Before mainnet
 
-- Decide the upgrade authority: a multisig, or none.
+- Decide the upgrade authority: a multisig, or none. With phase 2, "none" also means that no scheme can be added and a broken one cannot be switched off.
 - External audit.
 - Verified build, so anyone can check the deployed code against the source.
 - `security.txt` with a disclosure contact.
@@ -816,3 +852,147 @@ This list is updated during the build and delivered with the project.
 - Review the schedule bounds against real usage.
 - Rent and compute costs calculated per bounty and per solver.
 - A decision on each open question in section 13.
+- If phase 2 ships: a setup ceremony with several independent participants for each Groth16 circuit, an audit of every circuit and verifier, a build that contains no test-setup key, and one accepted scheme per bounty unless 13.14 is decided otherwise.
+
+## 15. Phase 2 outline: pluggable proof schemes
+
+This section is an outline, not a design to build from. It records the direction and the research behind it, so that phase 1 leaves the right seams. A revision of this spec, written after a prototype, replaces it before any phase 2 code is written.
+
+### 15.1 Goal and requirements
+
+A solver sends one transaction that carries a zero-knowledge proof of a valid solution. The program verifies the proof, gives the solver the next free winner slot and pays. There is no commit, no reveal and no waiting. After the Nth winner nothing more can be won, and the creator can close the bounty at once (R5, R6).
+
+Requirements:
+
+- Every scheme's proof can be made in the browser, on an ordinary laptop or phone. The Rust SDK makes proofs for the schemes that have a native prover (15.2).
+- No server sees the solution.
+- The proof is verified on-chain within Solana's limits: 1.4 million compute units and 1,232 bytes per transaction. Steps 1 and 2 in 15.4 must fit one transaction. Step 3 would need several.
+- The proof hides the solution and is bound to the solver's wallet, so a copied proof can pay only the original solver.
+- One wallet wins at most one slot per bounty, however many times it sends a proof.
+- Phase 1 bounties and phase 1 code keep working unchanged.
+
+### 15.2 How it plugs in
+
+| Where | Phase 1 | Phase 2 |
+| --- | --- | --- |
+| Program | `mode` and `schemes` exist on the Bounty and must be zero | `mode = 1` is proof mode. Two new instructions, `submit_proof_sol` and `submit_proof_token`, take a scheme id and a proof. Each checks that the bounty accepts the scheme, verifies the proof, records the winner and pays, in one transaction |
+| Shared statement | Not needed | One written statement that every circuit implements (15.3) |
+| SDKs | `commit`, then `reveal` | `solve` reads the bounty's mode. In proof mode it loads a prover for one of the accepted schemes, makes the proof and submits it. Each prover is a separate module behind a `SolutionProver` interface, fetched only when used |
+| Web app | No choice to make | The creator picks the mode and ticks the accepted schemes. The solver picks a scheme from a menu and sees its proving time, proof size and compute used |
+
+What phase 2 does to the phase 1 program:
+
+- **Reused as built.** The settlement routines (4), the Bounty layout, the token rules (5.6) and `close_bounty_*`.
+- **Added.** The two submit instructions, one per asset kind for the reason in 11.8, a winner record, and the verifiers and their keys.
+- **Changed for proof mode.** The checks in `create_bounty_*`: `schemes` is non-zero, has no unknown bit, and every scheme in it supports the board size. The schedule checks change too, because proof mode has no commit or reveal window (13.16).
+- **Not used in proof mode.** `commit`, `reveal`, `claim_*` and the ranking by sequence number. A verified proof takes the next free slot and is paid at once, so `winners_len` and `claimed` rise together. Phase 1's mode checks (5.3) keep these instructions off a proof-mode bounty.
+
+Rules:
+
+- **A scheme is a pair:** a proof system and the toolchain that makes its proofs. The program has one verifier per proof system and one verifying key per scheme and board size.
+- **Verifiers and keys are compiled into the program.** A creator chooses among them and cannot supply one. A verifier that accepts anything would let a creator take the pool back, which is the cancel this design refuses (6, row 19). A verifier in a separate program is allowed only if that program has no upgrade authority and its address is fixed in this one. Otherwise its upgrade authority could change what counts as a valid proof.
+- **One slot per wallet.** A submit instruction creates a winner record at an address derived from the bounty and the wallet, and fails if one exists. The solver pays its rent and gets it back only after the Bounty is closed. Duplicates are caught by wallet, never by proof bytes, because a valid Groth16 proof can be re-randomized into a different valid proof of the same statement. Without this rule one wallet could take every slot with one proof, and a resent transaction that lands twice would be paid twice.
+- **Expiry.** A submit instruction fails at or after the bounty's expiry, and once `refunded` is set. The refund of unwon prizes then still runs only when the list of winners can no longer change (6, row 25).
+- **A scheme id never changes meaning.** A changed circuit or key gets a new id. Replacing the key behind an existing id would change the rules of bounties that are already funded.
+- **No test key in a mainnet build.** Keys from a one-person setup (15.6) are compiled in only under a devnet build feature, and a test checks that the mainnet build has none.
+- **One mode per bounty.** A bounty is commit-reveal or proof mode, never both.
+- **Weakest link.** A bounty that accepts several schemes is as safe as the least safe of them. The creator's choice is explicit in `schemes`. On devnet a bounty may accept several, so that schemes can be compared side by side. With real funds the proposal is one per bounty (13.14, 14.2).
+- **Smallest board first.** Each scheme starts with the 4x4 board. Which board sizes a scheme supports is a table in the program.
+- **Rust SDK.** It supports commit-reveal and the schemes whose prover runs natively in Rust. Other schemes are browser-only, and the SDK says so. The CLI's `e2e` run (7.4) covers only the native ones; browser-only schemes are tested through the TypeScript SDK.
+- **Large proofs.** A proof that does not fit in one transaction would be uploaded to a temporary account and might be verified over several transactions. The interface leaves room for that path. It is designed only if step 3 in 15.4 is reached.
+
+### 15.3 Statement v1
+
+Every scheme proves the same statement:
+
+> I know a grid that satisfies the sudoku rules for this board size and equals the givens wherever they are filled, and this proof was made for this wallet.
+
+- **Public inputs.** The givens and the solver's wallet address. The program derives both itself, from the Bounty account and from the signer. They are never read from instruction data.
+- **Private input.** The solution.
+- **One encoding.** How the givens and the address are packed into field elements is defined once and used by every circuit, so the program builds the public inputs the same way whatever the scheme. The encoding is open (13.13).
+- **One-to-one.** Two different sets of givens, or two different addresses, never pack into the same public inputs.
+- **Every public input is constrained.** Each one appears in at least one constraint of the circuit. In some toolchains an input that no constraint uses is not bound by the proof, and a copied proof would then pay the copier.
+- **Negative tests, per scheme and board size.** A proof made for one wallet fails when another wallet sends it. A proof made for one set of givens fails on a bounty whose givens differ in a single cell.
+
+### 15.4 Three proof systems, tried in order
+
+| | Groth16 | PLONK | Hash-based STARK |
+| --- | --- | --- | --- |
+| Security rests on | Elliptic-curve pairings | Elliptic-curve pairings | Hash functions |
+| Setup | A secret per circuit, generated by whoever runs the setup | One public ceremony, reused by every circuit | None |
+| Proof size | 128 to 256 bytes | Under 1 KB, estimated from the proof's layout | Kilobytes to tens of kilobytes |
+| Verifying on Solana | 78,000 to 109,000 compute units, one transaction | About 968,000 compute units, one transaction | 1.1 to 1.3 million compute units after a multi-transaction upload in two examples; spread over several transactions in a third |
+| Verifier available | `groth16-solana`, used in production by Light Protocol | `mosaic-plonk`, unaudited | None that is reusable |
+| Hides the solution | Yes | Yes | Only in a hiding mode, which not every library has |
+| Post-quantum | No | No | Believed so |
+
+Post-quantum standing is recorded but is not a selection criterion. Solana's own signatures are not post-quantum, and a bounty lives for hours or days.
+
+| Step | Proof system | Why this position | Gate to start |
+| --- | --- | --- | --- |
+| 1 | Groth16: arkworks first, then the other three toolchains in 15.5 | Every part exists, it is the cheapest, and its verifier is the only one used in production | Phase 1 has shipped |
+| 2 | PLONK | The Circom circuit written for a Groth16 scheme also produces PLONK proofs. It shows what removing our own setup costs: about ten times the compute. Devnet only, because the verifier is unaudited | Step 1 works on devnet with the Circom scheme |
+| 3 | Hash-based STARK, with Plonky3 in its hiding mode | No setup at all, but no reusable Solana verifier. A time-boxed experiment whose success criterion is fixed in advance: a 4x4 proof verified on devnet, with the transactions and compute measured | Steps 1 and 2 work |
+
+### 15.5 Candidate toolchains
+
+The facts below were read from each project's own repository or documentation between 2026-12-09 and 2026-12-11. Compute figures are the projects' own benchmarks. Nothing was built or measured for this spec.
+
+| Scheme | Circuit written in | Browser prover | Rust SDK prover | On-chain verifier |
+| --- | --- | --- | --- | --- |
+| Groth16, arkworks 0.6.0 | Rust | Our prover compiled to WebAssembly | The same code, native | `groth16-solana` 0.3.1 inside the program; the key and proof conversion is written by hand |
+| Groth16, Noir with Sunspot | Noir | `@reilabs/sunspot_js` 2.1.0 | Not checked | Sunspot's verifier, a separate program per circuit, or `groth16-solana` with its gnark-commitment feature (not confirmed). Proofs of 324 to 388 bytes. Sunspot was audited in 2026 |
+| Groth16, gnark 0.16.5 | Go | gnark's own WebAssembly build, experimental and unaudited | Needs a bridge to Go | `groth16-solana`, with a built-in key converter; 135,000 to 165,000 compute units when the circuit uses gnark's commitment extension |
+| Groth16, Circom with snarkjs | Circom | snarkjs | A second prover, in Rust | `groth16-solana`, with built-in key and proof converters |
+| PLONK, Circom with snarkjs | Circom | snarkjs | Not checked | `mosaic-plonk`; whether its crates fit a Pinocchio program is not checked |
+
+arkworks is proposed first because one prover, in the program's own language, serves both SDKs.
+
+Sunspot's own verifier is a separate program, so it falls under the rule on external verifiers in 15.2.
+
+**Reference code.** Mosaic ships a 9x9 sudoku circuit written with arkworks and proved with Groth16. It cannot be used as it is, for four reasons:
+
+- Its row, column and box check tests only the sum and the sum of squares, which `2,2,3,3,4,7,7,8,9` passes. Its own documentation says so.
+- The proof is not bound to a wallet, so anyone can copy it.
+- It has 81 public inputs, one per cell, where a few packed values would do.
+- Its setup seed is published in the source.
+
+Mosaic also has an adapter from arkworks keys and proofs to the on-chain byte layout, which is a candidate for the conversion the arkworks scheme needs. It is unaudited.
+
+### 15.6 Setup on devnet
+
+- **Groth16 schemes** use a setup run by one person, who could therefore forge proofs. `groth16-solana` can mark a verifying key as an insecure test setup, and the mark can be read back from the deployed program binary. Phase 2 uses it, and keeps these keys out of any mainnet build (15.2).
+- **The PLONK scheme** uses the output of a public ceremony and needs no setup of ours.
+- **Before real funds,** every Groth16 circuit needs a ceremony with several independent participants (14.2).
+
+### 15.7 Research track
+
+These were examined and are not planned. Step 3 in 15.4 would start from the fourth row.
+
+| Route | Why it is not a phase 2 scheme |
+| --- | --- |
+| PQZK: a Winterfell 0.12 STARK verified in a Solana program | Winterfell's proofs are not zero-knowledge, so the solution could leak. A 4.4 KB proof of a toy statement already costs 1.10 million of the 1.4 million compute units. Research-only and unaudited |
+| Aspis: a Circle STARK verified in one transaction | Zero-knowledge, with machine-checked proofs, but its verifier checks one statement, an Aspis payment. A 55.8 KB proof, 18 transactions and 1.27 million compute units. Unaudited |
+| STARKPack: merging many STARK proofs into one | It helps a prover who makes many proofs. Each solver here makes one, so there is nothing to merge. It adds no hiding and has no Solana verifier |
+| Plonky3 in its hiding mode, verified across several transactions, as ShorStop does | The only general-purpose hash-based route found that hides its input. No reusable Solana verifier exists: the sudoku statement and the verifier would both be ours to write. The cost of a sudoku-sized proof is not measured |
+| Mosaic's FRI-STARK verifier | Unfinished by its own status table, with a target of about 9.4 million compute units, above the limit of one transaction |
+
+### 15.8 Risks
+
+- **Total and silent failures.** A leaked setup secret or a missing constraint lets an outsider take every pool that accepts that scheme, and ordinary tests show neither (11.4).
+- **Weakest link.** Each scheme a bounty accepts is another way to lose its pool.
+- **A broken scheme stays live until an upgrade.** Verifiers are compiled in, so switching one off takes a program upgrade. Bounties that accept it stay exposed until then (13.17).
+- **Many circuits.** Every scheme needs a circuit, a key and a review per board size.
+- **Unaudited parts.** arkworks describes itself as an academic prototype. Mosaic is unaudited. gnark's browser build is experimental.
+- **Tight limits for PLONK.** Verification leaves about 400,000 compute units for the rest of the transaction. Whether the proof fits in one transaction next to the token accounts is not checked.
+- **Crowding still applies.** Every submission writes the one Bounty account (12.4).
+
+The open questions for this phase are 13.12 to 13.17.
+
+### 15.9 Sources
+
+- Groth16 on Solana: [groth16-solana](https://github.com/Lightprotocol/groth16-solana)
+- Toolchains: [arkworks groth16](https://github.com/arkworks-rs/groth16), [Sunspot](https://github.com/reilabs/sunspot), [@reilabs/sunspot_js](https://www.npmjs.com/package/@reilabs/sunspot_js), [gnark WebGPU and WebAssembly backend](https://github.com/Consensys/gnark/tree/v0.16.5/backend/accelerated/webgpu), [Plonky3](https://github.com/Plonky3/Plonky3)
+- Verifier libraries and reference code: [Mosaic](https://github.com/wienerlabs/mosaic)
+- Hash-based routes: [PQZK full-chain](https://github.com/pqzk-labs/solana-pqzk-fullchain) and [its paper](https://eprint.iacr.org/2025/1741), [Aspis ZK](https://github.com/DJBarker87/aspisZK), [ShorStop](https://github.com/LimeChain/ShorStop), [Winterfell](https://github.com/facebook/winterfell), [STARKPack](https://www.nethermind.io/blog/starkpack-aggregating-starks-for-shorter-proofs-and-faster-verification)
+- Survey: [ZK on Solana in 2026: a practical comparison](https://aspis.djbmaths.uk/research/zk-on-solana-2026/), written by the author of Aspis
