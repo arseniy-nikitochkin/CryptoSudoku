@@ -1,0 +1,4 @@
+packages:
+  - clients/js
+  - sdk/ts
+  - app

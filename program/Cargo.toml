@@ -1,0 +1,20 @@
+[package]
+name = "sudoku-bounty"
+version = "0.1.0"
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+pinocchio.workspace = true
+
+[dev-dependencies]
+mollusk-svm.workspace = true
+litesvm.workspace = true
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))', 'cfg(target_feature, values("static-syscalls"))'] }
+
+[lints.clippy]
+all = "warn"
