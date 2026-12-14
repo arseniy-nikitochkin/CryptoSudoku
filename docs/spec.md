@@ -1,9 +1,9 @@
 # Sudoku Bounty: requirements and design
 
-- Status: draft for team review
+- Status: accepted as the basis for the build on 2026-12-14. Team review continues, and its results are folded in ([plan.md](plan.md), section 6)
 - Date: 2026-12-04, revised 2026-12-14
 - Answers: [intent.md](intent.md)
-- Next: `plan.md` (files, order of work, risks, proof) is written after this spec is accepted.
+- Next: [plan.md](plan.md) (files, modules, order of work, risks, proof)
 
 ## 1. Summary
 
@@ -100,7 +100,7 @@ There is no backend. All state lives in the program's accounts, and both clients
 - **Settlement** is a set of internal routines: hold the pool, pay one prize, refund unwon prizes, close the accounts. `create_bounty_*` and `close_bounty_*` are built on them, and every admission method shares them.
 - **Admission** decides which solvers hold the N winner slots and when each is paid. In phase 1 this is commit-reveal: `commit`, `reveal`, `claim_*` and `close_submission`, plus the schedule checks in `create_bounty_*`. `claim_*` checks commit-reveal's rules and then calls the routine that pays one prize.
 
-A Bounty records its admission method in a `mode` field, fixed at creation (5.1). Phase 1 accepts only commit-reveal. Phase 2 adds a second mode beside it. It reuses the settlement routines, adds its own instructions and changes the creation checks for its own mode (15.2).
+A Bounty records its admission method in a `mode` field, fixed at creation (5.1). Phase 1 accepts only commit-reveal. Phase 2 adds a second mode beside it. It reuses the settlement routines, adds its own instructions and changes the creation checks for its own mode (15.2). The modules, their interfaces and the steps for swapping one are drawn in [plan.md](plan.md), section 2.
 
 ### 4.1 Repository layout
 
@@ -122,7 +122,7 @@ docs/                 intent.md, spec.md, plan.md
 
 ### 4.2 Toolchain
 
-Versions are the latest stable ones seen on 2026-12-04 on crates.io, the npm registry, docs.rs and GitHub releases. They are pinned in lockfiles when the repo is scaffolded.
+Versions are the latest stable ones seen on 2026-12-04 on crates.io, the npm registry, docs.rs and GitHub releases, except where a note says otherwise. They are pinned in lockfiles. Agave stays at 4.4.2, with SBF platform tools v1.57, because later releases publish no build for Intel Macs, and one is the development machine ([plan.md](plan.md), section 7).
 
 | Layer | Choice | Version seen |
 | --- | --- | --- |
@@ -131,7 +131,7 @@ Versions are the latest stable ones seen on 2026-12-04 on crates.io, the npm reg
 | CLI and build | Agave (`solana`, `cargo build-sbf`) | 4.4.2 |
 | IDL | `shank`, converted with `@codama/nodes-from-anchor` | 0.4.9, 1.5.6 |
 | Client generation | `codama`, `@codama/renderers-js`, `@codama/renderers-rust` | 1.11.0, 2.9.1, 3.2.0 |
-| Program tests | `mollusk-svm`, `litesvm` | 0.18.1, 0.18.3 |
+| Program tests | `mollusk-svm`, `litesvm` | 0.16.4, 0.18.4. Mollusk 0.18.1 cannot share a workspace with LiteSVM 0.18.4: they need different versions of the Solana runtime crates (16) |
 | TypeScript client | `@solana/kit`, `@solana/kit-plugin-rpc`, `@solana/kit-plugin-wallet`, `@solana/kit-plugin-litesvm` | 8.6.0, 0.23.0, 0.23.0, 0.23.0 |
 
 ## 5. On-chain program
@@ -548,7 +548,7 @@ The assumption from the brief: mainnet, real money, every participant acts in th
 - **Status computed for the caller.** Status includes the phase, the deadlines, commits so far, winners so far, and the caller's own submission and next allowed action.
 - **Solution storage.** Between commit and reveal the solver must still have the solution. The SDK stores it through a small interface with memory, file and browser-storage implementations.
 - **Typed errors.** Program error codes map to named errors.
-- **Mode-aware.** The SDK reads a bounty's `mode` before acting on it. In phase 1 it knows only commit-reveal: it lists only bounties whose `mode` is 0 and refuses to act on any other with a typed error. Phase 2 adds a `solve` action that picks the admission method from the mode, and a `SolutionProver` interface with one implementation per proof scheme (15.2).
+- **Mode-aware.** The SDK reads a bounty's `mode` before acting on it. In phase 1 it knows only commit-reveal: it lists only bounties whose `mode` is 0 and refuses to act on any other with a typed error. Each admission method sits behind one internal interface, so adding a mode does not touch the others. Phase 2 adds a `solve` action that picks the admission method from the mode, and a `SolutionProver` interface with one implementation per proof scheme (15.2).
 
 ### 7.3 Shape
 
@@ -605,6 +605,8 @@ client.commit(&bounty, &solution)?;
 client.reveal(&bounty)?;        // also claims when it can
 client.close_bounty(&bounty)?;
 ```
+
+As in TypeScript, `new` is a shortcut. Tests build the same client over LiteSVM through a transport trait.
 
 ### 7.4 CLI
 
@@ -663,7 +665,7 @@ It is run once each for SOL, SPL Token and Token-2022, and takes a few minutes p
 | Devnet | CLI `e2e` | The full scenario for SOL, SPL Token and Token-2022 |
 | Manual | Web app | Creator and solver walkthroughs with a real wallet |
 
-**Coverage rule.** Each item of the manual security checklist maps to at least one failing test: wrong signer, wrong owner, not writable, wrong PDA, wrong account type, re-initialization, duplicate accounts, wrong program id in a cross-program call, overflow, incorrect close. Each `unsafe` block has a test at its length boundary.
+**Coverage rule.** Each item of the manual security checklist maps to at least one failing test that asserts the specific error (5.7): wrong signer, wrong owner, not writable, wrong PDA, wrong account type, re-initialization, duplicate accounts, wrong program id in a cross-program call, overflow, incorrect close. Each `unsafe` block has a test at its length boundary.
 
 **Token matrix.** Flow tests run on an SPL Token mint, a plain Token-2022 mint, a Token-2022 mint with allowed extensions, and one mint per rejected extension.
 
@@ -783,7 +785,7 @@ A server follows the chain and serves bounties from a database.
 
 ## 12. Areas of concern
 
-These need a decision from the reviewers before the build starts.
+The build proceeds on the choices made in this spec. A reviewer's decision on any point below may change it, and each change is recorded in the change log (16) first.
 
 1. **Departure from the brief.** The brief says the program pays the first N correct solutions and closes after the Nth winner. This design pays at reveal, so a solver who solves in an hour may wait days for a long commit phase to end. It closes after the Nth winner only when the first N committers all reveal. The only design that avoids both is the zero-knowledge one, which is deferred to phase 2 (11.4, 15).
 2. **"N winners" cannot be enforced against one determined person.** One solver can commit from N wallets. A creator who knows the solution can do the same and take the pool back. No on-chain rule distinguishes wallets from people.
@@ -891,8 +893,8 @@ Rules:
 
 - **A scheme is a pair:** a proof system and the toolchain that makes its proofs. The program has one verifier per proof system and one verifying key per scheme and board size.
 - **Verifiers and keys are compiled into the program.** A creator chooses among them and cannot supply one. A verifier that accepts anything would let a creator take the pool back, which is the cancel this design refuses (6, row 19). A verifier in a separate program is allowed only if that program has no upgrade authority and its address is fixed in this one. Otherwise its upgrade authority could change what counts as a valid proof.
-- **One slot per wallet.** A submit instruction creates a winner record at an address derived from the bounty and the wallet, and fails if one exists. The solver pays its rent and gets it back only after the Bounty is closed. Duplicates are caught by wallet, never by proof bytes, because a valid Groth16 proof can be re-randomized into a different valid proof of the same statement. Without this rule one wallet could take every slot with one proof, and a resent transaction that lands twice would be paid twice.
-- **Expiry.** A submit instruction fails at or after the bounty's expiry, and once `refunded` is set. The refund of unwon prizes then still runs only when the list of winners can no longer change (6, row 25).
+- **One slot per wallet.** A submit instruction creates a winner record at an address derived from the bounty and the wallet, and fails if one exists for this bounty instance. The record stores the Bounty's `created_slot`, so a record left from an earlier bounty at the same address is overwritten, not counted. The solver pays its rent, and a separate instruction returns it once the Bounty is closed. Duplicates are caught by wallet, never by proof bytes, because a valid Groth16 proof can be re-randomized into a different valid proof of the same statement. Without this rule one wallet could take every slot with one proof, and a resent transaction that lands twice would be paid twice.
+- **Expiry and full bounties.** A submit instruction fails at or after the bounty's expiry, once `refunded` is set, and once all N winner slots are taken. The refund of unwon prizes then still runs only when the list of winners can no longer change (6, row 25).
 - **A scheme id never changes meaning.** A changed circuit or key gets a new id. Replacing the key behind an existing id would change the rules of bounties that are already funded.
 - **No test key in a mainnet build.** Keys from a one-person setup (15.6) are compiled in only under a devnet build feature, and a test checks that the mainnet build has none.
 - **One mode per bounty.** A bounty is commit-reveal or proof mode, never both.
@@ -909,7 +911,7 @@ Every scheme proves the same statement:
 
 - **Public inputs.** The givens and the solver's wallet address. The program derives both itself, from the Bounty account and from the signer. They are never read from instruction data.
 - **Private input.** The solution.
-- **One encoding.** How the givens and the address are packed into field elements is defined once and used by every circuit, so the program builds the public inputs the same way whatever the scheme. The encoding is open (13.13).
+- **One encoding per field.** How the givens and the address are packed into field elements is defined once for each field and used by every circuit over it, so the program builds the public inputs the same way for every scheme on that field. Groth16 and PLONK on BN254 share one encoding. A STARK over a small field needs its own. Each encoding has test vectors shared by the program and both SDKs. The encodings are open (13.13).
 - **One-to-one.** Two different sets of givens, or two different addresses, never pack into the same public inputs.
 - **Every public input is constrained.** Each one appears in at least one constraint of the circuit. In some toolchains an input that no constraint uses is not bound by the proof, and a copied proof would then pay the copier.
 - **Negative tests, per scheme and board size.** A proof made for one wallet fails when another wallet sends it. A proof made for one set of givens fails on a bounty whose givens differ in a single cell.
@@ -996,3 +998,13 @@ The open questions for this phase are 13.12 to 13.17.
 - Verifier libraries and reference code: [Mosaic](https://github.com/wienerlabs/mosaic)
 - Hash-based routes: [PQZK full-chain](https://github.com/pqzk-labs/solana-pqzk-fullchain) and [its paper](https://eprint.iacr.org/2025/1741), [Aspis ZK](https://github.com/DJBarker87/aspisZK), [ShorStop](https://github.com/LimeChain/ShorStop), [Winterfell](https://github.com/facebook/winterfell), [STARKPack](https://www.nethermind.io/blog/starkpack-aggregating-starks-for-shorter-proofs-and-faster-verification)
 - Survey: [ZK on Solana in 2026: a practical comparison](https://aspis.djbmaths.uk/research/zk-on-solana-2026/), written by the author of Aspis
+
+## 16. Change log
+
+Every change to this spec made after it was accepted as the basis for the build is listed here, with its reason, before the code changes. This log is the updated design document the brief asks for.
+
+| Date | Change | Reason |
+| --- | --- | --- |
+| 2026-12-14 | Accepted as the basis for the build. [plan.md](plan.md) written | Start of the build |
+| 2026-12-14 | 4.2: Mollusk pinned to 0.16.4 instead of 0.18.1, LiteSVM to 0.18.4; Agave held at 4.4.2 | Mollusk 0.18.1 and LiteSVM 0.18.4 need different versions of the Solana runtime crates and cannot share a workspace. Later Agave releases have no Intel Mac build |
+| 2026-12-14 | 9: a failing test asserts the specific error. 7.3: the Rust client is built over a transport. 15.2: a submit instruction also fails once every slot is taken; the winner record stores `created_slot` and is closed by its own instruction. 15.3: one public-input encoding per field | Review of `plan.md` |
