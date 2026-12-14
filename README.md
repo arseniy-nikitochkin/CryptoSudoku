@@ -15,7 +15,7 @@ Milestone M0. The toolchain and workspaces are in place. The program is a stub t
 
 | Tool | Version |
 | --- | --- |
-| Rust (host) | 1.100.1, pinned by `rust-toolchain.toml` (installed by rustup on first use) |
+| Rust (host) | 1.100.1, pinned by `rust-toolchain.toml`. Needs [rustup](https://rustup.rs), which downloads this version the first time a `cargo` command runs in the repository |
 | Agave (Solana CLI, `cargo build-sbf`) | 4.4.2 |
 | platform-tools | v1.57 (default of `cargo build-sbf` 4.5.0 bundled with Agave 4.4.2; SBF Rust 1.95.0) |
 | Node.js | 24 or newer |
@@ -29,6 +29,14 @@ Install Agave 4.4.2:
 sh -c "$(curl -sSfL https://release.anza.xyz/v4.4.2/install)"
 ```
 
+Then put its tools on your `PATH`, for example in `~/.zshenv` or `~/.bashrc`, and open a new terminal:
+
+```sh
+export PATH="$HOME/.local/share/solana/install/active_release/bin:$PATH"
+```
+
+`solana --version` should print `4.4.2`, and `cargo build-sbf --version` should print `4.5.0` with default platform-tools `v1.57`.
+
 ## Build and test
 
 ```sh
@@ -39,9 +47,13 @@ cargo build-sbf --manifest-path program/Cargo.toml --tools-version v1.57
 pnpm install
 ```
 
-The first `cargo build-sbf` downloads platform-tools v1.57 into `~/.cache/solana`, which takes a few minutes.
+What to expect:
 
-`cargo build-sbf` writes `target/deploy/sudoku_bounty.so` and a throwaway keypair next to it. Both are git-ignored.
+- `cargo test` runs one test today, `program/tests/toolchain.rs`, which checks that Mollusk and LiteSVM load together. The other test targets are empty.
+- The first `cargo build-sbf` downloads platform-tools v1.57 into `~/.cache/solana`, which takes a few minutes.
+- `cargo build-sbf` writes `target/deploy/sudoku_bounty.so` and a throwaway keypair next to it. Both are git-ignored.
+- `cargo build-sbf` prints a warning that it was installed with the Solana CLI and suggests `cargo install cargo-build-sbf`. Ignore it: newer versions default to platform-tools v1.58, which has no Intel Mac build.
+- `pnpm install` has nothing to install until the TypeScript packages exist.
 
 ## Layout
 
