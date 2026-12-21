@@ -34,6 +34,7 @@ jobs:
             ~/.cargo/git
             ~/.cache/solana
             target
+            !target/deploy
           key: ${{ runner.os }}-rust-${{ env.RUST_TOOLCHAIN }}-agave-${{ env.AGAVE_VERSION }}-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-rust-${{ env.RUST_TOOLCHAIN }}-agave-${{ env.AGAVE_VERSION }}-
@@ -44,13 +45,15 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Test
-        run: cargo test --workspace
-
       - name: Install Agave
         run: |
           sh -c "$(curl -sSfL https://release.anza.xyz/v${AGAVE_VERSION}/install)"
           echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
 
+      # The program tests load target/deploy/sudoku_bounty.so, so the program
+      # is built before they run.
       - name: Build SBF program
         run: cargo build-sbf --manifest-path program/Cargo.toml --tools-version "$PLATFORM_TOOLS"
+
+      - name: Test
+        run: cargo test --workspace

@@ -42,14 +42,15 @@ export PATH="$HOME/.local/share/solana/install/active_release/bin:$PATH"
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
 cargo build-sbf --manifest-path program/Cargo.toml --tools-version v1.57
+cargo test --workspace
 pnpm install
 ```
 
 What to expect:
 
-- `cargo test` runs one test today, `program/tests/toolchain.rs`, which checks that Mollusk and LiteSVM load together. The other test targets are empty.
+- Build before testing. The program tests load `target/deploy/sudoku_bounty.so`, or the file in `SBF_OUT_DIR` if that variable is set, so an old build is tested as it is.
+- `cargo test` runs the `sudoku-core` unit and property tests, the Mollusk instruction tests, and the LiteSVM flow and attack tests, about 360 in all. `token_instructions` takes about a minute, mostly for the test that tries every Token-2022 extension type.
 - The first `cargo build-sbf` downloads platform-tools v1.57 into `~/.cache/solana`, which takes a few minutes.
 - `cargo build-sbf` writes `target/deploy/sudoku_bounty.so` and a throwaway keypair next to it. Both are git-ignored.
 - `cargo build-sbf` prints a warning that it was installed with the Solana CLI and suggests `cargo install cargo-build-sbf`. Ignore it: newer versions default to platform-tools v1.58, which has no Intel Mac build.

@@ -33,9 +33,11 @@ Versions are pinned in `rust-toolchain.toml`, `Cargo.lock` and `pnpm-lock.yaml`,
 ```bash
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
 cargo build-sbf --manifest-path program/Cargo.toml --tools-version v1.57
+cargo test --workspace
 ```
+
+Build before testing: the program tests load `target/deploy/sudoku_bounty.so`, so a stale build is tested as it is.
 
 ## Who writes what
 
