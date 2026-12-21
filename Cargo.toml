@@ -7,6 +7,21 @@ edition = "2021"
 
 [workspace.dependencies]
 pinocchio = "0.12.0"
+# System Program calls for Pinocchio 0.12 (spec 4.2): creating program
+# accounts and depositing SOL.
+pinocchio-system = "=0.7.1"
+# Token Program calls for Pinocchio 0.12 (spec 4.2): `TransferChecked` and
+# `CloseAccount`, one builder for SPL Token and Token-2022.
+pinocchio-token = "=0.8.0"
+# The Token-2022 program id and its extension type numbers (spec 5.6).
+pinocchio-token-2022 = "=0.5.1"
+# The Associated Token Account program id and `CreateIdempotent` for the
+# vault (spec 5.1, 5.3).
+pinocchio-associated-token-account = "=0.5.0"
+# SHA-256 of the solution commitment (spec 5.5): the sol_sha256 syscall
+# on-chain, the sha2 crate on the host.
+solana-sha256-hasher = { version = "=3.1.0", features = ["sha2"] }
+sudoku-core = { path = "crates/sudoku-core" }
 # Exact pins: Mollusk 0.18.x needs newer Solana runtime crates than LiteSVM
 # 0.18.4 and cannot share this workspace with it (spec 4.2, plan section 7).
 mollusk-svm = "=0.16.4"

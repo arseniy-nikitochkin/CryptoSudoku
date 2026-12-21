@@ -1,0 +1,418 @@
+//! Account layouts (spec 5.1).
+//!
+//! Both layouts are `#[repr(C)]` structs whose fields are bytes, byte arrays and
+//! addresses, so they have alignment 1, no padding, and every byte pattern is a
+//! valid value. Multi-byte integers are stored little-endian as byte arrays.
+//! Account data is read in place: its length is checked, then it is cast.
+
+use core::mem::{align_of, size_of};
+
+use pinocchio::{error::ProgramError, Address, ProgramResult};
+use sudoku_core::board_side;
+
+use crate::{constants::MAX_WINNERS, error::SudokuBountyError};
+
+/// `discriminator` of a Bounty.
+pub const BOUNTY_DISCRIMINATOR: u8 = 1;
+/// `discriminator` of a Submission.
+pub const SUBMISSION_DISCRIMINATOR: u8 = 2;
+/// `version` of both layouts.
+pub const LAYOUT_VERSION: u8 = 1;
+/// First seed of a Bounty address: `["bounty", creator, id]`.
+pub const BOUNTY_SEED: &[u8] = b"bounty";
+/// First seed of a Submission address: `["submission", bounty, solver]`.
+pub const SUBMISSION_SEED: &[u8] = b"submission";
+/// Bytes reserved for the givens: a 16x16 board.
+pub const MAX_CELLS: usize = 256;
+
+/// Values of `Bounty::asset`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Asset {
+    Sol = 0,
+    SplToken = 1,
+    Token2022 = 2,
+}
+
+/// Values of `Submission::state`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum SubmissionState {
+    Committed = 1,
+    Verified = 2,
+}
+
+/// A layout that account data can be cast to in place.
+///
+/// # Safety
+///
+/// The implementing type must be `#[repr(C)]` with only `u8`, arrays of `u8`,
+/// arrays of such arrays, and [`Address`] fields. `Address` is a
+/// `#[repr(transparent)]` wrapper of `[u8; 32]`. Such a type has alignment 1 and
+/// no padding, and every byte pattern of its size is a valid value.
+unsafe trait InPlace: Sized {}
+
+/// Views `data` as a `T`. Fails with `InvalidAccountSize` unless `data` has
+/// exactly `size_of::<T>()` bytes.
+fn cast<T: InPlace>(data: &[u8]) -> Result<&T, ProgramError> {
+    if data.len() != size_of::<T>() {
+        return Err(SudokuBountyError::InvalidAccountSize.into());
+    }
+    // SAFETY: `data` has exactly `size_of::<T>()` bytes, checked above. `T: InPlace`
+    // has alignment 1, so the pointer is aligned for `T`, and every byte pattern
+    // is a valid `T`, so reading the bytes as a `T` is defined. The returned
+    // reference has the lifetime of `data`: it is a shared borrow of the same
+    // bytes and cannot outlive them.
+    Ok(unsafe { &*data.as_ptr().cast::<T>() })
+}
+
+/// Views `data` as a mutable `T`. Fails with `InvalidAccountSize` unless `data`
+/// has exactly `size_of::<T>()` bytes.
+fn cast_mut<T: InPlace>(data: &mut [u8]) -> Result<&mut T, ProgramError> {
+    if data.len() != size_of::<T>() {
+        return Err(SudokuBountyError::InvalidAccountSize.into());
+    }
+    // SAFETY: as in `cast`, the length check, alignment 1 and the validity of
+    // every byte pattern make the cast defined, and any `T` written through the
+    // reference leaves valid bytes behind. The returned reference reborrows
+    // `data` mutably for its whole lifetime, so it is the only access to these
+    // bytes while it lives.
+    Ok(unsafe { &mut *data.as_mut_ptr().cast::<T>() })
+}
+
+/// A bounty: the board, the pool's terms, the schedule and the winners list.
+#[repr(C)]
+pub struct Bounty {
+    discriminator: u8,
+    version: u8,
+    bump: u8,
+    asset: u8,
+    box_side: u8,
+    max_winners: u8,
+    winners_len: u8,
+    claimed: u8,
+    refunded: u8,
+    mode: u8,
+    schemes: [u8; 2],
+    creator: Address,
+    mint: Address,
+    vault: Address,
+    id: [u8; 8],
+    prize_per_winner: [u8; 8],
+    created_slot: [u8; 8],
+    commit_deadline: [u8; 8],
+    reveal_deadline: [u8; 8],
+    commit_count: [u8; 4],
+    winners: [[u8; 4]; MAX_WINNERS],
+    cells: [u8; MAX_CELLS],
+}
+
+// SAFETY: `Bounty` is `#[repr(C)]` and its fields are `u8`, `[u8; N]`,
+// `[[u8; 4]; N]` and `Address` only. The assertions below confirm alignment 1 and
+// the 536 bytes of spec 5.1, the sum of the field sizes, so there is no padding.
+unsafe impl InPlace for Bounty {}
+
+const _: () = assert!(size_of::<Bounty>() == Bounty::LEN);
+const _: () = assert!(align_of::<Bounty>() == 1);
+
+/// Fields of a new Bounty, written by `Bounty::initialize`.
+pub(crate) struct NewBounty<'a> {
+    pub bump: u8,
+    pub asset: Asset,
+    pub box_side: u8,
+    pub max_winners: u8,
+    pub mode: u8,
+    pub schemes: u16,
+    pub creator: Address,
+    pub mint: Address,
+    pub vault: Address,
+    pub id: u64,
+    pub prize_per_winner: u64,
+    pub created_slot: u64,
+    pub commit_deadline: i64,
+    pub reveal_deadline: i64,
+    pub cells: &'a [u8],
+}
+
+impl Bounty {
+    /// Size of a Bounty account (spec 5.1).
+    pub const LEN: usize = 536;
+
+    /// Views account data as a Bounty. Fails with `InvalidAccountSize` unless
+    /// the data has exactly [`Bounty::LEN`] bytes. The account type and
+    /// version are not checked here.
+    pub fn from_bytes(data: &[u8]) -> Result<&Self, ProgramError> {
+        cast(data)
+    }
+
+    /// Mutable form of [`Bounty::from_bytes`].
+    pub fn from_bytes_mut(data: &mut [u8]) -> Result<&mut Self, ProgramError> {
+        cast_mut(data)
+    }
+
+    pub fn discriminator(&self) -> u8 {
+        self.discriminator
+    }
+
+    pub fn version(&self) -> u8 {
+        self.version
+    }
+
+    pub fn bump(&self) -> u8 {
+        self.bump
+    }
+
+    pub fn asset(&self) -> u8 {
+        self.asset
+    }
+
+    pub fn box_side(&self) -> u8 {
+        self.box_side
+    }
+
+    pub fn max_winners(&self) -> u8 {
+        self.max_winners
+    }
+
+    pub fn winners_len(&self) -> u8 {
+        self.winners_len
+    }
+
+    pub fn claimed(&self) -> u8 {
+        self.claimed
+    }
+
+    /// Whether the unwon prizes have gone back to the creator. Any non-zero
+    /// byte counts as set.
+    pub fn refunded(&self) -> bool {
+        self.refunded != 0
+    }
+
+    pub fn mode(&self) -> u8 {
+        self.mode
+    }
+
+    pub fn schemes(&self) -> u16 {
+        u16::from_le_bytes(self.schemes)
+    }
+
+    pub fn creator(&self) -> &Address {
+        &self.creator
+    }
+
+    pub fn mint(&self) -> &Address {
+        &self.mint
+    }
+
+    pub fn vault(&self) -> &Address {
+        &self.vault
+    }
+
+    pub fn id(&self) -> u64 {
+        u64::from_le_bytes(self.id)
+    }
+
+    pub fn prize_per_winner(&self) -> u64 {
+        u64::from_le_bytes(self.prize_per_winner)
+    }
+
+    pub fn created_slot(&self) -> u64 {
+        u64::from_le_bytes(self.created_slot)
+    }
+
+    pub fn commit_deadline(&self) -> i64 {
+        i64::from_le_bytes(self.commit_deadline)
+    }
+
+    pub fn reveal_deadline(&self) -> i64 {
+        i64::from_le_bytes(self.reveal_deadline)
+    }
+
+    pub fn commit_count(&self) -> u32 {
+        u32::from_le_bytes(self.commit_count)
+    }
+
+    /// The sequence numbers in the winners list, ascending: the first
+    /// `winners_len` entries, at most [`MAX_WINNERS`].
+    pub fn winners(&self) -> impl Iterator<Item = u32> + '_ {
+        self.winners
+            .iter()
+            .take(usize::from(self.winners_len))
+            .map(|entry| u32::from_le_bytes(*entry))
+    }
+
+    /// All 256 cell bytes: the givens row by row, then a zero tail.
+    pub fn cells(&self) -> &[u8; MAX_CELLS] {
+        &self.cells
+    }
+
+    /// The givens: the first `n * n` cells, or `None` if `box_side` is not a
+    /// supported size.
+    pub fn givens(&self) -> Option<&[u8]> {
+        let side = board_side(self.box_side)?;
+        self.cells.get(..side.checked_mul(side)?)
+    }
+
+    /// Writes every field of a new bounty. Counters, flags and the winners list
+    /// start at zero.
+    pub(crate) fn initialize(&mut self, new: &NewBounty<'_>) -> ProgramResult {
+        let mut cells = [0; MAX_CELLS];
+        cells
+            .get_mut(..new.cells.len())
+            .ok_or(SudokuBountyError::InvalidBoard)?
+            .copy_from_slice(new.cells);
+
+        self.discriminator = BOUNTY_DISCRIMINATOR;
+        self.version = LAYOUT_VERSION;
+        self.bump = new.bump;
+        self.asset = new.asset as u8;
+        self.box_side = new.box_side;
+        self.max_winners = new.max_winners;
+        self.winners_len = 0;
+        self.claimed = 0;
+        self.refunded = 0;
+        self.mode = new.mode;
+        self.schemes = new.schemes.to_le_bytes();
+        self.creator = new.creator;
+        self.mint = new.mint;
+        self.vault = new.vault;
+        self.id = new.id.to_le_bytes();
+        self.prize_per_winner = new.prize_per_winner.to_le_bytes();
+        self.created_slot = new.created_slot.to_le_bytes();
+        self.commit_deadline = new.commit_deadline.to_le_bytes();
+        self.reveal_deadline = new.reveal_deadline.to_le_bytes();
+        self.commit_count = [0; 4];
+        self.winners = [[0; 4]; MAX_WINNERS];
+        self.cells = cells;
+        Ok(())
+    }
+
+    pub(crate) fn set_commit_count(&mut self, commit_count: u32) {
+        self.commit_count = commit_count.to_le_bytes();
+    }
+
+    pub(crate) fn set_claimed(&mut self, claimed: u8) {
+        self.claimed = claimed;
+    }
+
+    pub(crate) fn set_refunded(&mut self) {
+        self.refunded = 1;
+    }
+
+    /// Replaces the winners list with `winners`, which must be sorted, and
+    /// zeroes the unused entries. Fails with `InvalidAccountData` if `winners`
+    /// has more than [`MAX_WINNERS`] entries.
+    pub(crate) fn set_winners(&mut self, winners: &[u32]) -> ProgramResult {
+        if winners.len() > MAX_WINNERS {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        let len = u8::try_from(winners.len()).map_err(|_| ProgramError::InvalidAccountData)?;
+        let mut entries = winners.iter();
+        for slot in self.winners.iter_mut() {
+            *slot = entries.next().copied().unwrap_or(0).to_le_bytes();
+        }
+        self.winners_len = len;
+        Ok(())
+    }
+}
+
+/// One solver's commitment to one bounty.
+#[repr(C)]
+pub struct Submission {
+    discriminator: u8,
+    version: u8,
+    bump: u8,
+    state: u8,
+    bounty: Address,
+    solver: Address,
+    commitment: [u8; 32],
+    seq: [u8; 4],
+    bounty_created_slot: [u8; 8],
+}
+
+// SAFETY: `Submission` is `#[repr(C)]` and its fields are `u8`, `[u8; N]` and
+// `Address` only. The assertions below confirm alignment 1 and the 112 bytes of
+// spec 5.1, the sum of the field sizes, so there is no padding.
+unsafe impl InPlace for Submission {}
+
+const _: () = assert!(size_of::<Submission>() == Submission::LEN);
+const _: () = assert!(align_of::<Submission>() == 1);
+
+impl Submission {
+    /// Size of a Submission account (spec 5.1).
+    pub const LEN: usize = 112;
+
+    /// Views account data as a Submission. Fails with `InvalidAccountSize`
+    /// unless the data has exactly [`Submission::LEN`] bytes. The account type
+    /// and version are not checked here.
+    pub fn from_bytes(data: &[u8]) -> Result<&Self, ProgramError> {
+        cast(data)
+    }
+
+    /// Mutable form of [`Submission::from_bytes`].
+    pub fn from_bytes_mut(data: &mut [u8]) -> Result<&mut Self, ProgramError> {
+        cast_mut(data)
+    }
+
+    pub fn discriminator(&self) -> u8 {
+        self.discriminator
+    }
+
+    pub fn version(&self) -> u8 {
+        self.version
+    }
+
+    pub fn bump(&self) -> u8 {
+        self.bump
+    }
+
+    pub fn state(&self) -> u8 {
+        self.state
+    }
+
+    pub fn bounty(&self) -> &Address {
+        &self.bounty
+    }
+
+    pub fn solver(&self) -> &Address {
+        &self.solver
+    }
+
+    pub fn commitment(&self) -> &[u8; 32] {
+        &self.commitment
+    }
+
+    pub fn seq(&self) -> u32 {
+        u32::from_le_bytes(self.seq)
+    }
+
+    pub fn bounty_created_slot(&self) -> u64 {
+        u64::from_le_bytes(self.bounty_created_slot)
+    }
+
+    /// Writes every field for a new or replaced commitment, with
+    /// `state = Committed` (spec 5.3 `commit`).
+    pub(crate) fn record_commit(
+        &mut self,
+        bump: u8,
+        bounty: &Address,
+        solver: &Address,
+        commitment: &[u8; 32],
+        seq: u32,
+        bounty_created_slot: u64,
+    ) {
+        self.discriminator = SUBMISSION_DISCRIMINATOR;
+        self.version = LAYOUT_VERSION;
+        self.bump = bump;
+        self.state = SubmissionState::Committed as u8;
+        self.bounty = *bounty;
+        self.solver = *solver;
+        self.commitment = *commitment;
+        self.seq = seq.to_le_bytes();
+        self.bounty_created_slot = bounty_created_slot.to_le_bytes();
+    }
+
+    pub(crate) fn set_state(&mut self, state: SubmissionState) {
+        self.state = state as u8;
+    }
+}

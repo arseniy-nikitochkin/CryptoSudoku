@@ -1,0 +1,194 @@
+//! Serialized size of the largest transactions (spec 5.8): every transaction
+//! must fit the 1,232-byte limit. The sizes are those of legacy transactions
+//! with the compute-budget instruction pair the SDK adds. Run with
+//! `cargo test -p sudoku-bounty --test tx_size -- --nocapture` to print them.
+
+mod common;
+
+use common::token::*;
+use common::*;
+use solana_address::Address;
+use solana_instruction::Instruction;
+use solana_message::Message;
+
+const LIMIT: usize = 1_232;
+
+fn compute_budget_program() -> Address {
+    use std::str::FromStr;
+    Address::from_str("ComputeBudget111111111111111111111111111111").unwrap()
+}
+
+/// SetComputeUnitLimit and SetComputeUnitPrice, as the SDK sets them.
+fn budget() -> [Instruction; 2] {
+    let mut limit = vec![2u8];
+    limit.extend_from_slice(&200_000u32.to_le_bytes());
+    let mut price = vec![3u8];
+    price.extend_from_slice(&1_000u64.to_le_bytes());
+    [
+        Instruction {
+            program_id: compute_budget_program(),
+            accounts: vec![],
+            data: limit,
+        },
+        Instruction {
+            program_id: compute_budget_program(),
+            accounts: vec![],
+            data: price,
+        },
+    ]
+}
+
+fn shortvec_len(n: usize) -> usize {
+    if n < 0x80 {
+        1
+    } else if n < 0x4000 {
+        2
+    } else {
+        3
+    }
+}
+
+/// Wire size of a legacy transaction: signature count, signatures, message.
+fn size_of(ixs: &[Instruction], payer: &Address) -> (usize, usize) {
+    let message = Message::new(ixs, Some(payer));
+    let sigs = usize::from(message.header.num_required_signatures);
+    let size = shortvec_len(sigs) + 64 * sigs + message.serialize().len();
+    (size, message.account_keys.len())
+}
+
+fn report(name: &str, ixs: &[Instruction], payer: &Address) -> usize {
+    let (size, keys) = size_of(ixs, payer);
+    eprintln!(
+        "TXSIZE | {name} | {size} | {keys} | {}",
+        LIMIT - size.min(LIMIT)
+    );
+    assert!(size <= LIMIT, "{name}: {size} bytes exceeds {LIMIT}");
+    size
+}
+
+fn with_budget(ixs: Vec<Instruction>) -> Vec<Instruction> {
+    let mut all = budget().to_vec();
+    all.extend(ixs);
+    all
+}
+
+fn create_token_tx(kind: MintKind) -> usize {
+    let fx = TokFx::new(kind);
+    let args = CreateArgs {
+        box_side: 4,
+        cells: givens(4),
+        ..fx.create_args(32)
+    };
+    let source = ata(&fx.creator, &fx.token_program, &fx.mint);
+    let ix = create_token_ix(
+        &fx.creator,
+        &fx.bounty.address(),
+        &fx.mint,
+        &source,
+        &fx.vault,
+        &fx.token_program,
+        &args,
+    );
+    report(
+        &format!("create_bounty_token 16x16, {kind:?}"),
+        &with_budget(vec![ix]),
+        &fx.creator,
+    )
+}
+
+fn reveal_claim_tx(kind: MintKind, separate_fee_payer: bool) -> usize {
+    let mut fx = TokFx::new(kind);
+    fx.bounty = fx.bounty.clone().with_box(4);
+    fx.solution = solution(4);
+    let sub = fx.committed(0);
+    let dest = ata(&fx.solver, &fx.token_program, &fx.mint);
+    let ixs = with_budget(vec![
+        ata_create_ix(&fx.solver, &fx.solver, &fx.mint, &fx.token_program),
+        reveal_ix(
+            &fx.solver,
+            &fx.bounty.address(),
+            &sub.address(),
+            &fx.solution,
+        ),
+        claim_token_ix(
+            &fx.solver,
+            true,
+            &fx.bounty.address(),
+            &sub.address(),
+            &fx.mint,
+            &fx.vault,
+            &dest,
+            &fx.token_program,
+        ),
+    ]);
+    let payer = if separate_fee_payer {
+        unique()
+    } else {
+        fx.solver
+    };
+    let label = if separate_fee_payer {
+        ", separate fee payer"
+    } else {
+        ""
+    };
+    report(
+        &format!("reveal + claim_token + create ATA 16x16, {kind:?}{label}"),
+        &ixs,
+        &payer,
+    )
+}
+
+#[test]
+fn the_largest_token_transactions_fit_in_1232_bytes() {
+    for kind in ACCEPTED {
+        create_token_tx(kind);
+        reveal_claim_tx(kind, false);
+        reveal_claim_tx(kind, true);
+    }
+}
+
+#[test]
+fn the_largest_sol_transactions_fit_in_1232_bytes() {
+    let creator = unique();
+    let args = CreateArgs {
+        box_side: 4,
+        cells: givens(4),
+        max_winners: 32,
+        ..CreateArgs::new(1)
+    };
+    let bounty = bounty_pda(&creator, 1).0;
+    report(
+        "create_bounty_sol 16x16",
+        &with_budget(vec![create_ix(&creator, &bounty, &args)]),
+        &creator,
+    );
+    let solver = unique();
+    let sol = solution(4);
+    let sub = submission_pda(&bounty, &solver).0;
+    report(
+        "reveal + claim_sol 16x16",
+        &with_budget(vec![
+            reveal_ix(&solver, &bounty, &sub, &sol),
+            claim_ix(&solver, &bounty, &sub),
+        ]),
+        &solver,
+    );
+}
+
+#[test]
+fn the_size_helper_matches_a_real_transaction() {
+    // Cross-check of the wire size: a signed transaction through LiteSVM's
+    // serializer would be rejected above the limit, so check the arithmetic
+    // against a transaction of known size: one signature, one account, one
+    // instruction with 10 data bytes.
+    let payer = unique();
+    let ix = Instruction {
+        program_id: system_program(),
+        accounts: vec![solana_instruction::AccountMeta::new(payer, true)],
+        data: vec![0; 10],
+    };
+    // 1 (sig count) + 64 + header 3 + keys (1 + 2*32) + blockhash 32
+    // + instructions (1 + program idx 1 + accounts (1+1) + data (1+10)).
+    let expected = 1 + 64 + 3 + (1 + 64) + 32 + (1 + 1 + 2 + 11);
+    assert_eq!(size_of(&[ix], &payer).0, expected);
+}

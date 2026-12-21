@@ -60,11 +60,13 @@ What to expect:
 Directories marked "not yet" are planned in the spec and do not exist.
 
 ```
-program/              Pinocchio program (stub)
-  src/settlement.rs   pool custody, payout, refund and close (empty)
-  src/admission/      commit_reveal in phase 1 (empty)
-crates/sudoku-core/   no_std board and solution checks (empty)
-docs/                 intent.md, spec.md, plan.md
+program/              Pinocchio program
+  src/settlement/     pool custody, payout, refund and close; create_bounty_*, close_bounty_*
+  src/admission/      commit_reveal in phase 1: commit, reveal, claim_*, close_submission
+  src/token.rs        mint and token-account checks, Token-2022 extension allowlist
+  tests/              Mollusk instruction tests, LiteSVM flow and attack tests
+crates/sudoku-core/   no_std board and solution checks, with property tests
+docs/                 intent.md, spec.md, plan.md, compute.md, coverage.md
 idl/                  not yet
 clients/js/           not yet
 clients/rust/         not yet
