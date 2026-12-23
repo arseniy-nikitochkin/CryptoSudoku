@@ -522,7 +522,7 @@ Both are measured, with Mollusk's compute-unit bencher and with tests on the lar
 
 ## 6. Threat model
 
-The assumption from the brief: mainnet, real money, every participant acts in their own interest. Each row gets at least one test that attempts the attack.
+The assumption from the brief: mainnet, real money, every participant acts in their own interest. Each row gets at least one test that attempts the attack, except row 29: it is checked by review of the CI configuration and by an app test of the response headers (9).
 
 | # | Attack | Defense |
 | --- | --- | --- |
@@ -554,7 +554,7 @@ The assumption from the brief: mainnet, real money, every participant acts in th
 | 26 | Send someone else's claim into a token account they do not watch | A claim not signed by the solver pays only their associated token account |
 | 27 | Create a bounty in an admission mode the program does not implement, or use a commit-reveal instruction on one | Creation rejects any non-zero `mode` or `schemes`. `commit`, `reveal`, `claim_*` and the last case of `close_submission` require `mode == 0`; `close_bounty_*` fails for any mode the program does not implement |
 | 28 | A winner makes their associated token account unpayable by others: required memos on Token-2022, or a new owner set on an SPL Token account, so that the bounty's accounts stay open | Not a theft: the winner can still claim with their own signature to another account they own, and the refund of unwon prizes is unaffected. Only the rent of the Bounty and the vault stays locked (14.1). An account with required memos cannot receive any payout from this program, signed or not, because the program sends no memo; the SDK checks the destination before sending |
-| 29 | Serve a malicious web app, through a leaked Cloudflare token, a malicious push to the deploying branch or a compromised dependency. It reads a solution during the commit phase and commits it first from another wallet, or reveals it early | The token is limited to editing Workers on one account, and is a secret of a GitHub environment that only the deploying branch can use. The app is deployed only by CI, after every check. Dependencies are pinned in the lockfile. A content security policy limits where the page loads scripts from and what it connects to. The wallet shows each transaction before signing it. A user who types a solution into a web app trusts that app (14.1) |
+| 29 | Serve a malicious web app, through a leaked Cloudflare token, a malicious push to the deploying branch or a compromised dependency. It reads a solution during the commit phase and commits it first from another wallet, or reveals it early | The token is limited to editing Workers on one account, and is a secret of a GitHub environment that only the deploying branch can use. The app is deployed only by CI, after every check. Dependencies are pinned in the lockfile. A content security policy limits where the page loads scripts from and what it connects to (8). A user who types a solution into a web app trusts that app (14.1) |
 
 **Clock.** Deadlines use `Clock.unix_timestamp`, a stake-weighted median of validator vote times, bounded against drift. Treat deadlines as accurate to seconds, not exact. The design assumes this value never decreases from one block to the next (12.7).
 
@@ -584,7 +584,7 @@ The assumption from the brief: mainnet, real money, every participant acts in th
 - **Two levels.** Each action is available as a function that sends and confirms, and as a function that returns instructions for callers who build their own transactions.
 - **Status computed for the caller.** Status includes the phase, the deadlines, commits so far, winners so far, and the caller's own submission and next allowed action.
 - **Solution storage.** Between commit and reveal the solver must still have the solution. The SDK stores it through a small interface with memory, file and browser-storage implementations.
-- **Progress.** The send-and-confirm functions take an optional progress callback. For each transaction it reports the signature, each stage (signed, sent, processed, confirmed, finalized) with its slot, each resend with its new fee, and the error of a failure. The web app builds its view of chain activity from these reports and sends no transaction outside these functions (8).
+- **Progress.** The send-and-confirm functions take an optional progress callback. For each transaction it reports the signature, each stage (signed, sent, processed, confirmed, finalized) with its slot where it has one, each resend with its new fee, and the error of a failure. The instruction-level functions report nothing. The web app builds its view of chain activity from these reports and sends no transaction outside these functions (8).
 - **Typed errors.** Program error codes map to named errors.
 - **Mode-aware.** The SDK reads a bounty's `mode` before acting on it. In phase 1 it knows only commit-reveal: it lists only bounties whose `mode` is 0 and refuses to act on any other with a typed error. Each admission method sits behind one internal interface, so adding a mode does not touch the others. Phase 2 adds a `solve` action that picks the admission method from the mode, and a `SolutionProver` interface with one implementation per proof scheme (15.2).
 
@@ -663,7 +663,7 @@ It is run once each for SOL, SPL Token and Token-2022, and takes a few minutes p
 
 ## 8. Web app
 
-- **Stack.** TypeScript and React, built with TanStack Start on Vite. Pages are rendered on the server for the first paint and hydrated in the browser. Routes and heavy parts are split into chunks that load on first use, and are fetched ahead while the browser is idle or when the pointer or focus reaches the control that needs them. Phase 2 prover modules and their keys are the exception: because of their size they are fetched only when the pointer or focus reaches a scheme in the "Prove with" menu, never while idle (15.2). The app talks to the chain only through the TypeScript SDK.
+- **Stack.** TypeScript and React, built with TanStack Start on Vite. Pages are rendered on the server for the first paint and hydrated in the browser. Routes and heavy parts are split into chunks that load on first use, and are fetched ahead while the browser is idle or when the pointer or focus reaches the control that needs them. Phase 2 prover modules and their keys are the exception: because of their size they are fetched only when a scheme is chosen in the "Prove with" menu, never while idle and never on hover or focus (15.2). The app talks to the chain through one interface, `ChainGateway`. An adapter over the TypeScript SDK implements it; until M7 the simulation below does.
 - **Wallet.** Wallet Standard discovery and signing through `@solana/kit-plugin-wallet`.
 - **Hosting.** A Cloudflare Worker on a `workers.dev` subdomain, deployed only by CI, once every check passes (10).
 - **Network.** Devnet, through the public RPC endpoint by default, configurable at build time. Until M8 the app runs on the simulation described below.
@@ -679,7 +679,7 @@ It is run once each for SOL, SPL Token and Token-2022, and takes a few minutes p
 | Board checks before sending, puzzle generation and solving | Browser | The check is the SDK's port of 5.5. Until M7 the app carries its own port of 5.5 and of the commitment, which the SDK's replaces |
 | Proving, in phase 2 | Browser | No server sees the solution (15.1) |
 
-The Worker holds no Solana key and signs nothing. It exposes no server functions and no API routes, only pages and files. No solution, witness, proof, commitment or stored solution is ever put in a URL, a cookie or a request to it. If an RPC provider that needs a private API key is chosen (13.8), a read-only proxy route in the same Worker is where that key would live. It is not built. If it is, sections 6 and 8 are revised first, because the Worker would then sit in the path of the listings and of the chain's clock (6, row 3).
+The Worker holds no Solana key and signs nothing. It exposes no server functions and no API routes, only pages and files. No solution, witness, proof, commitment or stored solution is ever put in a URL, a cookie or a request to it. Every page carries a content security policy: scripts only from the app's origin, inline scripts only with a per-response nonce, connections only to the app's origin and the configured RPC endpoint, no framing. If an RPC provider that needs a private API key is chosen (13.8), a read-only proxy route in the same Worker is where that key would live. It is not built. If it is, sections 6 and 8 are revised first, because the Worker would then sit in the path of the listings and of the chain's clock (6, row 3).
 
 **Before the SDK exists.** The app is built before the SDK (M7) and the devnet deployment (M8). Until they land, its chain actions run against a simulation of the program inside the browser. The simulation never touches a network, and every screen marks it as simulated.
 
@@ -689,21 +689,21 @@ The Worker holds no Solana key and signs nothing. It exposes no server functions
 - A network switch shows devnet as not yet available.
 - Whether it stays as a demo mode once the SDK is wired is question 13.18.
 
-**Showing what happens on-chain.** Each action is shown while it runs: the transactions it sends, each one's stage (signed, sent, processed, confirmed, finalized), slot and resends, and the checks of 5.3 that each instruction makes. A narrator describes every step in plain words. On a real network the stages come from the SDK's progress reports (7.2), and the checks are shown from the result: all of them for a transaction that landed; for a failed one, the check or checks its error code (5.7) maps to, or the raw error when it maps to none.
+**Showing what happens on-chain.** Each action is shown while it runs: the transactions it sends, each one's stage (signed, sent, processed, confirmed, finalized), slot and resends, and the checks of 5.3 that each instruction makes. A narrator describes every step in plain words. On a real network the stages come from the SDK's progress reports (7.2), and the checks are shown from the result: all of them, marked as inferred from success, for a transaction that landed; for a failed one, the check or checks its error code (5.7) maps to, or the raw error when it maps to none.
 
 **Proof-mode preview in phase 1.** The creator form shows the admission mode switch and the scheme checkboxes of 15.2, and the solver page shows the "Prove with" menu. In phase 1 they act only on the simulation, through stub provers. Nothing is sent to devnet in proof mode until phase 2 builds it. The preview is not phase 2 code (15), and follows the revision of section 15 in M12. Until then it assumes, provisionally:
 
 - The simulation's creation accepts `mode = 1` with a non-zero `schemes`, which the program refuses (5.3). Its listing shows those bounties, marked as previews, where the SDK leaves them out (7.2).
 - The scheme bits are a table in the app, not in the program, until M12 fixes them.
 - A proof-mode bounty has one deadline, after which the creator takes back unwon prizes (13.16).
-- One winner record per wallet and bounty instance (15.2). The checks of `submit_proof_*` run in the order of [plan.md](plan.md), section 2.3.
+- One winner record per wallet and bounty instance (15.2). The checks of `submit_proof_*` run in an illustrative order, the one sketched in [plan.md](plan.md), section 2.3.
 - A STARK proof is uploaded in chunks of about 1,000 bytes to a buffer account bound to the signer, then verified over several transactions (15.2, 15.7). That path is designed only if step 3 of 15.4 starts, so the preview only illustrates it.
 
 The stubs show the figures of 15.4, 15.5 and 15.7 as estimates, not measurements. Where the spec gives none, such as proving time in a browser, they show a placeholder marked as such.
 
-**Board input.** A board is filled with the keyboard, the mouse or touch, the same way when a creator enters a puzzle and when a solver enters a solution. The creator form can generate a puzzle whose givens pass 5.5 and have exactly one solution; for 16x16 it says when uniqueness was not proved. The solver page can fill in a solution found by a solver in the browser, and says so when the puzzle has none or the solver gives up within its time limit. Both work on the simulation and on devnet, so that the chain actions can be tested without typing a board each time. They change nothing in the threat model (14.1).
+**Board input.** A board is filled with the keyboard, the mouse or touch, the same way when a creator enters a puzzle and when a solver enters a solution. The creator form can generate a puzzle whose givens pass 5.5 and have exactly one solution; for 16x16 it says when uniqueness was not proved. The solver page can fill in a solution found by a solver in the browser, and says so when the puzzle has none or the solver gives up after 10 seconds. Both work on the simulation and on devnet, so that the chain actions can be tested without typing a board each time. They add nothing the program does not already allow (14.1).
 
-**Where the data comes from.** The app lists accounts with `getProgramAccounts`, filtered by account size, discriminator and the `mode` byte, plus the creator or solver address for the "mine" views. The mode filter keeps a phase 1 client from showing a bounty it cannot handle. Phase is computed from the deadlines and the chain's clock. This needs no infrastructure and is enough for devnet. It does not scale (12.6).
+**Where the data comes from.** On devnet the app lists accounts with `getProgramAccounts`, filtered by account size, discriminator and the `mode` byte, plus the creator or solver address for the "mine" views. The mode filter keeps a phase 1 client from showing a bounty it cannot handle. The simulation's listing is the one exception, for the proof-mode preview above. Phase is computed from the deadlines and the chain's clock. This needs no infrastructure and is enough for devnet. It does not scale (12.6).
 
 **Creator mode.**
 
@@ -735,7 +735,7 @@ The stubs show the figures of 15.4, 15.5 and 15.7 as estimates, not measurements
 | Attack | LiteSVM | Every row of the threat model |
 | Compute | Mollusk bencher | Compute units per instruction and board size, committed as a report |
 | SDK | LiteSVM through the Kit plugin, and the Rust crate | Each SDK action end to end; both SDKs produce the same commitment for shared vectors |
-| App | Vitest, Testing Library | The app's port of 5.5 and of the commitment; the simulation against the checks of 5.3, the timing of 5.4 and the errors of 5.7; board input by keyboard and pointer; that the Worker serves no server function or API route |
+| App | Vitest, Testing Library | The app's port of 5.5 and of the commitment; the simulation against the checks of 5.3, the timing of 5.4 and the errors of 5.7; puzzle generation and the uniqueness it reports; board input by keyboard and pointer; that the Worker serves no server function or API route, that no request to it carries a solution, and the security headers of every page |
 | Devnet | CLI `e2e` | The full scenario for SOL, SPL Token and Token-2022 |
 | Manual | Web app | Creator and solver walkthroughs with a real wallet on devnet, and a pass on the simulation for the proof-mode preview |
 
@@ -752,9 +752,10 @@ The stubs show the figures of 15.4, 15.5 and 15.7 as estimates, not measurements
 - **Upgrade authority.** The developer's devnet key for the duration of the project. This is stated in the README.
 - **IDL on-chain.** Published with the Program Metadata program, so explorers can decode the program's instructions and accounts.
 - **CI.** Format, lint, build, all test levels except devnet and manual, and the generated-code drift check. For the web app: lint, type check, tests and build.
-- **Web app.** On a push to the branch that carries the app (`web-app` until it is merged, then `main`), once every other CI job has passed, CI deploys the app to its Cloudflare Worker with Wrangler. The Worker is not the program: deploying it changes nothing on-chain.
-  - The developer creates the Cloudflare API token, limited to editing Workers on one account. It reaches CI only as a secret of a GitHub environment that only the deploying branch can use. At the developer's request an agent may copy it there from the developer's `.env` file with `gh secret set`, without printing it.
-  - Agents never print the token or use it otherwise, and never run a deploy. The app is deployed only by CI, on a push the developer asked for.
+- **Web app.** On a push to the deploy branch named in the workflow, once every other CI job has passed, CI deploys the app to its Cloudflare Worker with Wrangler. The Worker is not the program: deploying it changes nothing on-chain.
+  - While the app is built on its own branch, that branch deploys too, and the developer accepts that its unmerged work is public.
+  - The developer creates the Cloudflare API token, limited to editing Workers on one account, and stores it with the account id as secrets of a GitHub environment that only the deploy branches can use. Agents never read, print or use the token, and never run a deploy.
+  - Agents push to a deploy branch only when the developer asks.
 - **Keys.** Automated agents hold only a throwaway devnet key. Program deploys and anything touching the upgrade authority are done by the developer.
 
 ## 11. Alternatives considered
@@ -928,7 +929,7 @@ This list is updated during the build and delivered with the project.
 - Deadlines are accurate to seconds, not exact.
 - The web app's bounty list relies on `getProgramAccounts`.
 - The web app is trusted with the solution its user types in. A compromised app can read it during the commit phase and commit it first (6, row 29).
-- A solver program solves these boards almost instantly, so a bounty goes to whoever commits first with one. The web app's auto-fill is such a program.
+- A solver program solves these boards far faster than a person, so a bounty tends to go to whoever commits first with one. The web app's auto-fill is such a program.
 
 ### 14.2 Before mainnet
 
@@ -1105,3 +1106,4 @@ Every change to this spec made after it was accepted as the basis for the build 
 | 2026-12-21 | 5.3: `close_bounty_token` checks the creator's token account, apart from its address, only when it transfers to it; `close_bounty_*` refuse an unknown mode, as the code already did (also 6, row 27; 9; 12.9). 5.6 and 14.1: a closed and re-created mint can block the final close. 8, 12.5 and 13.3: `MintCloseAuthority` added beside the freeze authority. 4.1: `docs/coverage.md` holds the checklist-to-test map and the mutation record | Red team of the whole program |
 | 2026-12-23 | 8: pages rendered by a Cloudflare Worker instead of a static single-page app, with chunks fetched on intent and while idle, and a table of what runs where; a simulation of the program in the browser until M7 and M8, with a network switch; each action's transactions and checks shown as they run, with a narrator; proof-mode controls as previews on the simulation; board input by keyboard, mouse and touch; a generated puzzle and a filled-in solution for testing; a possible read-only RPC proxy, not built. 10: the app's checks in CI, and CI deploys the app. 13.8: host chosen. 4.1, 4.2: the app's stack | The developer asked for server rendering, hosting on `workers.dev` with deploys from CI, the app before the SDK, mode and scheme switches, a visual account of the chain's work, and auto-fill for testing |
 | 2026-12-23 | 7.2: progress reports from the send-and-confirm functions. 8: the Worker has no server functions or API routes and no solution reaches it; prover modules excluded from idle prefetch; the simulation's checks, wallet and clock; the proof-mode preview's provisional assumptions listed; auto-fill defined. 6: row 29, a malicious web app. 9: an app test level. 10: who handles the Cloudflare token, environment secrets. 13: question 18. 14.1: trust in the web app; solver programs. 15: the preview is not phase 2 code | Review of the first revision |
+| 2026-12-23 | 6: row 29 is checked by review and a header test, not an attack test; its wallet claim dropped. 7.2: slots where a stage has one; the instruction-level functions report nothing. 8: `ChainGateway` named; prover modules fetched only on choice; the content security policy; checks on a landed transaction marked as inferred; the listing exception scoped; a 10-second limit for auto-fill. 9: generation, headers and requests tested. 10: the developer stores the secrets, agents never use the token; the branch deploy accepted. 14.1: the solver line reworded | Second review |
