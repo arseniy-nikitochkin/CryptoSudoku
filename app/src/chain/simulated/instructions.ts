@@ -11,9 +11,16 @@
  */
 
 import type { Address } from "@solana/kit";
-import { checkGivens, checkSolution } from "../../sudoku/rules.ts";
+import { type BoxSide, isBoxSide } from "../../sudoku/board.ts";
+import {
+  checkGivens,
+  checkSolution,
+  type InvalidGivensFailure,
+  type InvalidSolutionFailure,
+} from "../../sudoku/rules.ts";
 import { rentExemptMinimum } from "../amounts.ts";
 import { bytesEqual, toHex } from "../commitment.ts";
+import type { BoardCheckDetail } from "../events.ts";
 import {
   ASSOCIATED_TOKEN_PROGRAM_ID,
   BOUNTY_ACCOUNT_SIZE,
@@ -78,6 +85,47 @@ export const PLACEHOLDER_COMPUTE_UNITS = {
   submitBufferedProof: 14_000,
   closeWinnerRecord: 500,
 } as const;
+
+/** Where a board check failed, for the check event (spec 5.5; `sudoku/rules.ts` finds it). */
+function boardDetail(
+  boxSide: BoxSide,
+  failure: InvalidGivensFailure | InvalidSolutionFailure,
+): BoardCheckDetail {
+  const base = {
+    kind: "board" as const,
+    boxSide,
+    cell: null,
+    firstCell: null,
+    value: null,
+    given: null,
+    unit: null,
+  };
+  switch (failure.reason) {
+    case "repeat":
+      return {
+        ...base,
+        reason: "repeat",
+        cell: failure.cell,
+        firstCell: failure.firstCell,
+        value: failure.value,
+        unit: failure.unit,
+      };
+    case "given-mismatch":
+      return {
+        ...base,
+        reason: "given-mismatch",
+        cell: failure.cell,
+        value: failure.value,
+        given: failure.given,
+      };
+    case "empty":
+      return { ...base, reason: "empty", cell: failure.cell, value: 0 };
+    case "out-of-range":
+      return { ...base, reason: "out-of-range", cell: failure.cell, value: failure.value };
+    case "length":
+      return { ...base, reason: "length" };
+  }
+}
 
 const fields = {
   bounty: [
@@ -391,7 +439,14 @@ export function createBountyIx(a: CreateBountyArgs): SimIx {
       else c.require("mode", a.mode === 0 && a.schemes === 0);
       const givens = checkGivens(a.boxSide, a.cells);
       c.require("board-size", givens.ok || givens.error !== "InvalidBoard");
-      c.require("givens", givens.ok);
+      c.require(
+        "givens",
+        givens.ok,
+        undefined,
+        !givens.ok && givens.error === "InvalidGivens" && isBoxSide(a.boxSide)
+          ? boardDetail(a.boxSide, givens)
+          : undefined,
+      );
       c.require("winner-count", a.maxWinners >= 1 && a.maxWinners <= MAX_WINNERS);
       c.require("prize", a.prizePerWinner > 0n);
       const total = a.prizePerWinner * BigInt(a.maxWinners);
@@ -600,7 +655,13 @@ export function revealIx(a: RevealArgs, boxSide: number): SimIx {
       c.require("length", a.solution.length === b.boxSide * b.boxSide * b.boxSide * b.boxSide);
       c.require("commitment", bytesEqual(a.solutionCommitment, sub.commitment));
       const verdict = checkSolution(b.boxSide, b.cells, a.solution);
-      c.verdict("solution", verdict.ok ? null : verdict.error);
+      c.verdict(
+        "solution",
+        verdict.ok ? null : verdict.error,
+        !verdict.ok && verdict.error === "InvalidSolution"
+          ? boardDetail(b.boxSide, verdict)
+          : undefined,
+      );
       sub.state = 2;
       touch(ctx, a.submission, "submission", "written", ["state"]);
       b.winners = insertWinner(b.winners, sub.seq, b.maxWinners);

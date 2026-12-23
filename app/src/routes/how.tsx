@@ -1,8 +1,17 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { Suspense, useState } from "react";
+import { HowFrame } from "../features/how/HowFrame.tsx";
 import { Page, PageHeader, Section } from "../layout/Page.tsx";
 import { pageHead } from "../lib/head.ts";
-import { Badge } from "../ui/Badge.tsx";
+import { intentHandlers, lazyWithPreload, preloadable, usePreloadOnIdle } from "../lib/preload.ts";
 import { Lifecycle } from "./-components/Lifecycle.tsx";
+
+/** The interactive part, in its own chunk: warmed while idle, loaded at once on intent. */
+const Walkthrough = lazyWithPreload(() => import("../features/how/Walkthrough.tsx"));
+/** The walkthrough and the simulation it creates on start. */
+const warmWalkthrough = preloadable(() =>
+  Promise.all([Walkthrough.preload(), import("../chain/simulated/simulated-gateway.ts")]),
+);
 
 export const Route = createFileRoute("/how")({
   head: () => pageHead({ title: "How it works", path: "/how" }),
@@ -32,10 +41,13 @@ const WHERE: Array<{ place: string; parts: string[] }> = [
 ];
 
 /**
- * The presentation of the on-chain flow. The interactive walkthrough (each
- * transaction, its stages and the program's checks) replaces the placeholder.
+ * The presentation of the on-chain flow. The walkthrough runs real
+ * operations on a private simulated chain once the reader starts it; until
+ * then, and on the server, its frame holds the space.
  */
 function HowItWorks() {
+  usePreloadOnIdle(warmWalkthrough);
+  const [started, setStarted] = useState(false);
   return (
     <Page className="flex flex-col gap-20">
       <PageHeader
@@ -45,15 +57,19 @@ function HowItWorks() {
         className="mb-0 @3xl/main:mb-0"
       />
 
-      <div className="grid h-72 w-full place-items-center rounded-lg border border-line border-dashed bg-sunken/60 grid-lines @3xl/main:h-96">
-        <div className="flex flex-col items-center gap-3 px-6 text-center">
-          <Badge appearance="outline">In progress</Badge>
-          <p className="max-w-[36ch] text-ink-muted text-sm">
-            An interactive walkthrough of every transaction, its stages and the program's checks
-            arrives here.
-          </p>
-        </div>
-      </div>
+      <section aria-label="Walkthrough of the on-chain flow">
+        {started ? (
+          <Suspense fallback={<HowFrame state="loading" />}>
+            <Walkthrough />
+          </Suspense>
+        ) : (
+          <HowFrame
+            state="idle"
+            intent={intentHandlers(warmWalkthrough)}
+            onStart={() => setStarted(true)}
+          />
+        )}
+      </section>
 
       <Section
         title="The life of a commit-reveal bounty"

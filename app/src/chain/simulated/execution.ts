@@ -12,6 +12,7 @@ import type { Address } from "@solana/kit";
 import type {
   AccountKind,
   BalanceReason,
+  CheckDetail,
   CheckStatus,
   Party,
   PartyRole,
@@ -46,6 +47,8 @@ export interface TraceCheck {
   readonly kind: CheckKind;
   readonly status: CheckStatus;
   readonly error: ErrorName | null;
+  /** Where a failing board check failed (spec 5.5), when the check knows it. */
+  readonly detail?: CheckDetail;
 }
 
 /** Money moved. */
@@ -139,7 +142,12 @@ export class Checker {
     this.index = ctx.instructionIndex;
   }
 
-  private record(check: CheckSpec, status: CheckStatus, error: ErrorName | null): void {
+  private record(
+    check: CheckSpec,
+    status: CheckStatus,
+    error: ErrorName | null,
+    detail?: CheckDetail,
+  ): void {
     this.ctx.entries.push({
       type: "check",
       instructionIndex: this.index,
@@ -148,6 +156,7 @@ export class Checker {
       kind: check.kind,
       status,
       error,
+      ...(detail ? { detail } : {}),
     });
   }
 
@@ -177,8 +186,11 @@ export class Checker {
     return target;
   }
 
-  /** Evaluates check `id`: passes when `ok`, else fails with `error` or the check's own error. */
-  require(id: string, ok: boolean, error?: ErrorName): void {
+  /**
+   * Evaluates check `id`: passes when `ok`, else fails with `error` or the
+   * check's own error. `detail` says where a failing board check failed.
+   */
+  require(id: string, ok: boolean, error?: ErrorName, detail?: CheckDetail): void {
     const check = this.reach(id);
     if (ok) {
       this.record(check, "pass", null);
@@ -186,13 +198,13 @@ export class Checker {
     }
     const raised = error ?? check.error;
     if (raised === null) throw new Error(`simulation bug: check ${id} cannot fail`);
-    this.record(check, "fail", raised);
+    this.record(check, "fail", raised, detail);
     throw new InstructionFailure(raised, id, this.spec.name, this.index);
   }
 
   /** Evaluates check `id` from a computed verdict: null passes, an error name fails. */
-  verdict(id: string, error: ErrorName | null): void {
-    this.require(id, error === null, error ?? undefined);
+  verdict(id: string, error: ErrorName | null, detail?: CheckDetail): void {
+    this.require(id, error === null, error ?? undefined, detail);
   }
 
   /** Accounts for the checks after the last one evaluated. */

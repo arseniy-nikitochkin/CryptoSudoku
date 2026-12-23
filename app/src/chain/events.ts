@@ -34,6 +34,7 @@
  */
 
 import type { Address } from "@solana/kit";
+import type { BoxSide, Unit } from "../sudoku/board.ts";
 import type { ChainErrorDetail } from "./errors.ts";
 import type { CheckKind, ErrorName, ExternalInstructionName, InstructionName } from "./program.ts";
 import type { AssetRef } from "./types.ts";
@@ -320,6 +321,31 @@ export interface TxFailed extends EventBase {
 export type CheckStatus =
   "pass" | "fail" | "skipped" | "not-simulated" | "inferred-pass" | "inferred-fail";
 
+/**
+ * Where a board check failed (spec 5.5), as `sudoku/rules.ts` reports it, so
+ * a view can point at the cell and the unit: the givens check of
+ * `create_bounty_*` and the solution check of `reveal`.
+ */
+export interface BoardCheckDetail {
+  readonly kind: "board";
+  readonly boxSide: BoxSide;
+  /** What broke the rule. */
+  readonly reason: "repeat" | "given-mismatch" | "empty" | "out-of-range" | "length";
+  /** The cell where the check stopped, row-major from 0; null for a length failure. */
+  readonly cell: number | null;
+  /** For a repeat: the earlier cell in the same unit holding the same value. */
+  readonly firstCell: number | null;
+  /** The value found at `cell`. */
+  readonly value: number | null;
+  /** For a given-mismatch: the given the solution had to keep. */
+  readonly given: number | null;
+  /** For a repeat: the row, column or box where the value repeats. */
+  readonly unit: Unit | null;
+}
+
+/** Extra facts about a failing check. */
+export type CheckDetail = BoardCheckDetail;
+
 /** One check of one instruction (`program.ts` catalogue). Checks after a failing one are not reported. */
 export interface CheckEvaluated extends EventBase {
   readonly type: "check";
@@ -333,6 +359,8 @@ export interface CheckEvaluated extends EventBase {
   readonly status: CheckStatus;
   /** The error raised, for a failing check. */
   readonly error: ErrorName | null;
+  /** Where a failing board check failed, when the check knows it. */
+  readonly detail?: CheckDetail;
 }
 
 /** Why money moved (spec 5.3 effects, 5.6). */

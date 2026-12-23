@@ -205,6 +205,7 @@ async function emitTrace(
         kind: e.kind,
         status: e.status,
         error: e.error,
+        ...(e.detail ? { detail: e.detail } : {}),
       });
       if (request.paced && e.status !== "not-simulated" && e.status !== "skipped")
         await host.clock.sleep(70);

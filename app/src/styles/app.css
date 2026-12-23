@@ -452,3 +452,28 @@
     animation: sb-fade 0.8s var(--ease-in-out) infinite alternate;
   }
 }
+
+/* --- activity, proof and how-it-works --- */
+
+/* A chunk in flight: its wash breathes while its transaction is on the way. Opacity only. */
+@keyframes sb-chunk-live {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+/*
+ * Movement that explains a change (a stage line drawing, a needle moving, a
+ * mark appearing) becomes a short fade under reduced motion: transforms are
+ * left out of the transition, so they take their new value at once. Outside
+ * any layer, so it wins over the transition utilities on the same element.
+ */
+@media (prefers-reduced-motion: reduce) {
+  .motion-fade {
+    transition-property: opacity, color, background-color, border-color, outline-color;
+  }
+}
