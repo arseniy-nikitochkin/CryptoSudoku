@@ -1,0 +1,3 @@
+# Local state of Wrangler and the Cloudflare plugin, and the router generator cache.
+.wrangler/
+.tanstack/

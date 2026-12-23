@@ -1,0 +1,16 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // The Worker renders pages and serves files. It holds no state, no key and no secret (spec 8).
+  "name": "sudoku",
+  "main": "@tanstack/react-start/server-entry",
+  // The newest date the pinned workerd (1.20261217.1) accepts.
+  "compatibility_date": "2026-12-17",
+  "compatibility_flags": ["nodejs_compat"],
+  // Served at https://sudoku.chainworks.workers.dev (SITE_URL in src/config.ts).
+  "workers_dev": true,
+  // No <version>-<name> preview URLs on the account subdomain.
+  "preview_urls": false,
+  "observability": {
+    "enabled": true
+  }
+}

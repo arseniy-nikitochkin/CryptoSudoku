@@ -1,0 +1,14 @@
+# Static files served by Workers Static Assets. Rendered pages get their headers,
+# including the content security policy, from the Worker (src/start.ts).
+
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Cross-Origin-Resource-Policy: same-origin
+
+# Vite names these files by content hash, so they never change.
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/favicon.svg
+  Cache-Control: public, max-age=86400

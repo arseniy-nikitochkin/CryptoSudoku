@@ -54,7 +54,39 @@ What to expect:
 - The first `cargo build-sbf` downloads platform-tools v1.57 into `~/.cache/solana`, which takes a few minutes.
 - `cargo build-sbf` writes `target/deploy/sudoku_bounty.so` and a throwaway keypair next to it. Both are git-ignored.
 - `cargo build-sbf` prints a warning that it was installed with the Solana CLI and suggests `cargo install cargo-build-sbf`. Ignore it: newer versions default to platform-tools v1.58, which has no Intel Mac build.
-- `pnpm install` has nothing to install until the TypeScript packages exist.
+- `pnpm install` installs the web app's dependencies.
+
+## Web app
+
+The app in `app/` is a TanStack Start app that runs on a Cloudflare Worker. Run these from the repository root after `pnpm install`:
+
+```sh
+pnpm --filter @sudoku-bounty/app run dev
+pnpm --filter @sudoku-bounty/app run lint
+pnpm --filter @sudoku-bounty/app run typecheck
+pnpm --filter @sudoku-bounty/app run test
+pnpm --filter @sudoku-bounty/app run build
+```
+
+CI runs lint, type check, tests and build on every push to `main` and `web-app` and on pull requests to `main`. When the `rust` and `app` jobs both pass on a push to `main` or `web-app`, CI deploys the app to its Worker (`sudoku`, at https://sudoku.chainworks.workers.dev) with Wrangler. The deploy changes nothing on-chain. Until the secrets below exist, the deploy job is skipped and says so in its summary.
+
+Secrets of the GitHub environment `workers-dev`, whose deployment branches are limited to `main` and `web-app`:
+
+- `CLOUDFLARE_API_TOKEN`: an account API token created from the "Edit Cloudflare Workers" template, with its account resources scoped to the one account that hosts the Worker.
+- `CLOUDFLARE_ACCOUNT_ID`: the id of that account.
+
+Local deploy, by the developer only (agents never deploy, spec 10): put both values in a `.env` file at the repository root (git-ignored):
+
+```
+CLOUDFLARE_API_TOKEN=...
+CLOUDFLARE_ACCOUNT_ID=...
+```
+
+Wrangler 4 reads `.env` only from its working directory (here `app/`), not from parent directories, so pass the root file explicitly:
+
+```sh
+pnpm --filter @sudoku-bounty/app run build && pnpm --filter @sudoku-bounty/app exec wrangler deploy --env-file ../.env
+```
 
 ## Layout
 
@@ -74,6 +106,6 @@ clients/rust/         not yet
 sdk/ts/               not yet
 sdk/rust/             not yet
 cli/                  not yet
-app/                  not yet
+app/                  web app (TanStack Start on a Cloudflare Worker)
 tests/                not yet
 ```

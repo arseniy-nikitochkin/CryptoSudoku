@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, web-app]
   pull_request:
     branches: [main]
 
@@ -57,3 +57,102 @@ jobs:
 
       - name: Test
         run: cargo test --workspace
+
+  app:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # The pnpm version comes from "packageManager" in the root package.json.
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint
+        run: pnpm --filter @sudoku-bounty/app run lint
+
+      - name: Type check
+        run: pnpm --filter @sudoku-bounty/app run typecheck
+
+      - name: Test
+        run: pnpm --filter @sudoku-bounty/app run test
+
+      - name: Build
+        run: pnpm --filter @sudoku-bounty/app run build
+
+  # Deploys the web app to its Cloudflare Worker on workers.dev. This changes
+  # nothing on-chain. The secrets belong to the workers-dev environment, which
+  # only the deploying branches can use (spec 10). Skipped quietly until they exist.
+  deploy:
+    needs: [rust, app]
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/web-app')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    concurrency:
+      group: deploy-workers-dev
+      cancel-in-progress: false
+    environment:
+      name: workers-dev
+      url: ${{ steps.deploy.outputs.deployment-url }}
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - name: Check Cloudflare secrets
+        id: secrets
+        run: |
+          if [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "### Deploy skipped"
+              echo
+              echo "Add \`CLOUDFLARE_API_TOKEN\` and \`CLOUDFLARE_ACCOUNT_ID\` as secrets of the \`workers-dev\` environment (Settings, Environments) to enable the deploy to workers.dev."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::notice title=Deploy skipped::Add CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID as secrets of the workers-dev environment to enable the deploy."
+          fi
+
+      - if: steps.secrets.outputs.present == 'true'
+        uses: actions/checkout@v7
+
+      - if: steps.secrets.outputs.present == 'true'
+        uses: pnpm/action-setup@v6
+
+      - if: steps.secrets.outputs.present == 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        if: steps.secrets.outputs.present == 'true'
+        run: pnpm install --frozen-lockfile
+
+      - name: Build
+        if: steps.secrets.outputs.present == 'true'
+        run: pnpm --filter @sudoku-bounty/app run build
+
+      - name: Deploy to Cloudflare Workers
+        id: deploy
+        if: steps.secrets.outputs.present == 'true'
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: app
+          packageManager: pnpm
+          command: deploy
+
+      - name: Summary
+        if: steps.secrets.outputs.present == 'true'
+        env:
+          DEPLOYMENT_URL: ${{ steps.deploy.outputs.deployment-url }}
+        run: echo "Deployed to $DEPLOYMENT_URL" >> "$GITHUB_STEP_SUMMARY"
