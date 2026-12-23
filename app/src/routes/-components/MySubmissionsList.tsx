@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router";
 import type { SolverStatus } from "../../chain/types.ts";
 import { useSolverActions } from "../../features/bounty/actions.ts";
 import { ErrorNotice } from "../../features/bounty/ErrorNotice.tsx";
+import { ErrorState } from "../../features/bounty/ErrorState.tsx";
 import { type SubmissionRow, useMySubmissions } from "../../features/bounty/hooks.ts";
 import { amountText } from "../../features/bounty/present.tsx";
 import { SignerGate } from "../../features/bounty/SignerGate.tsx";
@@ -11,6 +12,7 @@ import { formatBoardSize, shortenAddress } from "../../lib/format.ts";
 import { Badge, type BadgeTone } from "../../ui/Badge.tsx";
 import { Button, ButtonLink } from "../../ui/Button.tsx";
 import { Countdown } from "../../ui/Countdown.tsx";
+import { EmptyState } from "../../ui/EmptyState.tsx";
 import { IconGrid } from "../../ui/icons.tsx";
 import { Loading } from "../../ui/Skeleton.tsx";
 import { MINE_COLUMNS, MineRowsSkeleton, MineTable } from "./MineRows.tsx";
@@ -148,8 +150,17 @@ function Row({ row }: { row: SubmissionRow }) {
 export function MySubmissionsList() {
   const { signer, restored } = useSignerState();
   const query = useMySubmissions(signer?.address ?? null);
-  if (restored && !signer) return <SignerGate action="see the solutions you sent" />;
-  if (query.error) return <ErrorNotice error={query.error} />;
+  if (restored && !signer) return <SignerGate action="see the solutions you sent" fill />;
+  if (query.error) {
+    return (
+      <ErrorState
+        name="my-submissions"
+        title="Your submissions could not be read"
+        error={query.error}
+        onRetry={query.retry}
+      />
+    );
+  }
   if (!signer || query.data === undefined) {
     return (
       <Loading label="Reading your submissions">
@@ -161,15 +172,21 @@ export function MySubmissionsList() {
   }
   if (query.data.length === 0) {
     return (
-      <div
-        data-empty="my-submissions"
-        className="flex min-h-48 max-w-md flex-col items-start justify-center gap-4"
+      <EmptyState
+        name="my-submissions"
+        figure="track"
+        title="You have not committed to a bounty yet"
+        actions={
+          <ButtonLink to="/bounties" variant="primary">
+            Find a bounty to solve
+          </ButtonLink>
+        }
       >
-        <p className="text-ink text-lg">You have not committed to a bounty yet.</p>
-        <ButtonLink to="/bounties" variant="quiet">
-          Find a bounty to solve
-        </ButtonLink>
-      </div>
+        <p>
+          Solve a puzzle and commit to the solution. Each submission shows here as it moves from
+          commit to reveal to payout, with what to do next and when it opens.
+        </p>
+      </EmptyState>
     );
   }
   return (

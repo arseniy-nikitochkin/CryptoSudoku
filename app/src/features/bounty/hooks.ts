@@ -9,7 +9,7 @@ import type {
   SolverStatus,
 } from "../../chain/types.ts";
 import type { BoxSide } from "../../sudoku/board.ts";
-import { useGatewayState } from "../wallet/gateway.ts";
+import { loadGateway, useGatewayState } from "../wallet/gateway.ts";
 
 /*
  * Data hooks. Each reads through the gateway in the browser and refetches when
@@ -32,6 +32,8 @@ export type Query<T> = {
   readonly data: T | undefined;
   readonly error: unknown;
   readonly loading: boolean;
+  /** Reads again after a failure, loading the gateway again if that is what failed. */
+  readonly retry: () => void;
 };
 
 type QueryOptions<T> = {
@@ -50,9 +52,12 @@ export function useChainQuery<T>(
 ): Query<T> {
   const { gateway, error: gatewayError } = useGatewayState();
   const [state, setState] = useState<QueryState<T>>({ key: null, data: undefined, error: null });
+  // Bumped by retry(), to run the reading effect again.
+  const [attempt, setAttempt] = useState(0);
   const read = useEffectEvent(fetcher);
   const boundariesOf = useEffectEvent((data: T) => options.boundaries?.(data) ?? []);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `attempt` is not read; a change of it is retry(), which reads again
   useEffect(() => {
     if (!gateway || key === null) return;
     let alive = true;
@@ -123,13 +128,23 @@ export function useChainQuery<T>(
       offEvents();
       offClock();
     };
-  }, [gateway, key]);
+  }, [gateway, key, attempt]);
 
   const current = state.key === key ? state : null;
+  const retry = () => {
+    setState((previous) => ({ ...previous, error: null }));
+    if (!gateway) {
+      loadGateway().catch(() => {
+        // The error is in the gateway store, and shows again.
+      });
+    }
+    setAttempt((n) => n + 1);
+  };
   return {
     data: current?.data,
     error: current?.error ?? (key !== null ? gatewayError : null),
     loading: key !== null && (current === null || current.data === undefined) && !current?.error,
+    retry,
   };
 }
 

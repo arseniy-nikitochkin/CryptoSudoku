@@ -1,6 +1,7 @@
 import { useRouter } from "@tanstack/react-router";
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect } from "react";
 import { usePreloadOnIdle } from "../lib/preload.ts";
+import { installStaleBuildReload } from "../lib/staleBuild.ts";
 import { ActivityDockFloating, ActivityDockPanel, ActivityPanel } from "./ActivityDock.tsx";
 import { Footer } from "./Footer.tsx";
 import { Header } from "./Header.tsx";
@@ -16,6 +17,8 @@ import { TabBar } from "./TabBar.tsx";
  */
 export function AppShell({ children }: { children: ReactNode }) {
   const router = useRouter();
+  // A page left open across a deploy reloads once to get the current files.
+  useEffect(installStaleBuildReload, []);
   // After the first paint, warm the main routes and the dock while the browser is idle.
   usePreloadOnIdle(
     ...mainNav.map((item) => () => router.preloadRoute({ to: item.to })),

@@ -1,10 +1,11 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { BountyScreen } from "../features/bounty/BountyScreen.tsx";
-import { ErrorNotice } from "../features/bounty/ErrorNotice.tsx";
+import { ErrorState } from "../features/bounty/ErrorState.tsx";
 import { useBounty } from "../features/bounty/hooks.ts";
 import { Page } from "../layout/Page.tsx";
 import { pageHead } from "../lib/head.ts";
 import { ButtonLink } from "../ui/Button.tsx";
+import { EmptyState } from "../ui/EmptyState.tsx";
 import { IconChevronLeft } from "../ui/icons.tsx";
 import { BountyPageSkeleton } from "./-components/BountyPageSkeleton.tsx";
 
@@ -31,23 +32,30 @@ function BountyPage() {
         Open bounties
       </Link>
       {bounty.error ? (
-        <ErrorNotice error={bounty.error} />
+        <ErrorState
+          name="bounty"
+          title="This bounty could not be read"
+          error={bounty.error}
+          onRetry={bounty.retry}
+        />
       ) : bounty.data === undefined ? (
         <BountyPageSkeleton bountyId={bountyId} />
       ) : bounty.data === null ? (
-        <div
-          data-empty="bounty"
-          className="flex min-h-64 max-w-md flex-col items-start justify-center gap-4"
+        <EmptyState
+          name="bounty"
+          figure="box"
+          title="There is no bounty at this address"
+          actions={
+            <ButtonLink to="/bounties" variant="quiet">
+              See open bounties
+            </ButtonLink>
+          }
         >
-          <p className="text-ink text-lg">There is no bounty at this address.</p>
-          <p className="text-ink-muted text-sm">
+          <p>
             The simulation keeps its world in this browser. If it was reset, or the link came from
             another browser, the bounty is not here.
           </p>
-          <ButtonLink to="/bounties" variant="quiet">
-            See open bounties
-          </ButtonLink>
-        </div>
+        </EmptyState>
       ) : (
         <BountyScreen view={bounty.data} />
       )}

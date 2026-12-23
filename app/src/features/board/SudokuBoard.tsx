@@ -424,6 +424,11 @@ export function SudokuBoard({
     return new Set(highlight.kind === "cells" ? highlight.cells : unitCells(g, highlight));
   }, [highlight, g]);
   const solved = useMemo(() => boardIsSolved(cells, g), [cells, g]);
+  // Digits typed here that a reload would lose: read by the stale-build reload (lib/staleBuild.ts).
+  const unsaved = useMemo(
+    () => !readOnly && cells.some((v, i) => v !== 0 && !(givens && givens[i] !== 0)),
+    [cells, givens, readOnly],
+  );
 
   // ---------------------------------------------------------------- input --
 
@@ -758,6 +763,7 @@ export function SudokuBoard({
       data-notes-mode={notesMode || undefined}
       data-readonly={readOnly || undefined}
       data-solved={solved || undefined}
+      data-unsaved={unsaved || undefined}
       className={cn(
         "group/board @container relative isolate aspect-square w-full touch-manipulation select-none overflow-hidden rounded-lg border border-line-strong bg-surface [-webkit-touch-callout:none]",
         // The peer wash: sunken in light; in dark, sunken reads as a hole, so it is mixed halfway back.

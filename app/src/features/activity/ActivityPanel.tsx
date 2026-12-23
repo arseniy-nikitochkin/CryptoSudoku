@@ -7,6 +7,7 @@
  */
 
 import { type ReactNode, useState } from "react";
+import { EmptyState } from "../../ui/EmptyState.tsx";
 import { SegmentedControl } from "../../ui/SegmentedControl.tsx";
 import { Skeleton } from "../../ui/Skeleton.tsx";
 import { ActivityContext, useClock } from "./context.ts";
@@ -142,15 +143,17 @@ function Full({
 
 function Empty({ who }: { who: Who }) {
   return (
-    <div className="flex flex-col gap-2 rounded-lg border border-line border-dashed p-4 text-sm">
-      <p className="text-ink">
-        {who === "yours" ? "Nothing of yours yet." : "No chain activity yet."}
-      </p>
-      <p className="text-ink-muted">
+    <EmptyState
+      name="activity"
+      figure="track"
+      size="compact"
+      title={who === "yours" ? "Nothing of yours yet" : "No chain activity yet"}
+    >
+      <p>
         When you create a bounty or send a solution, each transaction appears here with its stage,
         its slot and the checks the program makes, described step by step.
       </p>
-    </div>
+    </EmptyState>
   );
 }
 

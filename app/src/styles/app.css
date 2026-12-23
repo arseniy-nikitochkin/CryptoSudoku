@@ -477,3 +477,55 @@
     transition-property: opacity, color, background-color, border-color, outline-color;
   }
 }
+
+/* --- empty states --- */
+
+/*
+ * The figure of an empty state: each line draws in once, one after another,
+ * and the lit cell fades in after them. Nothing loops. Under reduced motion
+ * the lines are there at once and the figure only fades in.
+ */
+.empty-figure .empty-draw {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation: sb-empty-draw var(--dur-slow) var(--ease-out) forwards;
+}
+
+.empty-figure .empty-draw:nth-child(3) {
+  animation-delay: 90ms;
+}
+
+.empty-figure .empty-draw:nth-child(4) {
+  animation-delay: 180ms;
+}
+
+.empty-figure .empty-draw:nth-child(5) {
+  animation-delay: 300ms;
+}
+
+.empty-figure .empty-fill {
+  animation: sb-empty-fade var(--dur-gentle) var(--ease-out) 260ms both;
+}
+
+@keyframes sb-empty-draw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes sb-empty-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .empty-figure .empty-draw {
+    stroke-dashoffset: 0;
+    animation: sb-empty-fade var(--dur-base) var(--ease-out) both;
+  }
+
+  .empty-figure .empty-fill {
+    animation-delay: 0s;
+  }
+}

@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import type { BountyView } from "../../chain/types.ts";
 import { CreatorAction } from "../../features/bounty/CreatorPanel.tsx";
-import { ErrorNotice } from "../../features/bounty/ErrorNotice.tsx";
+import { ErrorState } from "../../features/bounty/ErrorState.tsx";
 import { useMyBounties } from "../../features/bounty/hooks.ts";
 import { amountText, PhaseBadge, PreviewMark } from "../../features/bounty/present.tsx";
 import { SignerGate } from "../../features/bounty/SignerGate.tsx";
@@ -9,6 +9,7 @@ import { useChainNow } from "../../features/wallet/chainClock.ts";
 import { useSignerState } from "../../features/wallet/signer.ts";
 import { formatBoardSize, shortenAddress } from "../../lib/format.ts";
 import { ButtonLink } from "../../ui/Button.tsx";
+import { EmptyState } from "../../ui/EmptyState.tsx";
 import { IconGrid } from "../../ui/icons.tsx";
 import { Loading } from "../../ui/Skeleton.tsx";
 import { MINE_COLUMNS, MineRowsSkeleton, MineTable } from "./MineRows.tsx";
@@ -62,8 +63,17 @@ function Row({ view }: { view: BountyView }) {
 export function MyBountiesList() {
   const { signer, restored } = useSignerState();
   const query = useMyBounties(signer?.address ?? null);
-  if (restored && !signer) return <SignerGate action="see the bounties you created" />;
-  if (query.error) return <ErrorNotice error={query.error} />;
+  if (restored && !signer) return <SignerGate action="see the bounties you created" fill />;
+  if (query.error) {
+    return (
+      <ErrorState
+        name="my-bounties"
+        title="Your bounties could not be read"
+        error={query.error}
+        onRetry={query.retry}
+      />
+    );
+  }
   if (!signer || query.data === undefined) {
     return (
       <Loading label="Reading your bounties">
@@ -75,15 +85,21 @@ export function MyBountiesList() {
   }
   if (query.data.length === 0) {
     return (
-      <div
-        data-empty="my-bounties"
-        className="flex min-h-48 max-w-md flex-col items-start justify-center gap-4"
+      <EmptyState
+        name="my-bounties"
+        figure="box"
+        title="You have not created a bounty yet"
+        actions={
+          <ButtonLink to="/create" variant="primary">
+            Create a bounty
+          </ButtonLink>
+        }
       >
-        <p className="text-ink text-lg">You have not created a bounty yet.</p>
-        <ButtonLink to="/create" variant="quiet">
-          Create a bounty
-        </ButtonLink>
-      </div>
+        <p>
+          Set a puzzle, fund the prize and choose how many solvers share it. Your bounties show here
+          with their phase, and the button to pay out or close each one.
+        </p>
+      </EmptyState>
     );
   }
   return (

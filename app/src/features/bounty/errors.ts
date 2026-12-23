@@ -71,10 +71,34 @@ const INSTRUCTIONS: Record<string, string> = {
   submit_proof_token: "the proof submission",
 };
 
+/*
+ * The browsers' messages for a module that could not be fetched: Chrome and
+ * Edge, Firefox, Safari. The same test as TanStack Router's own.
+ */
+const MODULE_NOT_FETCHED =
+  /^(?:(?:Failed to fetch|error loading) dynamically imported module|Importing a module script failed)/;
+
+/**
+ * True when part of the app could not be fetched. After a deploy the files of
+ * the previous version are gone, so a page opened before it fails this way;
+ * reloading gets the new version.
+ */
+export function isStaleBuildError(error: unknown): boolean {
+  return error instanceof Error && MODULE_NOT_FETCHED.test(error.message);
+}
+
 /** Says a failed action in plain words. Every `ChainError` detail has a sentence. */
 export function describeError(error: unknown): PlainError {
   if (error instanceof NoSignerError) {
     return { summary: error.message, name: null, quiet: false };
+  }
+  if (isStaleBuildError(error)) {
+    return {
+      summary:
+        "Part of the app could not be loaded. A newer version is probably out: reload the page.",
+      name: null,
+      quiet: false,
+    };
   }
   if (!(error instanceof ChainError)) {
     const message = error instanceof Error ? error.message : String(error);
