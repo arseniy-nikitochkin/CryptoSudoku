@@ -1,0 +1,282 @@
+import { useEffect, useRef, useState } from "react";
+import type { BountyView } from "../../chain/types.ts";
+import { Section, Split } from "../../layout/Page.tsx";
+import { cn } from "../../lib/cn.ts";
+import { formatBoardSize, formatInteger } from "../../lib/format.ts";
+import { intentHandlers, usePreloadOnIdle } from "../../lib/preload.ts";
+import { EngineCancelledError, getSudokuEngine } from "../../sudoku/engine-client.ts";
+import { parseBoard } from "../../sudoku/format.ts";
+import { findConflicts } from "../../sudoku/rules.ts";
+import { Address } from "../../ui/Address.tsx";
+import { BOARD_FIT } from "../../ui/BoardSkeleton.tsx";
+import { Countdown } from "../../ui/Countdown.tsx";
+import { Stat, StatGrid } from "../../ui/Stat.tsx";
+import { Surface } from "../../ui/Surface.tsx";
+import {
+  type AutofillStatus,
+  BoardShortcuts,
+  BoardToolbar,
+  NumberPad,
+  SudokuBoard,
+  TestingAid,
+  useBoardEditor,
+} from "../board/index.ts";
+import { useChainNow } from "../wallet/chainClock.ts";
+import { useSigner } from "../wallet/signer.ts";
+import { useSolverActions } from "./actions.ts";
+import { useBoardCheck } from "./boardCheck.ts";
+import { CreatorAction } from "./CreatorPanel.tsx";
+import { ErrorNotice } from "./ErrorNotice.tsx";
+import { useSolverStatus } from "./hooks.ts";
+import { PhaseTimeline } from "./PhaseTimeline.tsx";
+import { ProofPreview } from "./ProofPreview.tsx";
+import { amountText, keyDeadline, PhaseBadge, PreviewMark } from "./present.tsx";
+import { SignerGate } from "./SignerGate.tsx";
+import { SolverAction, SolverActionSkeleton, SolverNotices, SolverResult } from "./SolverPanel.tsx";
+import { SkipTools } from "./TestingTools.tsx";
+import { WarningList } from "./WarningList.tsx";
+import { WinnersList } from "./WinnersList.tsx";
+
+/** Starts the engine's worker, so Auto-fill answers at once. */
+const prewarmEngine = async () => getSudokuEngine().prewarm();
+
+/**
+ * One bounty (spec 8 "Solver mode", "Creator mode"): the board to fill in as
+ * the focal element, and in the quieter column its figures, the solver's next
+ * action, the phases, the warnings, the winners and the creator's actions.
+ */
+export function BountyScreen({ view }: { view: BountyView }) {
+  const { account, status } = view;
+  const proof = status.schedule.kind === "proof";
+  const signer = useSigner();
+  const now = useChainNow(status.clock.unixTimestamp) ?? status.clock.unixTimestamp;
+  const solver = useSolverStatus(account.address, signer?.address ?? null);
+  const actions = useSolverActions(account.address);
+  const editor = useBoardEditor({
+    boxSide: account.boxSide,
+    givens: account.cells,
+    computeConflicts: findConflicts,
+  });
+  const boardCheck = useBoardCheck(account.boxSide, account.cells, editor);
+  const [autofill, setAutofill] = useState<AutofillStatus>({ state: "idle" });
+  usePreloadOnIdle(prewarmEngine);
+  const [notice, setNotice] = useState<string | null>(null);
+  const noticeTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(noticeTimer.current), []);
+
+  // A solver who has already submitted, or a bounty past its first phase, has nothing to type.
+  const next = solver.data?.nextAction;
+  const editable = next
+    ? next.kind === "commit" || next.kind === "prove"
+    : status.phase === "commit" || status.phase === "open";
+
+  // Runs in the engine's worker; it reports "no solution" and "gave up" apart (spec 8).
+  const runAutofill = async () => {
+    setAutofill({ state: "working" });
+    try {
+      const result = await getSudokuEngine().solve(account.boxSide, account.cells);
+      if (result.status === "solved") {
+        editor.fill(result.solution, { animate: true });
+        setAutofill({ state: "done" });
+      } else if (result.status === "no-solution") {
+        setAutofill({ state: "no-solution" });
+      } else if (result.status === "gave-up") {
+        setAutofill({ state: "gave-up" });
+      } else {
+        setAutofill({ state: "failed", message: "The puzzle's givens are not valid." });
+      }
+    } catch (error) {
+      if (error instanceof EngineCancelledError) setAutofill({ state: "idle" });
+      else setAutofill({ state: "failed", message: "The solver stopped. Try again." });
+    }
+  };
+
+  const say = (message: string) => {
+    setNotice(message);
+    window.clearTimeout(noticeTimer.current);
+    noticeTimer.current = window.setTimeout(() => setNotice(null), 6000);
+  };
+
+  // A pasted solution, such as the create page's "Copy solution". Locked givens stay as they are.
+  const pasteSolution = (text: string) => {
+    const side = account.boxSide * account.boxSide;
+    const result = parseBoard(text, { boxSide: account.boxSide });
+    if (!result.ok) {
+      say(
+        result.reason === "cell-count"
+          ? `The pasted text has ${result.count} cells. This board is ${side}×${side}, so it needs ${side * side}.`
+          : result.reason === "empty"
+            ? "The pasted text is empty."
+            : result.reason === "symbol"
+              ? "The pasted text has characters that are not digits, letters A–G, dots or zeros."
+              : "The pasted board has a value too large for this board.",
+      );
+      return;
+    }
+    const mismatch = account.cells.findIndex(
+      (given, i) => given !== 0 && result.cells[i] !== given,
+    );
+    if (mismatch !== -1) {
+      say(
+        `The pasted board does not match this puzzle's givens: row ${Math.floor(mismatch / side) + 1}, column ${(mismatch % side) + 1} differs.`,
+      );
+      return;
+    }
+    editor.fill(result.cells, { animate: true });
+    say(`Pasted a ${side}×${side} solution.`);
+  };
+
+  const commit = async () => {
+    const solution = boardCheck.check();
+    if (solution) await actions.commit.run(solution);
+  };
+  const submitProof = async (scheme: number) => {
+    const solution = boardCheck.check();
+    if (solution) await actions.prove.run(solution, scheme);
+  };
+
+  const isCreator = signer !== null && signer.address === account.creator;
+  const key = keyDeadline(view);
+
+  return (
+    <Split
+      main={
+        <div className="flex flex-col gap-6">
+          <header className={cn("flex flex-wrap items-end justify-between gap-4", BOARD_FIT)}>
+            <h1 className="flex items-baseline gap-3 font-normal text-2xl text-ink tracking-tight">
+              <span className="text-ink-muted">Bounty</span>
+              <Address
+                value={account.address}
+                kind="Bounty"
+                chars={6}
+                copy={false}
+                size="inherit"
+              />
+            </h1>
+            <span className="mb-1 flex items-center gap-2">
+              <PreviewMark view={view} />
+              <PhaseBadge phase={status.phase} />
+            </span>
+          </header>
+          <div className={cn("flex flex-col gap-5", BOARD_FIT)}>
+            <BoardToolbar
+              editor={editor}
+              readOnly={!editable}
+              onPasteText={pasteSolution}
+              notice={notice}
+            />
+            <div className="flex flex-col gap-3">
+              <SudokuBoard
+                editor={editor}
+                mode="solve"
+                label="Solution"
+                readOnly={!editable}
+                onPasteText={pasteSolution}
+                highlight={boardCheck.problem?.highlight ?? null}
+              />
+              <NumberPad editor={editor} mode="solve" readOnly={!editable} />
+            </div>
+            <div className="flex flex-col gap-5">
+              <div
+                {...intentHandlers(prewarmEngine)}
+                className="flex flex-wrap items-start gap-x-4 gap-y-3"
+              >
+                <TestingAid
+                  onAutofill={runAutofill}
+                  autofillStatus={autofill}
+                  readOnly={!editable}
+                />
+                <SkipTools bounty={account.address} proof={proof} />
+              </div>
+              <BoardShortcuts side={editor.side} />
+            </div>
+          </div>
+        </div>
+      }
+      aside={
+        <>
+          <Surface padding="lg" className="flex flex-col gap-7">
+            <div className="flex flex-col gap-2">
+              <p className="eyebrow">Prize per winner</p>
+              <p
+                className="tabular font-light font-mono text-3xl text-ink tracking-tight"
+                data-prize=""
+              >
+                {amountText(account.prizePerWinner, view.asset)}
+              </p>
+              {account.maxWinners > 1 ? (
+                <p className="text-ink-muted text-xs">
+                  {amountText(status.prize.total, view.asset)} in total, deposited in the program.
+                </p>
+              ) : null}
+            </div>
+            <StatGrid>
+              <Stat label="Board" value={formatBoardSize(account.boxSide)} />
+              <Stat label="Winners" value={account.maxWinners} />
+              <Stat
+                label={proof ? "Slots left" : "Commits"}
+                value={formatInteger(proof ? status.openSlots : status.commits)}
+              />
+              <Stat label={key.label} value={<Countdown deadline={key.deadline} now={now} />} />
+            </StatGrid>
+            <div className="flex flex-col gap-3 border-line border-t pt-6">
+              {!signer ? (
+                <SignerGate action="take part" />
+              ) : solver.error ? (
+                <ErrorNotice error={solver.error} />
+              ) : solver.data ? (
+                <SolverAction
+                  status={solver.data}
+                  now={now}
+                  actions={actions}
+                  onCommit={() => void commit()}
+                  boardProblem={boardCheck.problem?.message ?? null}
+                  proof={
+                    <ProofPreview
+                      acceptedSchemes={
+                        solver.data.nextAction.kind === "prove"
+                          ? solver.data.nextAction.acceptedSchemes
+                          : []
+                      }
+                      state={actions.prove.state}
+                      onSubmit={(scheme) => void submitProof(scheme)}
+                    />
+                  }
+                />
+              ) : (
+                <SolverActionSkeleton />
+              )}
+              <SolverNotices actions={actions} asset={view.asset} />
+            </div>
+          </Surface>
+
+          <Section title="Phases">
+            <PhaseTimeline status={status} now={now} />
+          </Section>
+
+          {solver.data ? (
+            <Section title="Your submission">
+              <SolverResult status={solver.data} asset={view.asset} />
+            </Section>
+          ) : null}
+
+          {status.warnings.length > 0 || (solver.data?.warnings.length ?? 0) > 0 ? (
+            <Section title="Worth knowing">
+              <WarningList warnings={[...status.warnings, ...(solver.data?.warnings ?? [])]} />
+            </Section>
+          ) : null}
+
+          <Section title="Winners">
+            <WinnersList view={view} />
+          </Section>
+
+          {isCreator ? (
+            <Section title="Your bounty" description="You created this bounty.">
+              <CreatorAction view={view} now={now} />
+            </Section>
+          ) : null}
+        </>
+      }
+    />
+  );
+}

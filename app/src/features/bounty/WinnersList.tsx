@@ -1,0 +1,49 @@
+import type { BountyView } from "../../chain/types.ts";
+import { shortenAddress } from "../../lib/format.ts";
+import { Badge } from "../../ui/Badge.tsx";
+import { useSigner } from "../wallet/signer.ts";
+
+/**
+ * The winners so far, by commit number, each paid or waiting. The first N
+ * verified reveals win (spec 5.4), so the list can still change until the
+ * reveal deadline.
+ */
+export function WinnersList({ view }: { view: BountyView }) {
+  const signer = useSigner();
+  const { status } = view;
+  if (view.winners.length === 0) {
+    return (
+      <p className="text-ink-muted text-sm" data-winners="none">
+        No winners yet. The winners are the first {status.maxWinners} solvers whose reveal checks
+        out, in the order they committed.
+      </p>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-3">
+      <ul className="flex flex-col divide-y divide-line" data-winners={view.winners.length}>
+        {view.winners.map((winner) => (
+          <li
+            key={winner.seq}
+            className="flex items-center justify-between gap-3 py-2.5 first:pt-0"
+          >
+            <span className="flex min-w-0 items-baseline gap-3">
+              <span className="tabular font-mono text-ink-faint text-sm">#{winner.seq}</span>
+              <span className="truncate font-mono text-sm" title={winner.solver ?? undefined}>
+                {winner.solver ? shortenAddress(winner.solver, 4) : "unknown solver"}
+              </span>
+              {signer && winner.solver === signer.address ? <Badge tone="accent">You</Badge> : null}
+            </span>
+            <Badge tone={winner.paid ? "success" : "neutral"}>
+              {winner.paid ? "Paid" : "Unpaid"}
+            </Badge>
+          </li>
+        ))}
+      </ul>
+      <p className="text-ink-faint text-xs">
+        {status.winnersLen} of {status.maxWinners} slots taken
+        {status.openSlots > 0 ? `, ${status.openSlots} open` : ""}.
+      </p>
+    </div>
+  );
+}

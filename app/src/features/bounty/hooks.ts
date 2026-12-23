@@ -1,0 +1,231 @@
+import { useEffect, useEffectEvent, useState } from "react";
+import type { ChainGateway } from "../../chain/gateway.ts";
+import type {
+  Address,
+  Asset,
+  Balances,
+  BountyView,
+  SolverNextAction,
+  SolverStatus,
+} from "../../chain/types.ts";
+import type { BoxSide } from "../../sudoku/board.ts";
+import { useGatewayState } from "../wallet/gateway.ts";
+
+/*
+ * Data hooks. Each reads through the gateway in the browser and refetches when
+ * a chain operation finishes or the clock moves, and when the clock crosses a
+ * time the data depends on (a deadline). Refetches are throttled. The server
+ * renders `undefined`, which screens show as skeletons at their final size.
+ */
+
+/** Shortest time between two refetches of one query, in ms. */
+const THROTTLE_MS = 700;
+
+type QueryState<T> = {
+  readonly key: string | null;
+  readonly data: T | undefined;
+  readonly error: unknown;
+};
+
+/** The result of a data hook. `data` is undefined until the first read, and on the server. */
+export type Query<T> = {
+  readonly data: T | undefined;
+  readonly error: unknown;
+  readonly loading: boolean;
+};
+
+type QueryOptions<T> = {
+  /** Unix seconds at which the data changes by itself: deadlines, openings. */
+  readonly boundaries?: (data: T) => readonly number[];
+};
+
+/**
+ * Runs `fetcher` against the gateway for `key`, and again when it should. A null
+ * key waits. The fetcher may change between renders; only the key restarts it.
+ */
+export function useChainQuery<T>(
+  key: string | null,
+  fetcher: (gateway: ChainGateway) => Promise<T>,
+  options: QueryOptions<T> = {},
+): Query<T> {
+  const { gateway, error: gatewayError } = useGatewayState();
+  const [state, setState] = useState<QueryState<T>>({ key: null, data: undefined, error: null });
+  const read = useEffectEvent(fetcher);
+  const boundariesOf = useEffectEvent((data: T) => options.boundaries?.(data) ?? []);
+
+  useEffect(() => {
+    if (!gateway || key === null) return;
+    let alive = true;
+    let timer: number | undefined;
+    let running = false;
+    let again = false;
+    let lastRun = 0;
+    let seenUnix = 0;
+    let seenFinal = 0;
+    let boundaries: readonly number[] = [];
+
+    const load = async () => {
+      if (running) {
+        again = true;
+        return;
+      }
+      running = true;
+      try {
+        do {
+          again = false;
+          lastRun = Date.now();
+          try {
+            const clock = await gateway.getClock();
+            const data = await read(gateway);
+            if (!alive) return;
+            seenUnix = clock.unixTimestamp;
+            seenFinal = clock.finalizedUnixTimestamp;
+            boundaries = boundariesOf(data);
+            setState({ key, data, error: null });
+          } catch (error) {
+            if (!alive) return;
+            setState((previous) => ({
+              key,
+              data: previous.key === key ? previous.data : undefined,
+              error,
+            }));
+          }
+        } while (again && alive);
+      } finally {
+        running = false;
+      }
+    };
+
+    const schedule = () => {
+      if (timer !== undefined) return;
+      const wait = Math.max(0, THROTTLE_MS - (Date.now() - lastRun));
+      timer = window.setTimeout(() => {
+        timer = undefined;
+        void load();
+      }, wait);
+    };
+
+    void load();
+    const offEvents = gateway.subscribe((event) => {
+      if (event.type === "operation.finished" || event.type === "clock.moved") schedule();
+    });
+    const offClock = gateway.subscribeClock((clock) => {
+      const crossed = boundaries.some(
+        (at) =>
+          (seenUnix < at && at <= clock.unixTimestamp) ||
+          (seenFinal < at && at <= clock.finalizedUnixTimestamp),
+      );
+      if (crossed) schedule();
+    });
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+      offEvents();
+      offClock();
+    };
+  }, [gateway, key]);
+
+  const current = state.key === key ? state : null;
+  return {
+    data: current?.data,
+    error: current?.error ?? (key !== null ? gatewayError : null),
+    loading: key !== null && (current === null || current.data === undefined) && !current?.error,
+  };
+}
+
+/** The unix times at which a bounty's status changes by itself. */
+export function bountyBoundaries(view: BountyView): number[] {
+  const s = view.status.schedule;
+  return s.kind === "commit-reveal"
+    ? [s.commitDeadline, s.revealOpens, s.revealDeadline]
+    : [s.expiry];
+}
+
+function nextActionBoundaries(next: SolverNextAction): number[] {
+  switch (next.kind) {
+    case "commit":
+    case "reveal":
+    case "prove":
+      return [next.closesAt];
+    case "wait":
+      return [next.opensAt];
+    default:
+      return [];
+  }
+}
+
+/** Bounties taking commits (or, for the proof-mode preview, still open). */
+export function useBounties(boxSide: BoxSide | undefined): Query<readonly BountyView[]> {
+  return useChainQuery(
+    `bounties:${boxSide ?? "all"}`,
+    (gateway) =>
+      gateway.listBounties({
+        phase: ["commit", "open"],
+        ...(boxSide !== undefined ? { boxSide } : {}),
+      }),
+    { boundaries: (views) => views.flatMap(bountyBoundaries) },
+  );
+}
+
+/** One bounty: null when the address holds none. */
+export function useBounty(address: string): Query<BountyView | null> {
+  return useChainQuery(`bounty:${address}`, (gateway) => gateway.getBounty(address as Address), {
+    boundaries: (view) => (view ? bountyBoundaries(view) : []),
+  });
+}
+
+/** The signer's submission and next action on one bounty. Waits for a signer. */
+export function useSolverStatus(
+  address: string,
+  solver: Address | null,
+): Query<SolverStatus | null> {
+  return useChainQuery(
+    solver ? `solver:${address}:${solver}` : null,
+    (gateway) => gateway.getSolverStatus(address as Address, solver as Address),
+    { boundaries: (status) => (status ? nextActionBoundaries(status.nextAction) : []) },
+  );
+}
+
+/** Bounties the signer created, closed ones included. */
+export function useMyBounties(creator: Address | null): Query<readonly BountyView[]> {
+  return useChainQuery(
+    creator ? `mine:${creator}` : null,
+    (gateway) => gateway.listBounties({ creator: creator as Address, includeClosed: true }),
+    { boundaries: (views) => views.flatMap(bountyBoundaries) },
+  );
+}
+
+/** A submission of the signer with the bounty it belongs to. */
+export type SubmissionRow = {
+  readonly status: SolverStatus;
+  readonly bounty: BountyView | null;
+};
+
+/** The signer's submissions, each with its bounty. */
+export function useMySubmissions(solver: Address | null): Query<readonly SubmissionRow[]> {
+  return useChainQuery(
+    solver ? `submissions:${solver}` : null,
+    async (gateway) => {
+      const statuses = await gateway.listSolverStatuses(solver as Address);
+      return Promise.all(
+        statuses.map(async (status) => ({
+          status,
+          bounty: await gateway.getBounty(status.bounty),
+        })),
+      );
+    },
+    { boundaries: (rows) => rows.flatMap((row) => nextActionBoundaries(row.status.nextAction)) },
+  );
+}
+
+/** An address's SOL and token balances. */
+export function useBalances(owner: Address | null): Query<Balances> {
+  return useChainQuery(owner ? `balances:${owner}` : null, (gateway) =>
+    gateway.getBalances(owner as Address),
+  );
+}
+
+/** SOL and the tokens the gateway knows. */
+export function useAssets(): Query<readonly Asset[]> {
+  return useChainQuery("assets", (gateway) => gateway.listAssets());
+}

@@ -1,9 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { OpenBountiesList } from "../features/bounty/OpenBountiesList.tsx";
 import { Page, PageHeader } from "../layout/Page.tsx";
 import { pageHead } from "../lib/head.ts";
 import { SegmentedControl, type SegmentedOption } from "../ui/SegmentedControl.tsx";
-import { Loading } from "../ui/Skeleton.tsx";
-import { BountyCardSkeleton } from "./-components/BountyCardSkeleton.tsx";
 
 /** Board side filter. Not a bare number, so the router keeps it unquoted in the URL. */
 type SizeFilter = "all" | "4x4" | "9x9" | "16x16";
@@ -28,7 +27,7 @@ export const Route = createFileRoute("/bounties/")({
   component: OpenBounties,
 });
 
-const PLACEHOLDERS = ["a", "b", "c", "d", "e", "f"];
+const BOX_SIDES = { "4x4": 2, "9x9": 3, "16x16": 4 } as const;
 
 /**
  * Bounties in their commit phase (spec 8, solver mode). The list is read from
@@ -55,13 +54,7 @@ function OpenBounties() {
           />
         }
       />
-      <Loading label="Reading open bounties">
-        <ul className="grid gap-4 @2xl/main:grid-cols-2 @5xl/main:grid-cols-3">
-          {PLACEHOLDERS.map((key) => (
-            <BountyCardSkeleton key={key} />
-          ))}
-        </ul>
-      </Loading>
+      <OpenBountiesList boxSide={size === "all" ? undefined : BOX_SIDES[size]} />
     </Page>
   );
 }

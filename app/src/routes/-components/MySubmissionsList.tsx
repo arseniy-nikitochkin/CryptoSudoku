@@ -1,0 +1,182 @@
+import { Link } from "@tanstack/react-router";
+import type { SolverStatus } from "../../chain/types.ts";
+import { useSolverActions } from "../../features/bounty/actions.ts";
+import { ErrorNotice } from "../../features/bounty/ErrorNotice.tsx";
+import { type SubmissionRow, useMySubmissions } from "../../features/bounty/hooks.ts";
+import { amountText } from "../../features/bounty/present.tsx";
+import { SignerGate } from "../../features/bounty/SignerGate.tsx";
+import { useChainNow } from "../../features/wallet/chainClock.ts";
+import { useSignerState } from "../../features/wallet/signer.ts";
+import { formatBoardSize, shortenAddress } from "../../lib/format.ts";
+import { Badge, type BadgeTone } from "../../ui/Badge.tsx";
+import { Button, ButtonLink } from "../../ui/Button.tsx";
+import { Countdown } from "../../ui/Countdown.tsx";
+import { IconGrid } from "../../ui/icons.tsx";
+import { Loading } from "../../ui/Skeleton.tsx";
+import { MINE_COLUMNS, MineRowsSkeleton, MineTable } from "./MineRows.tsx";
+
+const COLUMNS = ["Bounty", "Status", "Next action"] as const;
+
+const OUTCOME: Record<SolverStatus["outcome"], { label: string; tone: BadgeTone }> = {
+  none: { label: "No submission", tone: "neutral" },
+  pending: { label: "Waiting", tone: "accent" },
+  "won-paid": { label: "Won and paid", tone: "success" },
+  "won-unpaid": { label: "Won", tone: "accent" },
+  "not-a-winner": { label: "Not a winner", tone: "neutral" },
+  missed: { label: "Missed", tone: "neutral" },
+};
+
+function Next({ status, now }: { status: SolverStatus; now: number }) {
+  const actions = useSolverActions(status.bounty);
+  const next = status.nextAction;
+  switch (next.kind) {
+    case "reveal":
+      return (
+        <div className="flex flex-col items-start gap-2 @3xl/main:items-end">
+          <Button
+            size="sm"
+            variant="primary"
+            loading={actions.reveal.running}
+            onClick={() => void actions.reveal.run()}
+          >
+            {next.alsoClaims ? "Reveal and claim" : "Reveal"}
+          </Button>
+          <span className="text-ink-muted text-xs">
+            Closes in <Countdown deadline={next.closesAt} now={now} className="text-ink" />
+          </span>
+          {actions.reveal.state.status === "failed" ? (
+            <ErrorNotice error={actions.reveal.state.error} />
+          ) : null}
+        </div>
+      );
+    case "claim":
+      return (
+        <div className="flex flex-col items-start gap-2 @3xl/main:items-end">
+          <Button
+            size="sm"
+            variant="primary"
+            loading={actions.claim.running}
+            onClick={() => void actions.claim.run()}
+          >
+            Claim prize
+          </Button>
+          {actions.claim.state.status === "failed" ? (
+            <ErrorNotice error={actions.claim.state.error} />
+          ) : null}
+        </div>
+      );
+    case "close-submission":
+      return (
+        <div className="flex flex-col items-start gap-2 @3xl/main:items-end">
+          <Button
+            size="sm"
+            variant="quiet"
+            loading={actions.closeSubmission.running}
+            onClick={() => void actions.closeSubmission.run()}
+          >
+            Recover rent
+          </Button>
+          {actions.closeSubmission.state.status === "failed" ? (
+            <ErrorNotice error={actions.closeSubmission.state.error} />
+          ) : null}
+        </div>
+      );
+    case "wait":
+      return (
+        <span className="text-ink-muted text-sm">
+          {next.waitsFor === "reveal" ? "Reveal opens in " : "Payout opens in "}
+          <Countdown deadline={next.opensAt} now={now} className="text-ink" />
+        </span>
+      );
+    case "commit":
+      return (
+        <span className="text-ink-muted text-sm">
+          Commits close in <Countdown deadline={next.closesAt} now={now} className="text-ink" />
+        </span>
+      );
+    case "prove":
+      return <span className="text-ink-muted text-sm">Open to proofs</span>;
+    case "nothing":
+      return <span className="text-ink-faint text-sm">Nothing to do</span>;
+  }
+}
+
+function Row({ row }: { row: SubmissionRow }) {
+  const { status, bounty } = row;
+  const now = useChainNow(bounty?.status.clock.unixTimestamp ?? null);
+  const outcome = OUTCOME[status.outcome];
+  return (
+    <li
+      className={`grid items-center gap-4 px-6 py-5 ${MINE_COLUMNS}`}
+      data-bounty={status.bounty}
+      data-outcome={status.outcome}
+    >
+      <Link
+        to="/bounties/$bountyId"
+        params={{ bountyId: status.bounty }}
+        className="flex min-w-0 items-center gap-4 rounded-xs"
+      >
+        <span className="grid size-9 shrink-0 place-items-center rounded-sm bg-sunken text-ink-muted">
+          <IconGrid size={18} />
+        </span>
+        <span className="flex min-w-0 flex-col gap-0.5">
+          <span className="tabular truncate font-mono text-ink text-sm">
+            {shortenAddress(status.bounty, 5)}
+          </span>
+          {bounty ? (
+            <span className="tabular truncate font-mono text-ink-muted text-xs">
+              {formatBoardSize(bounty.account.boxSide)} ·{" "}
+              {amountText(bounty.account.prizePerWinner, bounty.asset, 4)}
+            </span>
+          ) : null}
+        </span>
+      </Link>
+      <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <Badge tone={outcome.tone}>{outcome.label}</Badge>
+        {status.seq !== null ? (
+          <span className="tabular font-mono text-ink-muted text-xs">#{status.seq}</span>
+        ) : null}
+      </span>
+      <div className="@3xl/main:justify-self-end">
+        {now === null ? null : <Next status={status} now={now} />}
+      </div>
+    </li>
+  );
+}
+
+/** The signer's submissions, each with its result, its next action and when it opens. */
+export function MySubmissionsList() {
+  const { signer, restored } = useSignerState();
+  const query = useMySubmissions(signer?.address ?? null);
+  if (restored && !signer) return <SignerGate action="see the solutions you sent" />;
+  if (query.error) return <ErrorNotice error={query.error} />;
+  if (!signer || query.data === undefined) {
+    return (
+      <Loading label="Reading your submissions">
+        <MineTable columns={COLUMNS}>
+          <MineRowsSkeleton />
+        </MineTable>
+      </Loading>
+    );
+  }
+  if (query.data.length === 0) {
+    return (
+      <div
+        data-empty="my-submissions"
+        className="flex min-h-48 max-w-md flex-col items-start justify-center gap-4"
+      >
+        <p className="text-ink text-lg">You have not committed to a bounty yet.</p>
+        <ButtonLink to="/bounties" variant="quiet">
+          Find a bounty to solve
+        </ButtonLink>
+      </div>
+    );
+  }
+  return (
+    <MineTable columns={COLUMNS}>
+      {query.data.map((row) => (
+        <Row key={row.status.bounty} row={row} />
+      ))}
+    </MineTable>
+  );
+}

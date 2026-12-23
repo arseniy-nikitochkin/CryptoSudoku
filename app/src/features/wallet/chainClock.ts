@@ -1,0 +1,86 @@
+import { useSyncExternalStore } from "react";
+import type { ChainGateway } from "../../chain/gateway.ts";
+import type { ChainClock } from "../../chain/types.ts";
+import { whenGatewayLoaded } from "./gateway.ts";
+
+/*
+ * The chain's clock as a store (spec 7.2 "Chain time, not local time"). Countdowns
+ * read the chain's unix time, never the local one. The store listens to the
+ * gateway's clock only while a component uses it, and tells its readers at most
+ * four times a second, and only when the whole second changed.
+ */
+
+const listeners = new Set<() => void>();
+let now: number | null = null;
+let attached: ChainGateway | null = null;
+let detach: (() => void) | null = null;
+let timer: number | undefined;
+let pendingNow: number | null = null;
+
+const NOTIFY_MS = 250;
+
+function emit() {
+  for (const listener of listeners) listener();
+}
+
+function accept(next: ChainClock) {
+  if (next.unixTimestamp === now || next.unixTimestamp === pendingNow) return;
+  if (now === null) {
+    now = next.unixTimestamp;
+    emit();
+    return;
+  }
+  pendingNow = next.unixTimestamp;
+  if (timer !== undefined) return;
+  timer = window.setTimeout(() => {
+    timer = undefined;
+    if (pendingNow !== null) now = pendingNow;
+    pendingNow = null;
+    emit();
+  }, NOTIFY_MS);
+}
+
+function attach(gateway: ChainGateway) {
+  if (attached === gateway || listeners.size === 0) return;
+  detach?.();
+  attached = gateway;
+  let active = true;
+  void gateway.getClock().then((first) => {
+    if (active) accept(first);
+  });
+  const off = gateway.subscribeClock(accept);
+  detach = () => {
+    active = false;
+    off();
+  };
+}
+
+function release() {
+  detach?.();
+  detach = null;
+  attached = null;
+  window.clearTimeout(timer);
+  timer = undefined;
+  pendingNow = null;
+}
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  if (listeners.size === 1) whenGatewayLoaded(attach);
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0) release();
+  };
+}
+
+const getNow = () => now;
+const getServerSnapshot = () => null;
+
+/**
+ * The chain's unix time in whole seconds, or `fallback` until the clock has been read.
+ * Null on the server.
+ */
+export function useChainNow(fallback: number | null = null): number | null {
+  const current = useSyncExternalStore(subscribe, getNow, getServerSnapshot);
+  return current ?? fallback;
+}

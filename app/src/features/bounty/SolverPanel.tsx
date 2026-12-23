@@ -1,0 +1,257 @@
+import type { ReactNode } from "react";
+import { schemeById } from "../../chain/schemes.ts";
+import type { Asset, SolverNextAction, SolverStatus } from "../../chain/types.ts";
+import { Button } from "../../ui/Button.tsx";
+import { Countdown } from "../../ui/Countdown.tsx";
+import { Skeleton } from "../../ui/Skeleton.tsx";
+import type { useSolverActions } from "./actions.ts";
+import { ErrorNotice } from "./ErrorNotice.tsx";
+import { amountText } from "./present.tsx";
+
+type Actions = ReturnType<typeof useSolverActions>;
+
+/** Why nothing can be done, in a sentence. */
+const NOTHING: Record<Extract<SolverNextAction, { kind: "nothing" }>["reason"], string> = {
+  "commit-closed": "Commits are closed, and you have no submission on this bounty.",
+  paid: "You were paid. There is nothing left to do here.",
+  "bounty-closed": "This bounty is closed.",
+  "bounty-full": "Every winner slot is taken.",
+  "bounty-expired": "This bounty has expired.",
+  "unknown-mode": "This bounty uses a mode this app does not know.",
+  "already-won": "You already hold a winner slot on this bounty.",
+};
+
+const CLOSE_SUBMISSION: Record<
+  Extract<SolverNextAction, { kind: "close-submission" }>["reason"],
+  string
+> = {
+  "missed-reveal":
+    "The reveal window passed without your reveal. Closing the submission returns its rent.",
+  "cannot-win":
+    "Enough lower-numbered commits exist that yours can no longer win. Closing the submission returns its rent.",
+  "not-a-winner":
+    "Your reveal was valid, but you are not among the winners. Closing the submission returns its rent.",
+  stale: "The bounty is gone or was replaced. Closing the submission returns its rent.",
+  "winner-record": "Closing the winner record returns its rent.",
+};
+
+function Note({ children }: { children: ReactNode }) {
+  return <p className="text-ink-muted text-xs">{children}</p>;
+}
+
+/**
+ * The solver's next action on a bounty, from `SolverStatus.nextAction` (spec 7.2,
+ * 8): commit, reveal (with claim when it can), claim, close the submission, wait
+ * for an opening, or nothing. The proof-mode preview supplies its own control.
+ */
+export function SolverAction({
+  status,
+  now,
+  actions,
+  onCommit,
+  proof,
+  boardProblem,
+}: {
+  status: SolverStatus;
+  now: number;
+  actions: Actions;
+  /** Checks the board, then commits. */
+  onCommit: () => void;
+  /** The proof-mode control, for a "prove" action. TEMPORARY with `ProofPreview`. */
+  proof: ReactNode;
+  boardProblem: string | null;
+}) {
+  const next = status.nextAction;
+  switch (next.kind) {
+    case "commit":
+      return (
+        <div className="flex flex-col gap-3" data-next="commit">
+          <Button variant="primary" block loading={actions.commit.running} onClick={onCommit}>
+            Commit solution
+          </Button>
+          {boardProblem ? (
+            <p role="alert" className="text-danger text-sm" data-board-problem="">
+              {boardProblem}
+            </p>
+          ) : (
+            <Note>
+              Commits close in <Countdown deadline={next.closesAt} now={now} className="text-ink" />
+              . The board is checked in this browser before anything is sent.
+            </Note>
+          )}
+          {actions.commit.state.status === "failed" ? (
+            <ErrorNotice error={actions.commit.state.error} />
+          ) : null}
+        </div>
+      );
+    case "reveal":
+      return (
+        <div className="flex flex-col gap-3" data-next="reveal">
+          <Button
+            variant="primary"
+            block
+            loading={actions.reveal.running}
+            onClick={() => void actions.reveal.run()}
+          >
+            {next.alsoClaims ? "Reveal and claim" : "Reveal solution"}
+          </Button>
+          <Note>
+            Reveals close in <Countdown deadline={next.closesAt} now={now} className="text-ink" />.{" "}
+            {next.alsoClaims
+              ? "Your commit number is below the winner count, so the prize is paid in the same transaction."
+              : "Your prize is paid after the reveal deadline, if you are still among the first winners."}
+          </Note>
+          {actions.reveal.state.status === "failed" ? (
+            <ErrorNotice error={actions.reveal.state.error} />
+          ) : null}
+        </div>
+      );
+    case "claim":
+      return (
+        <div className="flex flex-col gap-3" data-next="claim">
+          <Button
+            variant="primary"
+            block
+            loading={actions.claim.running}
+            onClick={() => void actions.claim.run()}
+          >
+            Claim prize
+          </Button>
+          <Note>
+            {next.reason === "seq-below-n"
+              ? "You hold a winner slot that cannot be taken away, so the prize is ready."
+              : "The reveal deadline has passed, so the prize is ready."}
+          </Note>
+          {actions.claim.state.status === "failed" ? (
+            <ErrorNotice error={actions.claim.state.error} />
+          ) : null}
+        </div>
+      );
+    case "close-submission":
+      return (
+        <div className="flex flex-col gap-3" data-next="close-submission">
+          <Button
+            variant="primary"
+            block
+            loading={actions.closeSubmission.running}
+            onClick={() => void actions.closeSubmission.run()}
+          >
+            Recover rent
+          </Button>
+          <Note>{CLOSE_SUBMISSION[next.reason]}</Note>
+          {actions.closeSubmission.state.status === "failed" ? (
+            <ErrorNotice error={actions.closeSubmission.state.error} />
+          ) : null}
+        </div>
+      );
+    case "wait":
+      return (
+        <div className="flex flex-col gap-2" data-next="wait">
+          <p className="text-ink-muted text-sm">
+            {next.waitsFor === "reveal" ? "Reveals open in " : "Your prize can be claimed in "}
+            <Countdown deadline={next.opensAt} now={now} className="text-ink" />.
+          </p>
+          <Note>
+            {next.waitsFor === "reveal"
+              ? "You committed. Come back when reveals open: this browser keeps your solution."
+              : "You hold a winner slot, but it can still be displaced until reveals end."}
+          </Note>
+        </div>
+      );
+    case "prove":
+      return (
+        <div className="flex flex-col gap-3" data-next="prove">
+          {proof}
+          <Note>
+            Open for another <Countdown deadline={next.closesAt} now={now} className="text-ink" />.
+          </Note>
+        </div>
+      );
+    case "nothing":
+      return (
+        <p className="text-ink-muted text-sm" data-next="nothing">
+          {NOTHING[next.reason]}
+        </p>
+      );
+  }
+}
+
+/** A placeholder at the action's size, for while the solver's status is read. */
+export function SolverActionSkeleton() {
+  return (
+    <div className="flex flex-col gap-3" aria-hidden="true">
+      <Skeleton className="h-10 w-full rounded-md" />
+      <Skeleton className="h-3 w-3/4" />
+    </div>
+  );
+}
+
+/** The solver's result so far (spec 8 "The result"). */
+export function SolverResult({ status, asset }: { status: SolverStatus; asset: Asset }) {
+  const seq = status.seq === null ? null : status.seq;
+  const lead = seq === null ? "" : `Commit number ${seq}. `;
+  const text = (() => {
+    switch (status.outcome) {
+      case "none":
+        return "You have not submitted a solution to this bounty.";
+      case "pending":
+        return `${lead}Waiting for the reveal or the result.`;
+      case "won-paid":
+        return `You won and were paid${status.paid ? ` ${amountText(status.paid.amount, asset)}` : ""}.`;
+      case "won-unpaid":
+        return `${lead}You won. The prize is waiting to be claimed.`;
+      case "not-a-winner":
+        return `${lead}Your solution was verified, but it was not among the first winners.`;
+      case "missed":
+        return `${lead}You did not reveal in time, or can no longer win.`;
+    }
+  })();
+  return (
+    <p className="text-ink-muted text-sm" data-outcome={status.outcome}>
+      {text}
+    </p>
+  );
+}
+
+/**
+ * What the solver's last actions did, kept after the status moves on: a commit
+ * turns the next action into "wait", and the note about it must not vanish.
+ */
+export function SolverNotices({ actions, asset }: { actions: Actions; asset: Asset }) {
+  const { commit, reveal, claim, closeSubmission, prove } = actions;
+  return (
+    <div className="flex flex-col gap-2" role="status" data-notices="">
+      {commit.state.status === "done" ? (
+        <p className="text-ink-muted text-sm">
+          Committed as number {commit.state.result.seq}. The solution is stored only in this browser
+          until you reveal it.
+        </p>
+      ) : null}
+      {reveal.state.status === "done" ? (
+        <p className="text-ink-muted text-sm">
+          {reveal.state.result.winner
+            ? reveal.state.result.claimed
+              ? `Revealed. You won, and ${amountText(reveal.state.result.prize ?? 0n, asset)} was paid.`
+              : "Revealed. You hold a winner slot; the prize can be claimed after the reveal deadline."
+            : "Revealed. Your solution is valid, but others hold the winner slots."}
+        </p>
+      ) : null}
+      {claim.state.status === "done" ? (
+        <p className="text-ink-muted text-sm">
+          Paid {amountText(claim.state.result.prize, asset)}.
+        </p>
+      ) : null}
+      {prove.state.status === "done" ? (
+        <p className="text-ink-muted text-sm">
+          Submitted with {schemeById(prove.state.result.scheme)?.label ?? "a scheme"}:{" "}
+          {prove.state.result.proofBytes.toLocaleString("en-US")} stub bytes in{" "}
+          {prove.state.result.transactions} transaction
+          {prove.state.result.transactions === 1 ? "" : "s"}.
+        </p>
+      ) : null}
+      {closeSubmission.state.status === "done" ? (
+        <p className="text-ink-muted text-sm">The submission is closed and its rent returned.</p>
+      ) : null}
+    </div>
+  );
+}

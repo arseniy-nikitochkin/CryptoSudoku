@@ -1,0 +1,67 @@
+import { formatAmount } from "../../chain/amounts.ts";
+import type { Asset, BountyPhase, BountyView } from "../../chain/types.ts";
+import { Badge, type BadgeTone, PHASE_LABELS } from "../../ui/Badge.tsx";
+
+/** An amount in an asset's own units with its symbol: "0.5 SOL". */
+export function amountText(amount: bigint, asset: Asset, maxFractionDigits?: number): string {
+  const text =
+    maxFractionDigits === undefined
+      ? formatAmount(amount, asset.decimals)
+      : formatAmount(amount, asset.decimals, { maxFractionDigits });
+  return `${text} ${asset.symbol}`;
+}
+
+const PROOF_PHASES: Record<"open" | "full" | "expired", { label: string; tone: BadgeTone }> = {
+  open: { label: "Open", tone: "commit" },
+  full: { label: "Full", tone: "settlement" },
+  expired: { label: "Expired", tone: "gap" },
+};
+
+/** The label and colour of a phase. Proof-mode phases borrow the colours of the nearest commit-reveal one. */
+export function phaseInfo(phase: BountyPhase): { label: string; tone: BadgeTone } {
+  if (phase === "open" || phase === "full" || phase === "expired") return PROOF_PHASES[phase];
+  return { label: PHASE_LABELS[phase], tone: phase };
+}
+
+/** A phase as a badge. A live dot marks a phase that is still taking actions. */
+export function PhaseBadge({ phase }: { phase: BountyPhase }) {
+  const { label, tone } = phaseInfo(phase);
+  const live = phase === "commit" || phase === "reveal" || phase === "open";
+  return (
+    <Badge tone={tone} live={live} dot={!live} data-phase={phase}>
+      {label}
+    </Badge>
+  );
+}
+
+/** The "Preview" mark of a proof-mode bounty: the real program refuses them (spec 8). */
+export function PreviewMark({ view }: { view: Pick<BountyView, "preview"> }) {
+  return view.preview ? (
+    <Badge appearance="outline" data-preview="">
+      Preview
+    </Badge>
+  ) : null;
+}
+
+/** The deadline that matters while a bounty takes submissions: commit deadline, or a proof bounty's expiry. */
+export function submissionDeadline(view: BountyView): number {
+  const s = view.status.schedule;
+  return s.kind === "commit-reveal" ? s.commitDeadline : s.expiry;
+}
+
+/** The deadline a bounty page leads with in each phase, and what to call it. */
+export function keyDeadline(view: BountyView): { label: string; deadline: number } {
+  const s = view.status.schedule;
+  if (s.kind === "proof") return { label: "Expires", deadline: s.expiry };
+  switch (view.status.phase) {
+    case "gap":
+      return { label: "Reveals open", deadline: s.revealOpens };
+    case "reveal":
+      return { label: "Reveals close", deadline: s.revealDeadline };
+    case "settlement":
+    case "closed":
+      return { label: "Reveals closed", deadline: s.revealDeadline };
+    default:
+      return { label: "Commits close", deadline: s.commitDeadline };
+  }
+}
