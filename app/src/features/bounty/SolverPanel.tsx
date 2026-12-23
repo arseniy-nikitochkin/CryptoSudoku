@@ -57,7 +57,7 @@ export function SolverAction({
   actions: Actions;
   /** Checks the board, then commits. */
   onCommit: () => void;
-  /** The proof-mode control, for a "prove" action. TEMPORARY with `ProofPreview`. */
+  /** The proof-mode control, for a "prove" action: `ProveAction`. */
   proof: ReactNode;
   boardProblem: string | null;
 }) {

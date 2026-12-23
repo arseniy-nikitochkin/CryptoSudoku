@@ -29,7 +29,7 @@ import { CreatorAction } from "./CreatorPanel.tsx";
 import { ErrorNotice } from "./ErrorNotice.tsx";
 import { useSolverStatus } from "./hooks.ts";
 import { PhaseTimeline } from "./PhaseTimeline.tsx";
-import { ProofPreview } from "./ProofPreview.tsx";
+import { ProveAction } from "./ProveAction.tsx";
 import { amountText, keyDeadline, PhaseBadge, PreviewMark } from "./present.tsx";
 import { SignerGate } from "./SignerGate.tsx";
 import { SolverAction, SolverActionSkeleton, SolverNotices, SolverResult } from "./SolverPanel.tsx";
@@ -232,7 +232,9 @@ export function BountyScreen({ view }: { view: BountyView }) {
                   onCommit={() => void commit()}
                   boardProblem={boardCheck.problem?.message ?? null}
                   proof={
-                    <ProofPreview
+                    <ProveAction
+                      bounty={account.address}
+                      boxSide={account.boxSide}
                       acceptedSchemes={
                         solver.data.nextAction.kind === "prove"
                           ? solver.data.nextAction.acceptedSchemes

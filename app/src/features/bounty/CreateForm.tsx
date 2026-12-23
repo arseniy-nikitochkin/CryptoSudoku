@@ -9,12 +9,11 @@ import { Section } from "../../layout/Page.tsx";
 import { cn } from "../../lib/cn.ts";
 import { intentHandlers } from "../../lib/preload.ts";
 import { checkGivens } from "../../sudoku/rules.ts";
-import { Badge, PROOF_SYSTEM_LABELS, type ProofSystem } from "../../ui/Badge.tsx";
 import { Button } from "../../ui/Button.tsx";
-import { CheckboxChip } from "../../ui/CheckboxChip.tsx";
 import { Field, Input, Select } from "../../ui/Field.tsx";
-import { SegmentedControl, type SegmentedOption } from "../../ui/SegmentedControl.tsx";
 import type { BoxSide } from "../board/index.ts";
+import { ModeSwitch } from "../proof/ModeSwitch.tsx";
+import { SchemePicker } from "../proof/SchemePicker.tsx";
 import { warmGateway } from "../wallet/gateway.ts";
 import { useSigner } from "../wallet/signer.ts";
 import { ErrorNotice } from "./ErrorNotice.tsx";
@@ -26,17 +25,11 @@ import { WarningList } from "./WarningList.tsx";
 
 type Mode = "commit-reveal" | "proof";
 
-const MODE_OPTIONS: ReadonlyArray<SegmentedOption<Mode>> = [
-  { value: "commit-reveal", label: "Commit-reveal" },
-  { value: "proof", label: "Zero-knowledge" },
-];
-
-/** Verification cost estimates of spec 15.4, shown on the scheme chips. */
-const SYSTEMS: Array<[ProofSystem, string]> = [
-  ["groth16", "78k–109k CU"],
-  ["plonk", "≈968k CU · devnet"],
-  ["stark", "chunked · several tx"],
-];
+/** The first scheme the preview offers for a board size: ticked when the form opens. */
+function defaultSchemes(boxSide: BoxSide): number[] {
+  const first = SCHEMES.find((s) => s.boxSides.includes(boxSide));
+  return first ? [first.id] : [];
+}
 
 /** Schedule presets, in seconds. */
 const COMMIT_FOR = { "10m": 600, "1h": 3_600, "1d": 86_400, "7d": 604_800 } as const;
@@ -93,7 +86,9 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
   const signer = useSigner();
   const assets = useAssets();
   const [mode, setMode] = useState<Mode>("commit-reveal");
-  const [systems, setSystems] = useState<ReadonlySet<ProofSystem>>(() => new Set(["groth16"]));
+  const [chosenSchemes, setChosenSchemes] = useState<readonly number[]>(() =>
+    defaultSchemes(boxSide),
+  );
   const [assetKey, setAssetKey] = useState("sol");
   const [prizeText, setPrizeText] = useState("0.5");
   const [winnersText, setWinnersText] = useState("3");
@@ -108,8 +103,9 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
 
   const list: readonly Asset[] = assets.data ?? [SOL];
   const asset: Asset = list.find((a) => (a.kind === "sol" ? "sol" : a.mint) === assetKey) ?? SOL;
+  // A ticked scheme that the board's size does not offer is not sent.
   const schemeIds = SCHEMES.filter(
-    (s) => systems.has(s.system) && s.boxSides.includes(boxSide),
+    (s) => chosenSchemes.includes(s.id) && s.boxSides.includes(boxSide),
   ).map((s) => s.id);
 
   const perWinner = parseAmount(prizeText, asset.decimals);
@@ -135,7 +131,7 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
     )
       problems.prize = "The prize times the winners is too large to hold.";
     if (mode === "proof" && schemeIds.length === 0)
-      problems.schemes = "Accept at least one proof system.";
+      problems.schemes = "Accept at least one proof scheme for this board size.";
     return problems;
   };
 
@@ -172,14 +168,6 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
     if (result) await navigate({ to: "/bounties/$bountyId", params: { bountyId: result.bounty } });
   };
 
-  const toggleSystem = (system: ProofSystem, on: boolean) =>
-    setSystems((current) => {
-      const next = new Set(current);
-      if (on) next.add(system);
-      else next.delete(system);
-      return next;
-    });
-
   const unmapped = refusal && !refusedField ? refusal : null;
   const generalProblems = [fieldError("board"), fieldError("schemes")].filter(
     (text): text is string => text !== undefined,
@@ -188,43 +176,10 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
   return (
     <>
       <Section title="Admission">
-        <SegmentedControl
-          aria-label="Admission mode"
-          block
-          options={MODE_OPTIONS}
-          value={mode}
-          onChange={setMode}
-        />
-        {mode === "commit-reveal" ? (
-          <p className="text-ink-muted text-sm">
-            Solvers commit a hash first and reveal after the commit deadline. The earliest valid
-            commits win.
-          </p>
-        ) : (
-          <div className="flex flex-col gap-4">
-            <p className="flex flex-wrap items-center gap-2 text-ink-muted text-sm">
-              <Badge appearance="outline">Preview</Badge>
-              Simulated chain only. Accepted proof systems:
-            </p>
-            <div className="flex flex-wrap gap-2">
-              {SYSTEMS.map(([system, detail]) => (
-                <CheckboxChip
-                  key={system}
-                  tint={system}
-                  label={PROOF_SYSTEM_LABELS[system]}
-                  detail={detail}
-                  checked={systems.has(system)}
-                  onCheckedChange={(on) => toggleSystem(system, on)}
-                />
-              ))}
-            </div>
-            <p className="text-ink-faint text-xs">
-              Each system stands for every scheme built on it ({schemeIds.length} accepted for this
-              board). Costs are published estimates. A bounty is as safe as the weakest scheme it
-              accepts.
-            </p>
-          </div>
-        )}
+        <ModeSwitch value={mode} onChange={setMode} block />
+        {mode === "proof" ? (
+          <SchemePicker value={schemeIds} onChange={setChosenSchemes} boxSide={boxSide} />
+        ) : null}
       </Section>
 
       <Section title="Prize">
