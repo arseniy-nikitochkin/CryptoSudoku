@@ -15,8 +15,9 @@ import { Page, PageHeader, Section, Split } from "../layout/Page.tsx";
 import { cn } from "../lib/cn.ts";
 import { pageHead } from "../lib/head.ts";
 import { intentHandlers, usePreloadOnIdle } from "../lib/preload.ts";
+import { cellsEqual } from "../sudoku/board.ts";
 import { EngineCancelledError, getSudokuEngine } from "../sudoku/engine-client.ts";
-import { type ParseResult, parseBoard } from "../sudoku/format.ts";
+import { formatBoard, type ParseResult, parseBoard } from "../sudoku/format.ts";
 import { findConflicts } from "../sudoku/rules.ts";
 import { Badge, PROOF_SYSTEM_LABELS, type ProofSystem } from "../ui/Badge.tsx";
 import { BOARD_FIT } from "../ui/BoardSkeleton.tsx";
@@ -61,6 +62,9 @@ const NOTICE_MS = 4000;
 /** Starts the engine's worker, so Generate answers at once. */
 const prewarmEngine = async () => getSudokuEngine().prewarm();
 
+/** A puzzle's solution, valid while the board still holds exactly these givens. */
+type KnownSolution = { boxSide: BoxSide; givens: Uint8Array; solution: Uint8Array };
+
 /** What a paste that is not a board says. */
 const PASTE_FAILURES: Record<Exclude<ParseResult, { ok: true }>["reason"], string> = {
   empty: "The pasted text is empty.",
@@ -81,6 +85,18 @@ function CreateBounty() {
   // The generation in flight, cancelled when the board changes size or is replaced.
   const generation = useRef<AbortController | null>(null);
   useEffect(() => () => generation.current?.abort(), []);
+  // The testing aid's solution: from the generator, or from the solver for a typed board.
+  const [known, setKnown] = useState<KnownSolution | null>(null);
+  const [showSolution, setShowSolution] = useState(false);
+  const [solving, setSolving] = useState(false);
+  const solveRun = useRef<AbortController | null>(null);
+  useEffect(() => () => solveRun.current?.abort(), []);
+  // Any edit to the givens makes a known solution stale, and hides it.
+  const solution =
+    known && known.boxSide === editor.boxSide && cellsEqual(known.givens, editor.cells)
+      ? known.solution
+      : null;
+  const boardEmpty = editor.cells.every((value) => value === 0);
   // The board typed at each size, so switching sizes and back loses nothing.
   const drafts = useRef<Partial<Record<Size, Uint8Array>>>({});
   const [generateStatus, setGenerateStatus] = useState<GenerateStatus>({ state: "idle" });
@@ -99,6 +115,9 @@ function CreateBounty() {
   const cancelGeneration = () => {
     generation.current?.abort();
     generation.current = null;
+    solveRun.current?.abort();
+    solveRun.current = null;
+    setSolving(false);
   };
 
   const changeSize = (next: Size) => {
@@ -143,12 +162,73 @@ function CreateBounty() {
       );
       if (controller.signal.aborted) return;
       editor.fill(puzzle.givens, { animate: true });
+      setKnown({ boxSide: puzzle.boxSide, givens: puzzle.givens, solution: puzzle.solution });
       setGenerateStatus({ state: "done", unique: puzzle.uniqueness === "proved" });
     } catch (error) {
       if (controller.signal.aborted || error instanceof EngineCancelledError) return;
       setGenerateStatus({ state: "failed", message: "The generator stopped. Try again." });
     } finally {
       if (generation.current === controller) generation.current = null;
+    }
+  };
+
+  /** The board's solution: the known one, or one the solver finds within 10 s (spec 8). */
+  const findSolution = async (): Promise<Uint8Array | null> => {
+    if (solution) return solution;
+    solveRun.current?.abort();
+    const controller = new AbortController();
+    solveRun.current = controller;
+    const boxSide = editor.boxSide;
+    const givens = editor.cells;
+    setSolving(true);
+    try {
+      const result = await getSudokuEngine().solve(boxSide, givens, {
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return null;
+      switch (result.status) {
+        case "solved":
+          setKnown({ boxSide, givens, solution: result.solution });
+          return result.solution;
+        case "no-solution":
+          say("This puzzle has no solution.");
+          return null;
+        case "gave-up":
+          say("The solver gave up after 10 seconds. Add more givens and try again.");
+          return null;
+        case "invalid-givens":
+          say("The puzzle breaks the rules. Fix the cells marked in red first.");
+          return null;
+      }
+    } catch (error) {
+      if (!controller.signal.aborted && !(error instanceof EngineCancelledError)) {
+        say("The solver stopped. Try again.");
+      }
+      return null;
+    } finally {
+      if (solveRun.current === controller) {
+        solveRun.current = null;
+        setSolving(false);
+      }
+    }
+  };
+
+  const toggleSolution = async () => {
+    if (showSolution && solution) {
+      setShowSolution(false);
+      return;
+    }
+    if (await findSolution()) setShowSolution(true);
+  };
+
+  const copySolution = async () => {
+    const found = await findSolution();
+    if (!found) return;
+    try {
+      await navigator.clipboard.writeText(formatBoard(editor.boxSide, found));
+      say("Solution copied. Paste it onto the board on the bounty's page.");
+    } catch {
+      say("The browser did not allow copying to the clipboard.");
     }
   };
 
@@ -189,12 +269,26 @@ function CreateBounty() {
               }
             />
             <div className="flex flex-col gap-3">
-              <SudokuBoard editor={editor} mode="givens" label="Puzzle" onPasteText={pasteBoard} />
+              <SudokuBoard
+                editor={editor}
+                mode="givens"
+                label="Puzzle"
+                ghost={showSolution ? solution : null}
+                onPasteText={pasteBoard}
+              />
               <NumberPad editor={editor} mode="givens" />
             </div>
             <div className="flex flex-col gap-5">
               <div {...intentHandlers(prewarmEngine)}>
-                <TestingAid onGenerate={generate} generateStatus={generateStatus} />
+                <TestingAid
+                  onGenerate={generate}
+                  generateStatus={generateStatus}
+                  onToggleSolution={toggleSolution}
+                  solutionShown={showSolution && solution !== null}
+                  solutionBusy={solving}
+                  onCopySolution={copySolution}
+                  solutionDisabled={boardEmpty}
+                />
               </div>
               <BoardShortcuts side={editor.side} />
             </div>

@@ -73,3 +73,23 @@ export function IconFill(props: IconProps) {
     </Icon>
   );
 }
+
+/** An eye: show the solution. */
+export function IconEye(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M2.75 12s3.25-6.25 9.25-6.25S21.25 12 21.25 12 18 18.25 12 18.25 2.75 12 2.75 12Z" />
+      <circle cx="12" cy="12" r="2.75" />
+    </Icon>
+  );
+}
+
+/** A struck-through eye: hide the solution. */
+export function IconEyeOff(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M9.9 6.05A9.2 9.2 0 0 1 12 5.75C18 5.75 21.25 12 21.25 12a15.5 15.5 0 0 1-2.6 3.35M6.6 7.6A15.4 15.4 0 0 0 2.75 12S6 18.25 12 18.25a9 9 0 0 0 4.4-1.1" />
+      <path d="M10.05 10.05a2.75 2.75 0 0 0 3.9 3.9M4 4l16 16" />
+    </Icon>
+  );
+}

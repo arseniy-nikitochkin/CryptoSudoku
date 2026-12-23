@@ -54,6 +54,11 @@ export type SudokuBoardProps = {
   label: string;
   /** A row, column, box or set of cells to mark from outside, such as a check on chain. */
   highlight?: BoardHighlight | null | undefined;
+  /**
+   * Values drawn faintly in the empty cells, such as a puzzle's solution shown by the
+   * testing aid. They are not part of the board and cannot be edited.
+   */
+  ghost?: Uint8Array | null | undefined;
   /** Called with the clipboard's text when a board is pasted onto the grid. The caller parses it. */
   onPasteText?: ((text: string) => void) | undefined;
   className?: string | undefined;
@@ -124,6 +129,8 @@ type CellProps = {
   notes: number;
   /** The selected cell's value when this cell has it as a candidate, otherwise 0. */
   noteMark: number;
+  /** A faint value shown while the cell is empty, otherwise 0. */
+  ghost: number;
   given: boolean;
   conflict: boolean;
   selected: boolean;
@@ -164,7 +171,10 @@ const Cell = memo(function Cell(props: CellProps) {
       tabIndex={props.tabbable ? 0 : -1}
       aria-selected={selected}
       aria-readonly={props.readOnly || (given && props.mode === "solve") || undefined}
-      aria-label={cellLabel(row, col, value, notes, { given, conflict, mode: props.mode })}
+      aria-label={
+        cellLabel(row, col, value, notes, { given, conflict, mode: props.mode }) +
+        (!value && props.ghost ? `, solution ${props.ghost}` : "")
+      }
       data-cell={index}
       data-row={row}
       data-col={col}
@@ -192,6 +202,18 @@ const Cell = memo(function Cell(props: CellProps) {
           )}
         >
           {value}
+        </span>
+      ) : props.ghost ? (
+        <span
+          data-ghost=""
+          aria-hidden="true"
+          className={cn(
+            "relative tabular leading-none text-ink-faint transition-opacity duration-(--dur-gentle) ease-out starting:opacity-0",
+            style.digit,
+            style.entry,
+          )}
+        >
+          {props.ghost}
         </span>
       ) : notes ? (
         <NoteMarks mask={notes} mark={props.noteMark} side={side} />
@@ -371,6 +393,7 @@ export function SudokuBoard({
   readOnly = false,
   label,
   highlight,
+  ghost,
   onPasteText,
   className,
 }: SudokuBoardProps) {
@@ -698,6 +721,7 @@ export function SudokuBoard({
           value={value}
           notes={mask}
           noteMark={selValue && mask & (1 << (selValue - 1)) ? selValue : 0}
+          ghost={value ? 0 : (ghost?.[i] ?? 0)}
           given={Boolean(givens?.[i]) || (mode === "givens" && value !== 0)}
           conflict={conflicts.has(i)}
           selected={isSelected}

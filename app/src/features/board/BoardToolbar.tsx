@@ -3,11 +3,11 @@ import { cn } from "../../lib/cn.ts";
 import { Dot } from "../../ui/Badge.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { IconButton } from "../../ui/IconButton.tsx";
-import { IconChevronDown, IconInfo, IconShuffle } from "../../ui/icons.tsx";
+import { IconChevronDown, IconCopy, IconInfo, IconShuffle } from "../../ui/icons.tsx";
 import { Kbd } from "../../ui/Kbd.tsx";
 import { Spinner } from "../../ui/Spinner.tsx";
 import { Tooltip } from "../../ui/Tooltip.tsx";
-import { IconClipboard, IconFill, IconRedo, IconUndo } from "./icons.tsx";
+import { IconClipboard, IconEye, IconEyeOff, IconFill, IconRedo, IconUndo } from "./icons.tsx";
 import { useModKey } from "./platform.ts";
 import type { AutofillStatus, Difficulty, GenerateStatus } from "./types.ts";
 import type { BoardEditor } from "./useBoardEditor.ts";
@@ -20,6 +20,17 @@ export type TestingAidProps = {
   /** Solver: fill in a solution found in the browser. Shows the auto-fill control. */
   onAutofill?: (() => void) | undefined;
   autofillStatus?: AutofillStatus | undefined;
+  /**
+   * Creator: show or hide the puzzle's solution in faint digits on the board. Shows the
+   * control; `solutionShown` sets its pressed state and `solutionBusy` its spinner.
+   */
+  onToggleSolution?: (() => void) | undefined;
+  solutionShown?: boolean | undefined;
+  solutionBusy?: boolean | undefined;
+  /** Creator: copy the puzzle's solution as text, to paste on the bounty's page. */
+  onCopySolution?: (() => void) | undefined;
+  /** Disables the solution controls, such as while the board is empty. */
+  solutionDisabled?: boolean | undefined;
   defaultDifficulty?: Difficulty | undefined;
   readOnly?: boolean | undefined;
   className?: string | undefined;
@@ -161,13 +172,18 @@ export function TestingAid({
   generateStatus = { state: "idle" },
   onAutofill,
   autofillStatus = { state: "idle" },
+  onToggleSolution,
+  solutionShown = false,
+  solutionBusy = false,
+  onCopySolution,
+  solutionDisabled = false,
   defaultDifficulty = "medium",
   readOnly = false,
   className,
 }: TestingAidProps) {
   const [difficulty, setDifficulty] = useState<Difficulty>(defaultDifficulty);
   const selectId = useId();
-  if (!onGenerate && !onAutofill) return null;
+  if (!onGenerate && !onAutofill && !onToggleSolution && !onCopySolution) return null;
   const generating = generateStatus.state === "working";
   const filling = autofillStatus.state === "working";
 
@@ -237,6 +253,28 @@ export function TestingAid({
             >
               Auto-fill solution
             </Button>
+          ) : null}
+          {onToggleSolution ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-pressed={solutionShown}
+              icon={solutionShown ? <IconEyeOff size={16} /> : <IconEye size={16} />}
+              loading={solutionBusy}
+              disabled={solutionDisabled}
+              onClick={onToggleSolution}
+            >
+              {solutionShown ? "Hide solution" : "Show solution"}
+            </Button>
+          ) : null}
+          {onCopySolution ? (
+            <IconButton
+              label="Copy solution"
+              size="sm"
+              icon={<IconCopy size={16} />}
+              disabled={solutionDisabled || solutionBusy}
+              onClick={onCopySolution}
+            />
           ) : null}
         </div>
       </fieldset>
