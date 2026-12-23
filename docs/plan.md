@@ -13,7 +13,7 @@ The work has two phases. Phase 1 ships commit-reveal. Phase 2 adds zero-knowledg
 | Path | Content | Milestone |
 | --- | --- | --- |
 | `Cargo.toml`, `rust-toolchain.toml`, `package.json`, `pnpm-workspace.yaml` | Cargo and pnpm workspaces, pinned toolchain | M0 |
-| `.github/workflows/` | CI: format, lint, build, tests, generated-code drift | M0, extended by each milestone |
+| `.github/workflows/` | CI: format, lint, build, tests, generated-code drift; the web app's checks and its deploy | M0, extended by each milestone |
 | `CLAUDE.md`, `REVIEW.md`, `.claude/agents/` | Rules and roles for AI agents, and the review checklist | M0 |
 | `crates/sudoku-core/` | Board and solution checks, `no_std` | M1 |
 | `program/src/` | Entrypoint, dispatch, account layouts, errors | M2 |
@@ -23,7 +23,7 @@ The work has two phases. Phase 1 ships commit-reveal. Phase 2 adds zero-knowledg
 | `idl/`, `clients/js/`, `clients/rust/` | Generated IDL and clients, committed | M6 |
 | `sdk/ts/`, `sdk/rust/` | Hand-written SDKs | M7 |
 | `cli/` | Rust CLI with the `e2e` scenario | M8 |
-| `app/` | Web app | M9 |
+| `app/` | Web app: TanStack Start, and `wrangler.jsonc` for the Cloudflare Worker that renders it | M9 |
 | `README.md` | Build, test and deploy instructions | M0, completed in M10 |
 | `docs/spec.md` | Change log (16), limitations and pre-mainnet list (14) | Throughout, completed in M10 |
 | `circuits/`, `program/src/admission/proof/`, `sdk/*/provers/` | Phase 2: circuits and setup scripts, proof admission, prover modules. Paths are a sketch until M12 | M11 to M17 |
@@ -232,8 +232,10 @@ Each milestone names its proof. A milestone is done when the proof exists in the
 | M6 | IDL from Shank annotations, and Codama clients in TypeScript and Rust (7.1) | Clients committed. CI fails when regeneration changes them. Every instruction is sent through both generated clients against LiteSVM, and both account types are decoded by both clients |
 | M7 | TypeScript SDK and Rust SDK (7), including the mode seam, the TypeScript port of the board checks, and a Rust client built over a transport with RPC and LiteSVM implementations | SDK tests on LiteSVM for every action. One test per principle of 7.2, with the chain's clock and recent fees mocked; this covers the client side of threat rows 3 and 20. Both SDKs produce the same commitment and the same check results for shared vectors. A listing leaves out a bounty whose mode is not 0. The largest transactions, with the SDK's compute-budget instructions, fit in 1,232 bytes. The first-time-user findings are fixed or listed |
 | M8 | Devnet deployment and the on-chain IDL, both done by the developer. CLI with `e2e` (7.4, 10) | The program id and deploy transaction. The IDL readable in an explorer. The `e2e` transaction signatures for SOL, SPL Token and Token-2022 |
-| M9 | Web app, publicly hosted (8) | A public URL. A manual walkthrough with a real wallet on devnet, recorded step by step, covering every screen, action and warning of section 8, including paying an unpaid winner and recovering rent |
+| M9 | Web app, publicly hosted (8) | A public `workers.dev` URL, deployed by CI. A manual walkthrough with a real wallet on devnet, recorded step by step, covering every screen, action and warning of section 8, including paying an unpaid winner and recovering rent |
 | M10 | README, limitations and pre-mainnet list (14), change log (16). A red team of the client side | A fresh-context verifier builds and runs the tests from a clean clone using only the README, and follows its deploy steps against a local validator with a fresh program keypair. The developer follows the devnet, IDL and hosting steps. A fresh-context red team of the SDKs, the CLI and the app against the threat rows that depend on clients (3, 20, 21) and the warnings of section 8, with every finding fixed or listed |
+
+**In progress elsewhere.** M9 is being built on branch `web-app`, in the worktree `.claude/worktrees/web-app`, from 2026-12-23, ahead of M6 to M8. Until the SDK and the devnet program exist, its chain actions run against the in-browser simulation of spec section 8; they are then wired to the SDK, and the walkthrough of M9 is done on devnet.
 
 ### 3.2 Phase 2: proof schemes
 
@@ -267,7 +269,7 @@ Fable 5.2, Opus 5.5, Sonnet 5.5 and Haiku 5.5 are Claude models. Fable orchestra
 | IDL and client generation | Sonnet 5.5 | Opus 5.5 on the configuration. Drift is caught by a CI step | Fable |
 | TypeScript SDK, Rust SDK | Sonnet 5.5 | Opus 5.5. Haiku 5.5 as a first-time user, advisory only | Fable |
 | CLI and `e2e` | Sonnet 5.5 | Opus 5.5 on the code. A Sonnet 5.5 verifier with fresh context runs it and reports | Developer, who runs it on devnet |
-| Web app | Sonnet 5.5 | Opus 5.5 | Developer, manual walkthrough |
+| Web app | Opus 5.5 for the design, the architecture, the board input, the simulation, the chain visualisation and the proof-mode previews. Sonnet 5.5 for the scaffold, the CI deploy and routine screens | Opus 5.5 on the parts Sonnet writes, Sonnet 5.5 on the parts Opus writes, fresh context | Developer, manual walkthrough |
 | Scaffold, CI, lint, README | Sonnet 5.5 | Opus 5.5 on the code. A Sonnet 5.5 verifier with fresh context does a clean-clone build | Fable |
 | `CLAUDE.md`, `REVIEW.md`, agent definitions | Fable 5.2 | Opus 5.5 | Developer |
 | Devnet deploy, on-chain IDL, upgrade authority, program keypair | Developer | Fable, read-only check of the on-chain result | none |
@@ -284,7 +286,7 @@ Fable 5.2, Opus 5.5, Sonnet 5.5 and Haiku 5.5 are Claude models. Fable orchestra
 | Proof-mode program code: `submit_proof_*`, the winner record and its close, verifier wiring, the chunked path | Opus 5.5 | Fable, against the spec | Developer |
 | Circuits for 9x9 and 16x16, and for other toolchains | Opus 5.5, modelled on the first circuit | Fable, with the adversarial-witness tests and the static analysis of M13 and M15 | Developer |
 | Phase 2 tests, including the shared scheme tests and the adversarial-witness tests | Sonnet 5.5, from the spec only | Opus 5.5 | Fable |
-| Provers in both SDKs, scheme menu in the app | Opus 5.5 | Fable | Developer, manual walkthrough |
+| Provers in both SDKs, scheme menu in the app (a preview on the simulation exists from M9) | Opus 5.5 | Fable | Developer, manual walkthrough |
 | Devnet test keys for Groth16 | A script in the repository, written by Opus 5.5 and run by an agent | Fable checks the insecure-setup marker in the program binary (15.6) | Developer |
 
 Devnet test keys come from a setup that is insecure by design and marked so in the program, so no secret is at stake and an agent may run it. The rule on keys in plan section 5 concerns keys with funds or upgrade authority.
@@ -323,6 +325,7 @@ Every change to the spec during the build, whether it comes from a reviewer or f
 | Accounts are read in place with `unsafe` (5.1) | A wrong length or cast corrupts state | Each `unsafe` block carries a written soundness argument and a test at its length boundary (9) |
 | Agent-written code that the developer cannot explain | The brief's goal is missed | The explain-back rule in plan section 5, and the hand-written core parts |
 | Public devnet RPC and airdrop limits | `e2e` and the app's listing fail now and then | The RPC endpoint is configurable. A provider is chosen at M8 (13.8) |
+| The web app is built before the SDK and the devnet program | Its screens may not match what the SDK returns | Chain actions go through one interface in the app. The simulation implements it from the spec, and an adapter over the SDK replaces it once M7 and M8 land. The M9 walkthrough is done on devnet, not on the simulation |
 | Phase 2 adds total and silent failure modes (15.8) | A flawed circuit or key loses every pool that accepts it | Devnet only. M12 before code. Adversarial-witness and shared scheme tests per scheme. A time box for M17 |
 
 ## 8. Proof

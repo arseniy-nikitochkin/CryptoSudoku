@@ -116,7 +116,7 @@ clients/rust/         generated Rust client
 sdk/ts/               hand-written TypeScript SDK
 sdk/rust/             hand-written Rust SDK
 cli/                  Rust CLI built on the Rust SDK
-app/                  web app
+app/                  web app, rendered by a Cloudflare Worker (8)
 docs/                 intent.md, spec.md, plan.md, compute.md (5.8), coverage.md (9)
 ```
 
@@ -133,6 +133,8 @@ Versions are the latest stable ones seen on 2026-12-04 on crates.io, the npm reg
 | Client generation | `codama`, `@codama/renderers-js`, `@codama/renderers-rust` | 1.11.0, 2.9.1, 3.2.0 |
 | Program tests | `mollusk-svm`, `litesvm` | 0.16.4, 0.18.4. Mollusk 0.18.1 cannot share a workspace with LiteSVM 0.18.4: they need different versions of the Solana runtime crates (16) |
 | TypeScript client | `@solana/kit`, `@solana/kit-plugin-rpc`, `@solana/kit-plugin-wallet`, `@solana/kit-plugin-litesvm` | 8.6.0, 0.23.0, 0.23.0, 0.23.0 |
+| Web app, seen on 2026-12-23 | `react`, `@tanstack/react-start`, `vite`, `@cloudflare/vite-plugin`, `wrangler`, `tailwindcss` | 19.3.1, 1.170.2, 8.4.5, 2.2.3, 4.177.0, 4.3.5 |
+| Web app checks, seen on 2026-12-23 | `typescript`, `vitest`, `@biomejs/biome` | 7.1.2, 5.1.2, 2.6.12 |
 
 ## 5. On-chain program
 
@@ -659,10 +661,31 @@ It is run once each for SOL, SPL Token and Token-2022, and takes a few minutes p
 
 ## 8. Web app
 
-- **Stack.** A single-page app in TypeScript with React, built with Vite. No backend. It talks to the chain only through the TypeScript SDK.
+- **Stack.** TypeScript and React, built with TanStack Start on Vite. Pages are rendered on the server for the first paint and hydrated in the browser. Routes and heavy parts are split into chunks that load on first use, and are fetched ahead while the browser is idle or when the pointer or focus reaches the control that needs them. The app talks to the chain only through the TypeScript SDK.
 - **Wallet.** Wallet Standard discovery and signing through `@solana/kit-plugin-wallet`.
-- **Hosting.** Static hosting with a public URL. Cloudflare Pages is proposed (13.8).
+- **Hosting.** A Cloudflare Worker on a `workers.dev` subdomain. CI deploys it once every check passes (10).
 - **Network.** Devnet, through the public RPC endpoint by default, configurable at build time.
+
+**What runs where.** There is still no backend in the sense of 4: the Worker renders pages and serves files, and holds no state.
+
+| Part | Where | Why |
+| --- | --- | --- |
+| Rendering each page's HTML, serving static files | Worker | Fast first paint. Chain data is not rendered on the server: the page shows placeholders until the browser has read it |
+| Reading the chain, building and sending transactions | Browser, through the TypeScript SDK | No server sits between the user and the program |
+| Signing | Browser wallet | Keys never leave the wallet |
+| The solution, its commitment, and the stored solution between commit and reveal (7.2) | Browser | A server that saw the solution could claim the prize |
+| Board checks before sending, puzzle generation | Browser | The check is the SDK's port of 5.5 |
+| Proving, in phase 2 | Browser | No server sees the solution (15.1) |
+
+The Worker holds no Solana key, never receives a solution, a witness or a proof, and signs nothing. If an RPC provider that needs a private API key is chosen (13.8), a read-only proxy route in the same Worker is where that key would live. It is not built.
+
+**Before the SDK exists.** The app is built before the SDK (M7) and the devnet deployment (M8). Until they land, its chain actions run against a simulation of the program inside the browser. The simulation follows the checks of 5.3, the timing of 5.4 and the errors of 5.7, it never touches a network, and every screen marks it as simulated. A network switch shows devnet as not yet available. Whether the simulation stays as a demo mode once the SDK is wired is decided then.
+
+**Showing what happens on-chain.** Each action is shown while it runs: the transactions it sends, each one's stage (signed, sent, processed, confirmed, finalized) and slot, and the checks of 5.3 that each instruction makes. A narrator describes every step in plain words. On a real network the checks are shown from the result: all of them for a transaction that landed, and for a failed one the check that its error code (5.7) names.
+
+**Proof-mode controls in phase 1.** The creator form shows the admission mode switch and the scheme checkboxes of 15.2, and the solver page shows the "Prove with" menu. In phase 1 they act only on the simulation, through stub provers. The stubs show the figures of 15.4 and 15.5 as estimates, not measurements, and walk through the chunked upload and multi-transaction verification that a STARK proof would need (15.2). Nothing is sent to devnet in proof mode until phase 2 builds it.
+
+**Board input.** A board is filled with the keyboard, the mouse or touch, the same way when a creator enters a puzzle and when a solver enters a solution. The creator form can generate a valid puzzle, and the solver page can fill in a correct solution. Both exist so that the chain actions can be tested without typing a board each time. They change nothing in the threat model: any solver can run a solver program, and the commit order still decides who wins.
 
 **Where the data comes from.** The app lists accounts with `getProgramAccounts`, filtered by account size, discriminator and the `mode` byte, plus the creator or solver address for the "mine" views. The mode filter keeps a phase 1 client from showing a bounty it cannot handle. Phase is computed from the deadlines and the chain's clock. This needs no infrastructure and is enough for devnet. It does not scale (12.6).
 
@@ -711,7 +734,8 @@ It is run once each for SOL, SPL Token and Token-2022, and takes a few minutes p
 - **Deploy.** `solana program deploy` to devnet, run by the developer. The program id comes from a keypair kept outside the repo.
 - **Upgrade authority.** The developer's devnet key for the duration of the project. This is stated in the README.
 - **IDL on-chain.** Published with the Program Metadata program, so explorers can decode the program's instructions and accounts.
-- **CI.** Format, lint, build, all test levels except devnet and manual, and the generated-code drift check.
+- **CI.** Format, lint, build, all test levels except devnet and manual, and the generated-code drift check. For the web app: lint, type check, tests and build.
+- **Web app.** On a push to `main` or `web-app`, once every other CI job has passed, CI deploys the app to its Cloudflare Worker with Wrangler. The Cloudflare API token and account id are repository secrets. The Worker is not the program: deploying it changes nothing on-chain.
 - **Keys.** Automated agents hold only a throwaway devnet key. Deploys and anything touching the upgrade authority are done by the developer.
 
 ## 11. Alternatives considered
@@ -844,7 +868,7 @@ The build proceeds on the choices made in this spec. A reviewer's decision on an
 5. Should the creator be able to end the commit phase early?
 6. Are the bounds right: 60 s minimum commit window, 60 s gap, 1 hour minimum reveal window, 365 days maximum?
 7. Shank or Codama's Rust macros for the IDL? The `codama` crate reached 1.0.0 in November 2026, but its documentation is still thin.
-8. Which static host and which RPC provider for the public app?
+8. Which static host and which RPC provider for the public app? The host is a Cloudflare Worker on `workers.dev`, chosen on 2026-12-23 (8). The RPC provider is still open.
 9. Is a single-key upgrade authority acceptable on devnet?
 10. Should `PermissionedBurn` be allowed? From its description it does not affect transfers.
 11. Should `claim` stay open to any sender, or be limited to the solver and the creator?
@@ -1054,3 +1078,4 @@ Every change to this spec made after it was accepted as the basis for the build 
 | 2026-12-21 | 6: row 28 added. 14.1: required memos added to the frozen-account limitation | Found while building the token path: a Token-2022 winner can make unsigned payments to their associated token account fail |
 | 2026-12-21 | 5.6: a pre-existing vault must look like a fresh associated token account (`InvalidVault`, 5.7); extensions are checked at creation only, with the assumption stated and a Token-2022 upgrade check added to 14.2; the final close reads the mint only when it transfers. 6, rows 16 and 28, and 14.1: widened | Security review of the token path |
 | 2026-12-21 | 5.3: `close_bounty_token` checks the creator's token account, apart from its address, only when it transfers to it; `close_bounty_*` refuse an unknown mode, as the code already did (also 6, row 27; 9; 12.9). 5.6 and 14.1: a closed and re-created mint can block the final close. 8, 12.5 and 13.3: `MintCloseAuthority` added beside the freeze authority. 4.1: `docs/coverage.md` holds the checklist-to-test map and the mutation record | Red team of the whole program |
+| 2026-12-23 | 8: pages rendered by a Cloudflare Worker instead of a static single-page app, with a table of what runs where; a simulation of the program in the browser until M7 and M8; each action's transactions and checks shown as they run; proof-mode controls as previews on the simulation; a generated puzzle and a filled-in solution for testing. 10: CI deploys the app. 13.8: host chosen. 4.1, 4.2: the app's stack | The developer asked for server rendering, hosting on `workers.dev` with deploys from CI, and for the app to be built before the SDK |
