@@ -1,14 +1,28 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import {
+  BoardShortcuts,
+  BoardToolbar,
+  type BoxSide,
+  type Difficulty,
+  type GenerateStatus,
+  NumberPad,
+  SudokuBoard,
+  TestingAid,
+  useBoardEditor,
+} from "../features/board/index.ts";
 import { Page, PageHeader, Section, Split } from "../layout/Page.tsx";
 import { cn } from "../lib/cn.ts";
 import { pageHead } from "../lib/head.ts";
+import { intentHandlers, usePreloadOnIdle } from "../lib/preload.ts";
+import { EngineCancelledError, getSudokuEngine } from "../sudoku/engine-client.ts";
+import { type ParseResult, parseBoard } from "../sudoku/format.ts";
+import { findConflicts } from "../sudoku/rules.ts";
 import { Badge, PROOF_SYSTEM_LABELS, type ProofSystem } from "../ui/Badge.tsx";
-import { BOARD_FIT, type BoardSide, BoardSkeleton } from "../ui/BoardSkeleton.tsx";
+import { BOARD_FIT } from "../ui/BoardSkeleton.tsx";
 import { Button } from "../ui/Button.tsx";
 import { CheckboxChip } from "../ui/CheckboxChip.tsx";
 import { Field, Input, Select } from "../ui/Field.tsx";
-import { IconShuffle } from "../ui/icons.tsx";
 import { SegmentedControl, type SegmentedOption } from "../ui/SegmentedControl.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 
@@ -38,17 +52,105 @@ const SCHEMES: Array<[ProofSystem, string]> = [
   ["stark", "chunked · several tx"],
 ];
 
-const NOT_YET = "Arrives with the board engine.";
+const BOX_SIDES: Record<Size, BoxSide> = { "4": 2, "9": 3, "16": 4 };
+const SIZE_OF: Record<BoxSide, Size> = { 2: "4", 3: "9", 4: "16" };
+
+/** How long a paste result stays under the toolbar, in ms. */
+const NOTICE_MS = 4000;
+
+/** Starts the engine's worker, so Generate answers at once. */
+const prewarmEngine = async () => getSudokuEngine().prewarm();
+
+/** What a paste that is not a board says. */
+const PASTE_FAILURES: Record<Exclude<ParseResult, { ok: true }>["reason"], string> = {
+  empty: "The pasted text is empty.",
+  "cell-count": "No 4×4, 9×9 or 16×16 board found in the pasted text.",
+  symbol: "The pasted text has characters that are not digits, letters A–G, dots or zeros.",
+  "out-of-range": "The pasted board has a value too large for its size.",
+};
 
 /**
  * The creator form's layout (spec 8, creator mode): the board as the focal
  * element, and the admission mode, prize and schedule in the quiet column. The
- * board editor, the generator and the submission replace the placeholders.
+ * generator and the submission replace the placeholders.
  */
 function CreateBounty() {
   const [size, setSize] = useState<Size>("9");
+  const editor = useBoardEditor({ boxSide: BOX_SIDES[size], computeConflicts: findConflicts });
+  usePreloadOnIdle(prewarmEngine);
+  // The generation in flight, cancelled when the board changes size or is replaced.
+  const generation = useRef<AbortController | null>(null);
+  useEffect(() => () => generation.current?.abort(), []);
+  // The board typed at each size, so switching sizes and back loses nothing.
+  const drafts = useRef<Partial<Record<Size, Uint8Array>>>({});
+  const [generateStatus, setGenerateStatus] = useState<GenerateStatus>({ state: "idle" });
+  const [notice, setNotice] = useState<string | null>(null);
+  const noticeTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(noticeTimer.current), []);
   const [mode, setMode] = useState<Mode>("commit-reveal");
   const [schemes, setSchemes] = useState<ReadonlySet<ProofSystem>>(() => new Set(["groth16"]));
+
+  const say = (message: string) => {
+    setNotice(message);
+    window.clearTimeout(noticeTimer.current);
+    noticeTimer.current = window.setTimeout(() => setNotice(null), NOTICE_MS);
+  };
+
+  const cancelGeneration = () => {
+    generation.current?.abort();
+    generation.current = null;
+  };
+
+  const changeSize = (next: Size) => {
+    if (next === size) return;
+    cancelGeneration();
+    drafts.current[size] = editor.cells;
+    const draft = drafts.current[next];
+    if (draft) editor.load(BOX_SIDES[next], draft);
+    setSize(next);
+    setGenerateStatus({ state: "idle" });
+  };
+
+  const pasteBoard = (text: string) => {
+    const board = parseBoard(text);
+    if (!board.ok) {
+      say(PASTE_FAILURES[board.reason]);
+      return;
+    }
+    cancelGeneration();
+    const n = board.boxSide * board.boxSide;
+    if (board.boxSide === editor.boxSide) {
+      editor.fill(board.cells, { animate: true });
+    } else {
+      drafts.current[size] = editor.cells;
+      editor.load(board.boxSide, board.cells, { animate: true });
+      setSize(SIZE_OF[board.boxSide]);
+    }
+    setGenerateStatus({ state: "idle" });
+    say(`Pasted a ${n}×${n} board.`);
+  };
+
+  // Runs in the engine's worker; a 16x16 puzzle reports when uniqueness was not proved (spec 8).
+  const generate = async (difficulty: Difficulty) => {
+    cancelGeneration();
+    const controller = new AbortController();
+    generation.current = controller;
+    setGenerateStatus({ state: "working" });
+    try {
+      const puzzle = await getSudokuEngine().generate(
+        { boxSide: editor.boxSide, difficulty },
+        { signal: controller.signal },
+      );
+      if (controller.signal.aborted) return;
+      editor.fill(puzzle.givens, { animate: true });
+      setGenerateStatus({ state: "done", unique: puzzle.uniqueness === "proved" });
+    } catch (error) {
+      if (controller.signal.aborted || error instanceof EngineCancelledError) return;
+      setGenerateStatus({ state: "failed", message: "The generator stopped. Try again." });
+    } finally {
+      if (generation.current === controller) generation.current = null;
+    }
+  };
 
   const toggleScheme = (system: ProofSystem, on: boolean) =>
     setSchemes((current) => {
@@ -72,32 +174,29 @@ function CreateBounty() {
             description="Type the givens, paste a board, or generate one with a single solution."
             className={BOARD_FIT}
           >
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <SegmentedControl
-                aria-label="Board size"
-                size="sm"
-                options={SIZE_OPTIONS}
-                value={size}
-                onChange={setSize}
-              />
-              <Tooltip content={NOT_YET}>
-                <Button variant="quiet" size="sm" disabled icon={<IconShuffle size={16} />}>
-                  Generate puzzle
-                </Button>
-              </Tooltip>
+            <BoardToolbar
+              editor={editor}
+              onPasteText={pasteBoard}
+              notice={notice}
+              start={
+                <SegmentedControl
+                  aria-label="Board size"
+                  size="sm"
+                  options={SIZE_OPTIONS}
+                  value={size}
+                  onChange={changeSize}
+                />
+              }
+            />
+            <div className="flex flex-col gap-3">
+              <SudokuBoard editor={editor} mode="givens" label="Puzzle" onPasteText={pasteBoard} />
+              <NumberPad editor={editor} mode="givens" />
             </div>
-            <BoardSkeleton side={Number(size) as BoardSide} label="Board editor" />
-            <div className="flex flex-wrap items-center gap-2">
-              <Tooltip content={NOT_YET}>
-                <Button variant="ghost" size="sm" disabled>
-                  Paste
-                </Button>
-              </Tooltip>
-              <Tooltip content={NOT_YET}>
-                <Button variant="ghost" size="sm" disabled>
-                  Clear
-                </Button>
-              </Tooltip>
+            <div className="flex flex-col gap-5">
+              <div {...intentHandlers(prewarmEngine)}>
+                <TestingAid onGenerate={generate} generateStatus={generateStatus} />
+              </div>
+              <BoardShortcuts side={editor.side} />
             </div>
           </Section>
         }
