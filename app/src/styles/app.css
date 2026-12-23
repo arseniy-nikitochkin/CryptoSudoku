@@ -393,12 +393,33 @@
   navigation: none;
 }
 
-::view-transition-old(root) {
-  animation: sb-vt-out var(--dur-quick) var(--ease-in) both;
+/*
+ * A route change animates only the main column. The page itself is not
+ * captured, so the banner, header, tab bar and dock stay live and still;
+ * capturing the whole page cross-faded two offset copies of the header.
+ * The group does not move or resize: the old page fades where the new one
+ * lands, so a change of scroll position or page height shows no slide. The
+ * old page drops out first and the new one starts when it has gone, so two
+ * pages never show at once.
+ */
+:root {
+  view-transition-name: none;
 }
 
-::view-transition-new(root) {
-  animation: sb-vt-in var(--dur-gentle) var(--ease-out) both;
+#main {
+  view-transition-name: main;
+}
+
+::view-transition-group(main) {
+  animation: none;
+}
+
+::view-transition-old(main) {
+  animation: sb-vt-out var(--dur-quick) var(--ease-out) both;
+}
+
+::view-transition-new(main) {
+  animation: sb-vt-in var(--dur-base) var(--ease-out) var(--dur-quick) both;
 }
 
 @keyframes sb-vt-out {
