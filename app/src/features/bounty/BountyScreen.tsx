@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import type { BountyView } from "../../chain/types.ts";
 import { Section, Split } from "../../layout/Page.tsx";
 import { cn } from "../../lib/cn.ts";
@@ -79,6 +79,18 @@ export function BountyScreen({ view }: { view: BountyView }) {
   const noticeTimer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(noticeTimer.current), []);
 
+  // A failed commit is about the Submission as it was: once it changes, as when another tab's
+  // commit confirmed, that failure (a pending commit, say) no longer applies.
+  const sub = solver.data?.submission ?? null;
+  const submissionKey = sub ? `${sub.state}:${sub.seq}:${sub.commitment.join(",")}` : "none";
+  const clearFailedCommit = useEffectEvent(() => {
+    if (actions.commit.state.status === "failed") actions.commit.reset();
+  });
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `submissionKey` is not read; its change is what clears the failure
+  useEffect(() => {
+    clearFailedCommit();
+  }, [submissionKey]);
+
   // A solver who has already submitted, or a bounty past its first phase, has nothing to type.
   const next = solver.data?.nextAction;
   const editable = next
@@ -155,6 +167,8 @@ export function BountyScreen({ view }: { view: BountyView }) {
    * second commit while one is pending in any tab.
    */
   const commit = async () => {
+    // A new attempt: the last one's result or failure is not about it.
+    actions.commit.reset();
     const solution = boardCheck.check();
     if (!solution || !signer) return;
     const sub = solver.data?.submission ?? null;
@@ -319,7 +333,7 @@ export function BountyScreen({ view }: { view: BountyView }) {
               ) : (
                 <SolverActionSkeleton />
               )}
-              <SolverNotices actions={actions} asset={view.asset} />
+              <SolverNotices actions={actions} asset={view.asset} status={solver.data ?? null} />
             </div>
           </Surface>
 

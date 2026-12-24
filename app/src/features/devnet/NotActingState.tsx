@@ -1,22 +1,10 @@
 import { Button } from "../../ui/Button.tsx";
 import { EmptyState } from "../../ui/EmptyState.tsx";
 import { selectNetwork } from "../wallet/gateway.ts";
-import { type DevnetEndpoint, useDevnetEndpoint } from "./endpoint.ts";
+import { endpointProblem, useDevnetEndpoint } from "./endpoint.ts";
 
 /** What the preview cannot do yet, in the words every list and page uses (spec 8). */
 export const NOT_ACTING_TITLE = "This version of the app does not act on devnet yet";
-
-/** Why the preview reads nothing, when the endpoint is not confirmed as devnet; null when it is. */
-export function endpointProblem(endpoint: DevnetEndpoint): string | null {
-  switch (endpoint.status) {
-    case "other":
-      return `The configured RPC endpoint is not devnet: its genesis hash is ${endpoint.genesisHash}. The preview reads nothing from it.`;
-    case "failed":
-      return "The RPC endpoint could not be reached to confirm that it is devnet, so the preview reads nothing yet.";
-    default:
-      return null;
-  }
-}
 
 /**
  * What a bounty list or page shows in the devnet preview (spec 8 "Devnet

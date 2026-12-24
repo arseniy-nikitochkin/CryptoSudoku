@@ -1,4 +1,5 @@
 import { Suspense, useEffect, useRef } from "react";
+import { useNetwork } from "../features/wallet/gateway.ts";
 import { intentHandlers, lazyWithPreload } from "../lib/preload.ts";
 import { Dot } from "../ui/Badge.tsx";
 import { IconButton } from "../ui/IconButton.tsx";
@@ -12,11 +13,15 @@ export const ActivityPanel = lazyWithPreload(
 );
 
 function Title() {
+  const network = useNetwork();
+  const devnet = network === "devnet";
   return (
     <span className="flex items-center gap-2.5">
-      <Dot className="bg-accent" live />
+      <Dot className={devnet ? "bg-ink-faint" : "bg-accent"} live={!devnet} />
       <h2 className="font-medium text-ink text-sm">Activity</h2>
-      <span className="text-ink-faint text-xs">Simulated chain</span>
+      <span className="text-ink-faint text-xs">
+        {devnet ? "Devnet preview" : "Simulated chain"}
+      </span>
     </span>
   );
 }
@@ -106,6 +111,7 @@ export function ActivityDockPanel() {
  */
 export function ActivityDockFloating() {
   const dock = useActivityDock();
+  const devnet = useNetwork() === "devnet";
   const warm = intentHandlers(ActivityPanel.preload);
 
   if (dock.state === "peek") {
@@ -125,7 +131,7 @@ export function ActivityDockFloating() {
           aria-label="Open activity"
         >
           <span className="eyebrow flex items-center gap-2">
-            <Dot className="bg-accent" live />
+            <Dot className={devnet ? "bg-ink-faint" : "bg-accent"} live={!devnet} />
             Activity
           </span>
           <span className="w-full min-w-0">

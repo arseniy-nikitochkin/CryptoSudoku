@@ -4,12 +4,21 @@
  * into its narration, transactions and checks; and a one-line peek. Loaded
  * lazily by `layout/ActivityDock.tsx`; it renders skeletons until the
  * gateway has loaded in the browser.
+ *
+ * In the devnet preview the dock shows its own state: nothing is sent on
+ * devnet in this version, so there is no activity to show and no clock
+ * controls, with the reason every disabled action gives (spec 8 "Devnet
+ * preview before M7 and M8"). It asks for no gateway there; a simulation
+ * already running keeps running in the background.
  */
 
 import { type ReactNode, useState } from "react";
+import { Button } from "../../ui/Button.tsx";
 import { EmptyState } from "../../ui/EmptyState.tsx";
 import { SegmentedControl } from "../../ui/SegmentedControl.tsx";
 import { Skeleton } from "../../ui/Skeleton.tsx";
+import { ACTIONS_UNAVAILABLE_REASON } from "../bounty/availability.ts";
+import { selectNetwork, useNetwork } from "../wallet/gateway.ts";
 import { ActivityContext, useClock } from "./context.ts";
 import { useActivityState, useAssetSymbols, useChainGateway } from "./hooks.ts";
 import {
@@ -42,11 +51,13 @@ const WHO_OPTIONS = [
 
 /** The dock's content: the narrator and the transaction pipeline. */
 export default function ActivityPanel({ view }: ActivityPanelProps) {
-  const gateway = useChainGateway("simulation");
+  const network = useNetwork();
+  const gateway = useChainGateway(network === "simulation" ? "simulation" : null);
   const stores = gateway ? storesFor(gateway) : null;
   const state = useActivityState(stores?.activity ?? null);
   const symbols = useAssetSymbols(gateway);
   const context = { clock: stores?.clock ?? null, symbols };
+  if (network === "devnet") return view === "peek" ? <DevnetPeek /> : <DevnetFull />;
   return (
     <ActivityContext value={context}>
       {view === "peek" ? (
@@ -65,6 +76,37 @@ export default function ActivityPanel({ view }: ActivityPanelProps) {
         />
       )}
     </ActivityContext>
+  );
+}
+
+/** The peek in the devnet preview: nothing is sent, so nothing moves. */
+function DevnetPeek() {
+  return (
+    <p data-peek="devnet-preview" className="truncate text-ink text-sm">
+      Nothing is sent on devnet in this version.
+    </p>
+  );
+}
+
+/** The open dock in the devnet preview: no activity, no clock controls, and why. */
+function DevnetFull() {
+  return (
+    <EmptyState
+      name="activity-devnet-preview"
+      figure="track"
+      size="compact"
+      title="Nothing is sent on devnet in this version"
+      actions={
+        <Button variant="quiet" size="sm" onClick={() => selectNetwork("simulation")}>
+          Switch to the simulated chain
+        </Button>
+      }
+    >
+      <p>
+        {ACTIONS_UNAVAILABLE_REASON} The devnet preview reads your balance and the chain's clock,
+        sends no transaction, and has no clock controls.
+      </p>
+    </EmptyState>
   );
 }
 

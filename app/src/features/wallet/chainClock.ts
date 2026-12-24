@@ -47,9 +47,14 @@ function attach(gateway: ChainGateway) {
   detach?.();
   attached = gateway;
   let active = true;
-  void gateway.getClock().then((first) => {
-    if (active) accept(first);
-  });
+  gateway.getClock().then(
+    (first) => {
+      if (active) accept(first);
+    },
+    () => {
+      // A failed first read leaves the time unknown; the clock subscription brings the next one.
+    },
+  );
   const off = gateway.subscribeClock(accept);
   detach = () => {
     active = false;

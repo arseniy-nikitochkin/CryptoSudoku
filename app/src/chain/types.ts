@@ -174,8 +174,8 @@ export function modeName(mode: number): ModeName | null {
 export type NetworkName = "simulation" | "devnet";
 
 /**
- * Who acts (spec 8): a connected wallet, or a key made in the browser. The
- * simulation acts for either address without asking a wallet to sign.
+ * Who acts (spec 8): a connected wallet, or a demo key made in the browser.
+ * The simulation acts for either address without asking a wallet to sign.
  */
 export interface Signer {
   readonly address: Address;
@@ -183,16 +183,18 @@ export interface Signer {
   readonly label: string | null;
   /**
    * The network this signer was chosen on. A signer acts only there: a demo
-   * key exists only in the simulation, and the app drops a remembered signer
-   * whose network is not the selected one.
+   * key on the simulation is an identity in the simulated world, the devnet
+   * demo key exists only on devnet, and each network remembers its own
+   * account.
    */
   readonly network: NetworkName;
   /**
-   * The connected wallet's Kit signer (Wallet Standard, through
-   * `@solana/kit-plugin-wallet`), which an adapter over the SDK signs and
-   * sends with. Absent for a demo key, and unused by the simulation, which
-   * never asks a wallet to sign (spec 8). An adapter refuses an action whose
-   * signer has none.
+   * The Kit signer a gateway on a real network signs with: the connected
+   * wallet's (Wallet Standard, through `@solana/kit-plugin-wallet`), or the
+   * devnet demo key's guarded one, which signs only transactions the app's
+   * own send functions approved and never a message. Absent on the
+   * simulation, which never asks for a signature (spec 8). An adapter refuses
+   * an action whose signer has none.
    */
   readonly transactionSigner?: TransactionSigner;
 }

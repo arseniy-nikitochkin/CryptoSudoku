@@ -10,14 +10,22 @@ import {
  * (spec 8 "Wallet"). Browser only: this module is loaded on demand, never
  * during server rendering. The simulation acts for the connected account's
  * address and never asks the wallet to sign, so there the plugin is used for
- * discovery and the account's address only. A gateway over the SDK signs with
- * the connected account's signer (`connectedWalletSigner`). The plugin stores
- * nothing of its own: the app persists the kind, the address and the network
- * (`signer.ts`).
+ * discovery and the account's address only. A gateway on a real network
+ * signs with the connected account's signer. The app follows the connection
+ * (`watchConnectedWallet`): the account chosen in the wallet, its signer, and
+ * a disconnect or revoked access. The plugin stores nothing of its own: the
+ * app persists the wallet's name and the network (`signer.ts`).
  */
 
 /** A wallet found through Wallet Standard. */
 export type DiscoveredWallet = WalletState["wallets"][number];
+
+/** What the connected wallet offers the app: its active account and that account's signer. */
+export type WalletConnection = {
+  readonly address: string;
+  /** Null for a read-only wallet. */
+  readonly signer: TransactionSigner | null;
+};
 
 let client: ClientWithWallet | null = null;
 
@@ -31,21 +39,37 @@ export function getWalletClient(): ClientWithWallet {
   return created;
 }
 
-/** Connects a wallet and returns the address of the account it selected. */
-export async function connectDiscoveredWallet(wallet: DiscoveredWallet): Promise<string> {
+function connectionOf(state: WalletState): WalletConnection | null {
+  const connected = state.connected;
+  return connected ? { address: connected.account.address, signer: connected.signer } : null;
+}
+
+/** Connects a wallet and returns the account it selected, with its signer. */
+export async function connectDiscoveredWallet(wallet: DiscoveredWallet): Promise<WalletConnection> {
   const { wallet: namespace } = getWalletClient();
-  const accounts = await namespace.connect(wallet);
-  const address = namespace.getState().connected?.account.address ?? accounts[0]?.address;
-  if (!address) throw new Error("The wallet authorized no account.");
-  return address;
+  await namespace.connect(wallet);
+  const connection = connectionOf(namespace.getState());
+  if (!connection) throw new Error("The wallet authorized no account.");
+  return connection;
 }
 
 /**
- * The connected account's Kit signer, for a gateway over the SDK to sign
- * with; null when no wallet is connected or the wallet is read-only.
+ * Calls `onChange` whenever the connected account or its signer changes, as
+ * when the person picks another account in the wallet, and with null once
+ * the wallet disconnects or revokes the app's access. Returns a function that
+ * stops listening.
  */
-export function connectedWalletSigner(): TransactionSigner | null {
-  return getWalletClient().wallet.getState().connected?.signer ?? null;
+export function watchConnectedWallet(
+  onChange: (connection: WalletConnection | null) => void,
+): () => void {
+  const { wallet: namespace } = getWalletClient();
+  let last = connectionOf(namespace.getState());
+  return namespace.subscribe(() => {
+    const next = connectionOf(namespace.getState());
+    if (next?.address === last?.address && next?.signer === last?.signer) return;
+    last = next;
+    onChange(next);
+  });
 }
 
 /** Disconnects the wallet if one is connected. A failure is not worth reporting. */

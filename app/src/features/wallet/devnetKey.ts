@@ -19,9 +19,12 @@ import {
  * One key per browser. It is generated only when none is stored, and a stored
  * key is never replaced, also when two tabs ask at once: the check and the
  * write happen in one IndexedDB read-write transaction, which the browser runs
- * one at a time. When IndexedDB is refused or WebCrypto has no Ed25519, no key
- * is offered (`devnetKeySupport`). Clearing the site's data, or the browser
- * removing it, loses the key and what its address holds.
+ * one at a time. The app never deletes it: stopping using it leaves it stored,
+ * and choosing it again finds the same key. A new key is written with strict
+ * durability, and the app asks the browser to keep its storage
+ * (`navigator.storage.persist()`). When IndexedDB is refused or WebCrypto has
+ * no Ed25519, no key is offered (`devnetKeySupport`). Clearing the site's
+ * data, or the browser removing it, loses the key and what its address holds.
  *
  * Signing: the key's signer never signs a message (it has no
  * `signMessages`), and signs a transaction only when the app's own send
@@ -157,7 +160,11 @@ function isStoredKeyPair(value: unknown): value is StoredKeyPair {
   );
 }
 
-/** Runs one transaction on the key store and resolves with what `body` settles. */
+/**
+ * Runs one transaction on the key store and resolves with what `body` settles.
+ * Writes are strictly durable: the transaction completes only once the key is
+ * on disk. A failed request rejects with its own error.
+ */
 async function withStore<T>(
   mode: IDBTransactionMode,
   body: (store: IDBObjectStore, settle: (value: T) => void) => void,
@@ -165,14 +172,29 @@ async function withStore<T>(
   const db = await openDb();
   try {
     return await new Promise<T>((resolve, reject) => {
-      const tx = db.transaction(STORE, mode);
+      const tx = db.transaction(STORE, mode, { durability: "strict" });
       let result: { value: T } | null = null;
+      let settled = false;
+      const fail = (error: unknown) => {
+        if (settled) return;
+        settled = true;
+        reject(error);
+      };
       tx.oncomplete = () => {
+        if (settled) return;
+        settled = true;
         if (result) resolve(result.value);
         else reject(new Error("The key store transaction ended without a result."));
       };
-      tx.onerror = () => reject(tx.error);
-      tx.onabort = () => reject(tx.error ?? new Error("The key store transaction was aborted."));
+      // A request's error reaches the transaction as this event; `tx.error` is set only on abort.
+      tx.onerror = (event) => {
+        const request = event.target instanceof IDBRequest ? event.target : null;
+        fail(
+          request?.error ?? new Error("The browser could not read or write the devnet demo key."),
+        );
+      };
+      tx.onabort = () =>
+        fail(tx.error ?? new Error("The browser stopped writing the devnet demo key."));
       body(tx.objectStore(STORE), (value) => {
         result = { value };
       });
@@ -279,12 +301,19 @@ export async function loadOrCreateDevnetKey(): Promise<DevnetDemoKey> {
     privateKey: pair.privateKey,
     createdAt: Date.now(),
   });
+  askToPersist();
   return toDemoKey(kept);
 }
 
-/** Deletes the stored devnet demo key. What its address holds can no longer be spent. */
-export async function forgetDevnetKey(): Promise<void> {
-  await withStore<true>("readwrite", (store, settle) => {
-    store.delete(DEVNET_KEY_RECORD).onsuccess = () => settle(true);
-  });
+/**
+ * Asks the browser to keep this site's storage, so that it does not remove
+ * the key under storage pressure. The browser may refuse; nothing depends on
+ * the answer.
+ */
+function askToPersist(): void {
+  try {
+    void navigator.storage?.persist?.().catch(() => {});
+  } catch {
+    // No StorageManager here.
+  }
 }

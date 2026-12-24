@@ -2,6 +2,8 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { BountyScreen } from "../features/bounty/BountyScreen.tsx";
 import { ErrorState } from "../features/bounty/ErrorState.tsx";
 import { useBounty } from "../features/bounty/hooks.ts";
+import { NotActingState } from "../features/devnet/NotActingState.tsx";
+import { useNetwork } from "../features/wallet/gateway.ts";
 import { Page } from "../layout/Page.tsx";
 import { pageHead } from "../lib/head.ts";
 import { ButtonLink } from "../ui/Button.tsx";
@@ -18,10 +20,12 @@ export const Route = createFileRoute("/bounties/$bountyId")({
 /**
  * One bounty. Everything about it is chain data, so the server renders the
  * layout with placeholders of the final size, and the browser fills it in.
+ * The devnet preview reads no bounty (spec 8), and says so.
  */
 function BountyPage() {
   const { bountyId } = Route.useParams();
   const bounty = useBounty(bountyId);
+  const network = useNetwork();
   return (
     <Page>
       <Link
@@ -31,7 +35,9 @@ function BountyPage() {
         <IconChevronLeft size={16} />
         Open bounties
       </Link>
-      {bounty.error ? (
+      {network === "devnet" ? (
+        <NotActingState name="bounty" what="Bounties" />
+      ) : bounty.error ? (
         <ErrorState
           name="bounty"
           title="This bounty could not be read"

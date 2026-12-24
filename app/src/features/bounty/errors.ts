@@ -1,5 +1,6 @@
 import { ChainError } from "../../chain/errors.ts";
 import { type ErrorName, errorInfo } from "../../chain/program.ts";
+import { ACTIONS_UNAVAILABLE_REASON } from "./availability.ts";
 
 /** An action that needs an account was started with none chosen. */
 export class NoSignerError extends Error {
@@ -168,12 +169,7 @@ export function describeError(error: unknown): PlainError {
         quiet: false,
       };
     case "not-wired":
-      return {
-        summary:
-          "Devnet is not available yet. It waits for the TypeScript SDK (M7) and the devnet deployment (M8). Use the simulation for now.",
-        name: "NotWiredError",
-        quiet: false,
-      };
+      return { summary: ACTIONS_UNAVAILABLE_REASON, name: "NotWiredError", quiet: false };
     case "unavailable":
       return {
         summary:

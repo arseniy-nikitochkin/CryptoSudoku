@@ -1,4 +1,5 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
+import type { CommitResult } from "../../chain/gateway.ts";
 import { schemeById } from "../../chain/schemes.ts";
 import type { Asset, SolverNextAction, SolverStatus } from "../../chain/types.ts";
 import { Button } from "../../ui/Button.tsx";
@@ -7,6 +8,7 @@ import { Skeleton } from "../../ui/Skeleton.tsx";
 import type { useSolverActions } from "./actions.ts";
 import { ErrorNotice } from "./ErrorNotice.tsx";
 import { amountText } from "./present.tsx";
+import { COMMIT_CONTROL } from "./RepeatCommitWarning.tsx";
 
 type Actions = ReturnType<typeof useSolverActions>;
 
@@ -95,6 +97,7 @@ export function SolverAction({
             loading={actions.commit.running}
             disabled={off || repeatWarning !== null}
             onClick={onCommit}
+            {...{ [COMMIT_CONTROL]: "" }}
           >
             Commit solution
           </Button>
@@ -110,9 +113,6 @@ export function SolverAction({
               . The board is checked in this browser before anything is sent.
             </Note>
           )}
-          {actions.commit.state.status === "failed" ? (
-            <ErrorNotice error={actions.commit.state.error} />
-          ) : null}
         </div>
       );
     case "reveal":
@@ -145,9 +145,6 @@ export function SolverAction({
               ? "Your commit number is below the winner count, so the prize is paid in the same transaction."
               : "Your prize is paid after the reveal deadline, if you are still among the first winners."}
           </Note>
-          {actions.reveal.state.status === "failed" ? (
-            <ErrorNotice error={actions.reveal.state.error} />
-          ) : null}
         </div>
       );
     case "claim":
@@ -168,9 +165,6 @@ export function SolverAction({
               ? "You hold a winner slot that cannot be taken away, so the prize is ready."
               : "The reveal deadline has passed, so the prize is ready."}
           </Note>
-          {actions.claim.state.status === "failed" ? (
-            <ErrorNotice error={actions.claim.state.error} />
-          ) : null}
         </div>
       );
     case "close-submission":
@@ -187,9 +181,6 @@ export function SolverAction({
           </Button>
           <UnavailableNote reason={unavailable} />
           <Note>{CLOSE_SUBMISSION[next.reason]}</Note>
-          {actions.closeSubmission.state.status === "failed" ? (
-            <ErrorNotice error={actions.closeSubmission.state.error} />
-          ) : null}
         </div>
       );
     case "wait": {
@@ -217,6 +208,7 @@ export function SolverAction({
                 loading={actions.commit.running}
                 disabled={off || repeatWarning !== null}
                 onClick={onCommit}
+                {...{ [COMMIT_CONTROL]: "" }}
               >
                 Commit again
               </Button>
@@ -233,9 +225,6 @@ export function SolverAction({
                   asks first, because it takes a later place in the order.
                 </Note>
               )}
-              {actions.commit.state.status === "failed" ? (
-                <ErrorNotice error={actions.commit.state.error} />
-              ) : null}
             </div>
           ) : null}
         </div>
@@ -296,26 +285,74 @@ export function SolverResult({ status, asset }: { status: SolverStatus; asset: A
   );
 }
 
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  return a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+/** Whether the solver's Submission, as last read, is Committed with this commit's commitment. */
+function holdsCommit(status: SolverStatus | null, result: CommitResult): boolean {
+  const sub = status?.submission ?? null;
+  return (
+    sub !== null &&
+    sub.state === 1 &&
+    sub.seq === result.seq &&
+    sameBytes(sub.commitment, result.commitment)
+  );
+}
+
 /**
  * What the solver's last actions did, kept after the status moves on: a commit
- * turns the next action into "wait", and the note about it must not vanish.
+ * turns the next action into "wait", and the note about it must not vanish;
+ * nor must a failure, which stays here whatever the next action becomes. The
+ * note about a commit shows only while the Submission is Committed with that
+ * commitment: not after the reveal, nor once another tab replaced it. Until
+ * the status is read again after the commit, the commit's own result counts.
  */
-export function SolverNotices({ actions, asset }: { actions: Actions; asset: Asset }) {
+export function SolverNotices({
+  actions,
+  asset,
+  status,
+}: {
+  actions: Actions;
+  asset: Asset;
+  /** The solver's status as last read, or null while it is not known. */
+  status: SolverStatus | null;
+}) {
   const { commit, reveal, claim, closeSubmission, prove } = actions;
+  const committed = commit.state.status === "done" ? commit.state.result : null;
+  // The status read when this result came in: until it is read again, it predates the commit.
+  const [seen, setSeen] = useState<{ result: CommitResult | null; status: SolverStatus | null }>({
+    result: null,
+    status: null,
+  });
+  if (seen.result !== committed) setSeen({ result: committed, status });
+  const fresh = seen.result === committed && seen.status !== status;
+  const shownCommit = committed && (!fresh || holdsCommit(status, committed)) ? committed : null;
+  const failure =
+    commit.state.status === "failed"
+      ? commit.state.error
+      : reveal.state.status === "failed"
+        ? reveal.state.error
+        : claim.state.status === "failed"
+          ? claim.state.error
+          : closeSubmission.state.status === "failed"
+            ? closeSubmission.state.error
+            : null;
   return (
     <div className="flex flex-col gap-2" role="status" data-notices="">
-      {commit.state.status === "done" ? (
-        commit.state.result.alreadyCommitted ? (
+      {failure !== null ? <ErrorNotice error={failure} /> : null}
+      {shownCommit ? (
+        shownCommit.alreadyCommitted ? (
           <p className="text-ink-muted text-sm" data-already-committed="">
-            This solution is already committed, as number {commit.state.result.seq}. Nothing was
-            sent. It is stored in this browser
-            {commit.state.result.storage === "memory" ? ", in this tab's memory only," : ""} until
-            you reveal it.
+            This solution is already committed, as number {shownCommit.seq}. Nothing was sent. It is
+            stored in this browser
+            {shownCommit.storage === "memory" ? ", in this tab's memory only," : ""} until you
+            reveal it.
           </p>
         ) : (
-          <p className="text-ink-muted text-sm">
-            Committed as number {commit.state.result.seq}. The solution is stored only in this
-            browser until you reveal it.
+          <p className="text-ink-muted text-sm" data-committed="">
+            Committed as number {shownCommit.seq}. The solution is stored only in this browser until
+            you reveal it.
           </p>
         )
       ) : null}

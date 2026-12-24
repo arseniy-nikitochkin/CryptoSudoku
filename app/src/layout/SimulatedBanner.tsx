@@ -93,15 +93,27 @@ function DevnetNote() {
           action={<StripAction onClick={() => void checkDevnetEndpoint()}>Try again</StripAction>}
         />
       );
-    default:
+    case "devnet":
       return (
         <Strip
           animate
           label="Devnet preview"
-          dot={<Dot className="bg-success" live={endpoint.status === "devnet"} />}
+          dot={<Dot className="bg-success" live />}
           title="Devnet preview"
           short="real balance and clock, nothing is sent"
           long="Your wallet, its SOL balance and the chain's clock are real. This version of the app does not act on devnet yet, so nothing is sent."
+        />
+      );
+    default:
+      // What is real is said only once the endpoint is confirmed as devnet.
+      return (
+        <Strip
+          animate
+          label="Devnet preview"
+          dot={<Dot className="bg-ink-faint" />}
+          title="Devnet preview"
+          short="checking the endpoint, nothing is sent"
+          long="Checking that the RPC endpoint is devnet. This version of the app does not act on devnet yet, so nothing is sent."
         />
       );
   }

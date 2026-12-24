@@ -30,7 +30,11 @@ export interface NetworkOption {
 
 /** What the devnet preview is, in one sentence (spec 8 "Devnet preview before M7 and M8"). */
 export const DEVNET_PREVIEW_NOTE =
-  "A preview: the wallet, its SOL balance and the chain's clock are real. This version of the app does not act on devnet yet, so nothing is sent.";
+  "A preview of devnet: this version of the app does not act on devnet yet, so nothing is sent.";
+
+/** The preview's note once the endpoint is confirmed as devnet: then it says what is real. */
+export const DEVNET_PREVIEW_NOTE_CONFIRMED =
+  "A preview of devnet: the wallet, its SOL balance and the chain's clock are real. This version of the app does not act on devnet yet, so nothing is sent.";
 
 /** The networks, in the order a switch shows them (spec 8 "A network switch offers the simulation and the devnet preview"). */
 export const NETWORK_OPTIONS: readonly NetworkOption[] = [

@@ -6,26 +6,18 @@ import { Address as AddressView } from "../../ui/Address.tsx";
 import { Badge } from "../../ui/Badge.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { CopyButton } from "../../ui/CopyButton.tsx";
-import { IconAlert } from "../../ui/icons.tsx";
 import { Sheet } from "../../ui/Sheet.tsx";
 import { Skeleton } from "../../ui/Skeleton.tsx";
 import { Spinner } from "../../ui/Spinner.tsx";
 import { ErrorNotice } from "../bounty/ErrorNotice.tsx";
 import { useAssets, useBalances } from "../bounty/hooks.ts";
 import { useChainAction } from "../bounty/useChainAction.ts";
-import { checkDevnetEndpoint, useDevnetEndpoint } from "../devnet/endpoint.ts";
+import { checkDevnetEndpoint, endpointProblem, useDevnetEndpoint } from "../devnet/endpoint.ts";
 import { FaucetLink } from "../devnet/faucet.tsx";
 import { useFunding } from "../devnet/funding.ts";
-import { endpointProblem } from "../devnet/NotActingState.tsx";
 import { type DevnetKeySupport, devnetKeySupport } from "./devnetKey.ts";
 import { selectNetwork, useNetwork } from "./gateway.ts";
-import {
-  chooseDemoKey,
-  chooseWallet,
-  disconnectSigner,
-  forgetDevnetDemoKey,
-  useSignerState,
-} from "./signer.ts";
+import { chooseDemoKey, chooseWallet, disconnectSigner, useSignerState } from "./signer.ts";
 import { type DiscoveredWallet, getWalletClient } from "./walletClient.ts";
 
 /** Wallets Wallet Standard found, live: a wallet that registers later appears. */
@@ -180,53 +172,6 @@ function DevnetBalance({ owner }: { owner: Address }) {
   );
 }
 
-/** Forgetting the devnet demo key, behind a confirmation that says what is lost. */
-function ForgetDevnetKey({
-  attempt,
-  busy,
-}: {
-  attempt: (label: string, task: () => Promise<unknown>) => Promise<void>;
-  busy: string | null;
-}) {
-  const [confirming, setConfirming] = useState(false);
-  if (!confirming) {
-    return (
-      <Button variant="ghost" size="sm" onClick={() => setConfirming(true)}>
-        Forget this key
-      </Button>
-    );
-  }
-  return (
-    <fieldset
-      aria-label="Forget the devnet demo key"
-      className="flex w-full min-w-0 animate-enter flex-col gap-3 rounded-md border border-danger/40 bg-danger-soft p-4"
-      data-forget-key=""
-    >
-      <p className="flex items-start gap-2.5 text-ink text-sm">
-        <IconAlert size={16} className="mt-0.5 shrink-0 text-danger" />
-        <span>
-          Forget the devnet demo key? It exists only in this browser, so its address and the test
-          SOL it holds are lost for good.
-        </span>
-      </p>
-      <div className="flex flex-wrap gap-2">
-        <Button
-          variant="quiet"
-          size="sm"
-          className="text-danger"
-          loading={busy === "forget"}
-          onClick={() => void attempt("forget", forgetDevnetDemoKey)}
-        >
-          Forget the key
-        </Button>
-        <Button variant="ghost" size="sm" onClick={() => setConfirming(false)}>
-          Keep it
-        </Button>
-      </div>
-    </fieldset>
-  );
-}
-
 function ActingAs({
   signer,
   attempt,
@@ -267,7 +212,10 @@ function ActingAs({
           {signer.kind === "demo" && devnet ? "Stop using this key" : "Disconnect"}
         </Button>
         {signer.kind === "demo" && devnet ? (
-          <ForgetDevnetKey attempt={attempt} busy={busy} />
+          <p className="text-ink-faint text-xs">
+            The key stays in this browser: choosing the devnet demo key again acts for the same
+            address.
+          </p>
         ) : null}
       </div>
     </Block>
@@ -388,7 +336,8 @@ export default function WalletMenu({
       await task();
     } catch (failure) {
       // A newer attempt superseded this one: not a failure.
-      if (!(failure instanceof DOMException && failure.name === "AbortError")) setError(failure);
+      if (failure instanceof DOMException && failure.name === "AbortError") return;
+      setError(failure ?? new Error("The browser gave no reason."));
     } finally {
       setBusy(null);
     }

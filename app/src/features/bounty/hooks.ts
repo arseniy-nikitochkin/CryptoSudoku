@@ -179,10 +179,22 @@ function nextActionBoundaries(next: SolverNextAction): number[] {
   }
 }
 
+/**
+ * Whether program accounts are read through the gateway now. The devnet
+ * preview (a devnet gateway that cannot act) reads none (spec 8), so its
+ * lists and bounty pages wait on a null key: they read nothing, and nothing
+ * polls the clock for them.
+ */
+function useProgramReads(): boolean {
+  const { gateway } = useGatewayState();
+  return !(gateway !== null && gateway.network === "devnet" && !gateway.available);
+}
+
 /** Bounties taking commits (or, for the proof-mode preview, still open). */
 export function useBounties(boxSide: BoxSide | undefined): Query<readonly BountyView[]> {
+  const reads = useProgramReads();
   return useChainQuery(
-    `bounties:${boxSide ?? "all"}`,
+    reads ? `bounties:${boxSide ?? "all"}` : null,
     (gateway) =>
       gateway.listBounties({
         phase: ["commit", "open"],
@@ -194,9 +206,12 @@ export function useBounties(boxSide: BoxSide | undefined): Query<readonly Bounty
 
 /** One bounty: null when the address holds none. */
 export function useBounty(address: string): Query<BountyView | null> {
-  return useChainQuery(`bounty:${address}`, (gateway) => gateway.getBounty(address as Address), {
-    boundaries: (view) => (view ? bountyBoundaries(view) : []),
-  });
+  const reads = useProgramReads();
+  return useChainQuery(
+    reads ? `bounty:${address}` : null,
+    (gateway) => gateway.getBounty(address as Address),
+    { boundaries: (view) => (view ? bountyBoundaries(view) : []) },
+  );
 }
 
 /** The signer's submission and next action on one bounty. Waits for a signer. */
@@ -213,8 +228,9 @@ export function useSolverStatus(
 
 /** Bounties the signer created, closed ones included. */
 export function useMyBounties(creator: Address | null): Query<readonly BountyView[]> {
+  const reads = useProgramReads();
   return useChainQuery(
-    creator ? `mine:${creator}` : null,
+    reads && creator ? `mine:${creator}` : null,
     (gateway) => gateway.listBounties({ creator: creator as Address, includeClosed: true }),
     { boundaries: (views) => views.flatMap(bountyBoundaries) },
   );
@@ -228,8 +244,9 @@ export type SubmissionRow = {
 
 /** The signer's submissions, each with its bounty. */
 export function useMySubmissions(solver: Address | null): Query<readonly SubmissionRow[]> {
+  const reads = useProgramReads();
   return useChainQuery(
-    solver ? `submissions:${solver}` : null,
+    reads && solver ? `submissions:${solver}` : null,
     async (gateway) => {
       const statuses = await gateway.listSolverStatuses(solver as Address);
       return Promise.all(

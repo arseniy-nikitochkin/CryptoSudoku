@@ -7,7 +7,7 @@ import {
   subscribeDevnetEndpoint,
 } from "../devnet/endpoint.ts";
 import { getNetwork, loadGateway, subscribeNetwork, whenGatewayLoaded } from "./gateway.ts";
-import type { DiscoveredWallet } from "./walletClient.ts";
+import type { DiscoveredWallet, WalletConnection } from "./walletClient.ts";
 
 /*
  * The account the app acts for (spec 8 "Wallet"): a demo key, or a wallet
@@ -20,9 +20,13 @@ import type { DiscoveredWallet } from "./walletClient.ts";
  * A wallet remembered from an earlier visit is shown as disconnected, on
  * every network, and nothing is read or shown for its account until the
  * person connects it again: only the wallet's name is remembered, so the menu
- * can say which one was used last. On the simulation the app never asks a
- * wallet to sign; on devnet the signer carries the wallet's Kit signer, or
- * the demo key's guarded one. Client only: the server renders "no signer".
+ * can say which one was used last. While a wallet is the active account, the
+ * app follows it: another account chosen in the wallet becomes the account,
+ * and a wallet that disconnects or revokes access leaves no account. On the
+ * simulation the app never asks a wallet to sign; on devnet the signer
+ * carries the wallet's Kit signer, or the demo key's guarded one. The devnet
+ * demo key is never deleted: stopping using it leaves it stored. Client only:
+ * the server renders "no signer".
  */
 
 const STORAGE_KEY = "sudoku-bounty:signer";
@@ -54,6 +58,13 @@ let state: SignerState = SERVER_STATE;
 let hydrated = false;
 /** Bumped by each restore, so that a slow one for an earlier network changes nothing. */
 let restoring = 0;
+/** Stops following the connected wallet; a no-op while no wallet is followed. */
+let stopFollowingWallet: () => void = () => {};
+
+function unfollowWallet(): void {
+  stopFollowingWallet();
+  stopFollowingWallet = () => {};
+}
 
 function set(next: SignerState) {
   state = next;
@@ -95,9 +106,15 @@ function writeStored(network: NetworkName, stored: Stored | null) {
 /**
  * Makes `signer` the active one and remembers it for its network: a demo
  * key's address, or a wallet's name only. `null` forgets the selected
- * network's account.
+ * network's account (the devnet demo key itself stays stored).
  */
 export function setActiveSigner(signer: Signer | null): void {
+  unfollowWallet();
+  activate(signer);
+}
+
+/** Makes `signer` active and remembers it, without touching the wallet it may follow. */
+function activate(signer: Signer | null): void {
   restoring += 1;
   if (signer) {
     writeStored(
@@ -157,12 +174,15 @@ async function restoreDevnetKey(address: string, run: number) {
       rememberedWallet: null,
     });
   } catch {
-    if (run === restoring) setActiveSigner(null);
+    // IndexedDB refused for now, or the code could not be loaded: the key is not known to be
+    // gone, so it stays remembered, and choosing the demo key again finds it.
+    if (run === restoring) set({ signer: null, restored: true, rememberedWallet: null });
   }
 }
 
 /** Puts in the account remembered for `network`. */
 function restore(network: NetworkName): void {
+  unfollowWallet();
   restoring += 1;
   const run = restoring;
   const stored = readStored(network);
@@ -283,45 +303,79 @@ export async function chooseDemoKey(options: { readonly fresh?: boolean } = {}):
 }
 
 /**
- * Forgets the devnet demo key: deletes it from IndexedDB, so what its address
- * holds can no longer be spent from this browser, and stops acting for it.
+ * The signer for a wallet's connected account: on the simulation, the world's
+ * identity for its address (the wallet is never asked to sign); elsewhere, the
+ * account with the wallet's Kit signer.
  */
-export async function forgetDevnetDemoKey(): Promise<void> {
-  const { forgetDevnetKey } = await import("./devnetKey.ts");
-  await forgetDevnetKey();
-  if (state.signer?.kind === "demo" && state.signer.network === "devnet") setActiveSigner(null);
+async function walletSigner(
+  gateway: ChainGateway,
+  connection: WalletConnection,
+  label: string,
+): Promise<Signer> {
+  const address = connection.address as Address;
+  const simulation = gateway.simulation;
+  if (simulation) return simulation.adoptWallet(address, label);
+  if (!connection.signer) throw new Error("This wallet cannot sign transactions.");
+  return {
+    address,
+    kind: "wallet",
+    label,
+    network: gateway.network,
+    transactionSigner: connection.signer,
+  };
 }
 
 /**
- * Connects a discovered wallet and acts for its account. On the simulation
- * the wallet is never asked to sign; on devnet the signer carries the
- * wallet's Kit signer, and the endpoint must be devnet.
+ * Follows the connected wallet while it is the active account on `network`:
+ * another account chosen in the wallet, or a new signer for it, replaces the
+ * signer; a wallet that disconnects or revokes access leaves no account, and
+ * the menu names it as the wallet used last.
+ */
+function followWallet(
+  client: typeof import("./walletClient.ts"),
+  network: NetworkName,
+  label: string,
+): void {
+  unfollowWallet();
+  const leave = () => {
+    unfollowWallet();
+    restoring += 1;
+    set({ signer: null, restored: true, rememberedWallet: label });
+  };
+  const follow = async (connection: WalletConnection) => {
+    restoring += 1;
+    const run = restoring;
+    try {
+      const gateway = await loadGateway();
+      const signer = await walletSigner(gateway, connection, label);
+      if (run !== restoring || getNetwork() !== network) return;
+      activate(signer);
+    } catch {
+      if (run === restoring) leave();
+    }
+  };
+  stopFollowingWallet = client.watchConnectedWallet((connection) => {
+    if (getNetwork() !== network || state.signer?.kind !== "wallet") return;
+    if (connection === null) leave();
+    else void follow(connection);
+  });
+}
+
+/**
+ * Connects a discovered wallet and acts for its account, following the wallet
+ * afterwards (`followWallet`). On the simulation the wallet is never asked to
+ * sign; on devnet the signer carries the wallet's Kit signer, and the
+ * endpoint must be devnet.
  */
 export async function chooseWallet(wallet: DiscoveredWallet): Promise<Signer> {
   const network = getNetwork();
   if (network === "devnet") await assertDevnetEndpoint();
-  const [gateway, { connectDiscoveredWallet, connectedWalletSigner }] = await Promise.all([
-    loadGateway(),
-    import("./walletClient.ts"),
-  ]);
-  const address = (await connectDiscoveredWallet(wallet)) as Address;
-  const simulation = gateway.simulation;
-  let signer: Signer;
-  if (simulation) {
-    signer = await simulation.adoptWallet(address, wallet.name);
-  } else {
-    const transactionSigner = connectedWalletSigner();
-    if (!transactionSigner) throw new Error("This wallet cannot sign transactions.");
-    signer = {
-      address,
-      kind: "wallet",
-      label: wallet.name,
-      network: gateway.network,
-      transactionSigner,
-    };
-  }
+  const [gateway, client] = await Promise.all([loadGateway(), import("./walletClient.ts")]);
+  const connection = await client.connectDiscoveredWallet(wallet);
+  const signer = await walletSigner(gateway, connection, wallet.name);
   assertStillOn(network);
   setActiveSigner(signer);
+  followWallet(client, network, wallet.name);
   return signer;
 }
 

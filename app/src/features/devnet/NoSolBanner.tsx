@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useId, useState } from "react";
+import { useEffect, useEffectEvent, useId, useRef, useState } from "react";
 import type { Address } from "../../chain/types.ts";
 import { cn } from "../../lib/cn.ts";
 import { formatUnits } from "../../lib/format.ts";
@@ -31,19 +31,27 @@ const FOLD_MS = 600;
  *
  * For assistive technology it is a labelled region, and a polite live line
  * says when it appears, when the balance changes and when it is enough. It is
- * not an alert, and a read that changes nothing says nothing.
+ * not an alert, and a read that changes nothing says nothing. Its title is
+ * not a heading, so the page's outline still starts with the page's own. If
+ * focus is inside it when it folds away, focus moves to the page's main
+ * content.
  */
 export function NoSolBanner() {
   const funding = useFunding();
   const [view, setView] = useState<View | null>(null);
   const [open, setOpen] = useState(false);
   const titleId = useId();
+  const collapse = useRef<HTMLDivElement>(null);
 
   const follow = useEffectEvent((funding: Funding) => {
     if (funding.status === "known" && funding.short) {
       setView({ variant: "short", ...pick(funding) });
       setOpen(true);
       return;
+    }
+    // Focus would be lost in the folding, inert banner: it goes to the page's main content.
+    if (open && collapse.current?.contains(document.activeElement)) {
+      document.getElementById("main")?.focus({ preventScroll: true });
     }
     if (
       funding.status === "known" &&
@@ -81,7 +89,7 @@ export function NoSolBanner() {
       <p className="sr-only" aria-live="polite" aria-atomic="true" data-funding-live="">
         {announcement}
       </p>
-      <div className="funding-collapse" data-open={open || undefined} inert={!open}>
+      <div ref={collapse} className="funding-collapse" data-open={open || undefined} inert={!open}>
         <div>
           {view ? (
             <div className="mx-auto w-full max-w-(--page-max) px-5 pt-5 sm:px-8 sm:pt-6 lg:px-10">
@@ -130,11 +138,11 @@ function Frame({ view, titleId }: { view: View; titleId: string }) {
       </span>
 
       <div className="flex min-w-0 flex-col gap-1.5">
-        <h2 id={titleId} className="font-medium text-ink text-sm">
+        <p id={titleId} className="font-medium text-ink text-sm">
           {funded
             ? "This account has enough SOL for a commit"
             : "This account needs devnet SOL for a commit"}
-        </h2>
+        </p>
         <p className="text-ink-muted text-sm">
           Balance{" "}
           <span className="tabular font-mono text-ink" data-funding-balance="">

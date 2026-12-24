@@ -171,13 +171,16 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
   const [solvability, setSolvability] = useState<Solvability | null>(null);
   const found = solvability?.board === board ? solvability : null;
   const [nobodyCanWin, setNobodyCanWin] = useState<string | null>(null);
+  // Any edit to the board clears the box, also when it comes back to a board the box was for.
+  const [boxBoard, setBoxBoard] = useState(board);
+  if (boxBoard !== board) {
+    setBoxBoard(board);
+    setNobodyCanWin(null);
+  }
   const ticked = nobodyCanWin === board;
   const blockedByNoSolution = found?.state === "no-solution" && !ticked;
-  // The board now, for a check that ends after the creator edited it.
-  const latestBoard = useRef(board);
-  useEffect(() => {
-    latestBoard.current = board;
-  });
+  // While the board is being solved the form's fields are disabled.
+  const checking = solvability?.state === "checking";
 
   const list: readonly Asset[] = assets.data ?? [SOL];
   const mint = mintText.trim();
@@ -293,6 +296,33 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
       ? perWinner * BigInt(winners)
       : null;
 
+  // Everything Create sends, and who sends it: a check that ends after any of it changed, or
+  // after the form left the page, sends nothing (it would deposit what is no longer shown).
+  const formKey = JSON.stringify([
+    board,
+    mode,
+    schemeIds,
+    assetKey,
+    mint,
+    prizeText,
+    winnersText,
+    commitPreset,
+    revealPreset,
+    expiryPreset,
+    signer?.address ?? null,
+  ]);
+  const latestForm = useRef(formKey);
+  useEffect(() => {
+    latestForm.current = formKey;
+  });
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
   const schedule: ScheduleInput =
     mode === "proof"
       ? { expiresIn: REVEAL_FOR[expiryPreset] }
@@ -337,7 +367,8 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
       // The engine failed or was stopped: the board was not checked.
       result = { state: "not-checked", board: forBoard, why: "failed" };
     }
-    setSolvability(result);
+    // Only over this board's own check: a newer board's check is not overwritten by an older one.
+    setSolvability((current) => (current?.board === forBoard ? result : current));
     return result.state === "solved";
   };
 
@@ -345,10 +376,11 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
     setChecked(true);
     if (unavailable) return;
     if (Object.keys(validate()).length > 0 || perWinner === null || asset === null) return;
-    const forBoard = board;
+    const forForm = formKey;
     if (!(await solvable())) return;
-    // The board changed while it was being solved: that check was for another board.
-    if (forBoard !== latestBoard.current) return;
+    // The form left the page, or the board, a field or the account changed while the board was
+    // being solved: what was checked is not what is shown, so nothing is sent.
+    if (!mounted.current || forForm !== latestForm.current) return;
     const input: CreateBountyInput = {
       boxSide,
       givens: cells.slice(),
@@ -371,170 +403,176 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
 
   return (
     <>
-      <Section title="Admission">
-        {unavailable ? (
-          // The proof-mode controls act only on the simulation (spec 8 "Devnet preview").
-          <p className="text-ink-muted text-sm" data-unavailable="">
-            Commit-reveal. The admission mode switch and the proof schemes are hidden: {unavailable}
-          </p>
-        ) : (
-          <ModeSwitch
-            value={mode}
-            onChange={(next) => {
-              setMode(next);
-              edited();
-            }}
-            block
-          />
-        )}
-        {mode === "proof" && !unavailable ? (
-          <SchemePicker
-            value={schemeIds}
-            onChange={(next) => {
-              setChosenSchemes(next);
-              edited();
-            }}
-            boxSide={boxSide}
-          />
-        ) : null}
-      </Section>
-
-      <Section title="Prize">
-        <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)] gap-3">
-          <Field label="Asset" error={assetKey === CUSTOM_ASSET ? undefined : fieldError("asset")}>
-            <Select
-              value={assetKey}
-              onChange={(event) => {
-                setAssetKey(event.target.value);
+      <fieldset disabled={checking} className="contents" data-checking={checking || undefined}>
+        <Section title="Admission">
+          {unavailable ? (
+            // The proof-mode controls act only on the simulation (spec 8 "Devnet preview").
+            <p className="text-ink-muted text-sm" data-unavailable="">
+              Commit-reveal. The admission mode switch and the proof schemes are hidden:{" "}
+              {unavailable}
+            </p>
+          ) : (
+            <ModeSwitch
+              value={mode}
+              onChange={(next) => {
+                setMode(next);
                 edited();
               }}
-            >
-              {list.map((a) => (
-                <option
-                  key={a.kind === "sol" ? "sol" : a.mint}
-                  value={a.kind === "sol" ? "sol" : a.mint}
-                >
-                  {a.symbol}
-                  {a.kind !== "sol" && a.simulated ? " (test)" : ""}
-                </option>
-              ))}
-              <option value={CUSTOM_ASSET}>Another token (mint address)</option>
-            </Select>
-          </Field>
-          <Field label="Per winner" error={fieldError("prize")}>
-            <Input
-              mono
-              inputMode="decimal"
-              placeholder="0.5"
-              suffix={asset?.symbol ?? ""}
-              value={prizeText}
-              onChange={(event) => {
-                setPrizeText(event.target.value);
-                edited();
-              }}
+              block
             />
-          </Field>
-        </div>
-        {assetKey === CUSTOM_ASSET ? (
+          )}
+          {mode === "proof" && !unavailable ? (
+            <SchemePicker
+              value={schemeIds}
+              onChange={(next) => {
+                setChosenSchemes(next);
+                edited();
+              }}
+              boxSide={boxSide}
+            />
+          ) : null}
+        </Section>
+
+        <Section title="Prize">
+          <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)] gap-3">
+            <Field
+              label="Asset"
+              error={assetKey === CUSTOM_ASSET ? undefined : fieldError("asset")}
+            >
+              <Select
+                value={assetKey}
+                onChange={(event) => {
+                  setAssetKey(event.target.value);
+                  edited();
+                }}
+              >
+                {list.map((a) => (
+                  <option
+                    key={a.kind === "sol" ? "sol" : a.mint}
+                    value={a.kind === "sol" ? "sol" : a.mint}
+                  >
+                    {a.symbol}
+                    {a.kind !== "sol" && a.simulated ? " (test)" : ""}
+                  </option>
+                ))}
+                <option value={CUSTOM_ASSET}>Another token (mint address)</option>
+              </Select>
+            </Field>
+            <Field label="Per winner" error={fieldError("prize")}>
+              <Input
+                mono
+                inputMode="decimal"
+                placeholder="0.5"
+                suffix={asset?.symbol ?? ""}
+                value={prizeText}
+                onChange={(event) => {
+                  setPrizeText(event.target.value);
+                  edited();
+                }}
+              />
+            </Field>
+          </div>
+          {assetKey === CUSTOM_ASSET ? (
+            <Field
+              label="Mint address"
+              error={fieldError("asset")}
+              hint={
+                lookup.status === "reading"
+                  ? "Reading the token."
+                  : lookup.status === "found" && asset
+                    ? `${asset.symbol}${asset.name ? `, ${asset.name}` : ""}, ${asset.decimals} decimals.`
+                    : "The address of a token mint, read from the chain."
+              }
+            >
+              <Input
+                mono
+                spellCheck={false}
+                autoComplete="off"
+                placeholder="Token mint address"
+                value={mintText}
+                onChange={(event) => {
+                  setMintText(event.target.value);
+                  lookUp(event.target.value);
+                  edited();
+                }}
+              />
+            </Field>
+          ) : null}
+          {asset && asset.kind !== "sol" ? <WarningList warnings={assetWarnings(asset)} /> : null}
           <Field
-            label="Mint address"
-            error={fieldError("asset")}
+            label="Winners"
+            error={fieldError("winners")}
             hint={
-              lookup.status === "reading"
-                ? "Reading the token."
-                : lookup.status === "found" && asset
-                  ? `${asset.symbol}${asset.name ? `, ${asset.name}` : ""}, ${asset.decimals} decimals.`
-                  : "The address of a token mint, read from the chain."
+              deposit !== null && asset
+                ? `1 to 32. The deposit is ${formatAmount(deposit, asset.decimals)} ${asset.symbol}.`
+                : "1 to 32. The deposit is the prize times the winners."
             }
           >
             <Input
               mono
-              spellCheck={false}
-              autoComplete="off"
-              placeholder="Token mint address"
-              value={mintText}
+              type="number"
+              min={1}
+              max={32}
+              value={winnersText}
               onChange={(event) => {
-                setMintText(event.target.value);
-                lookUp(event.target.value);
+                setWinnersText(event.target.value);
                 edited();
               }}
             />
           </Field>
-        ) : null}
-        {asset && asset.kind !== "sol" ? <WarningList warnings={assetWarnings(asset)} /> : null}
-        <Field
-          label="Winners"
-          error={fieldError("winners")}
-          hint={
-            deposit !== null && asset
-              ? `1 to 32. The deposit is ${formatAmount(deposit, asset.decimals)} ${asset.symbol}.`
-              : "1 to 32. The deposit is the prize times the winners."
-          }
-        >
-          <Input
-            mono
-            type="number"
-            min={1}
-            max={32}
-            value={winnersText}
-            onChange={(event) => {
-              setWinnersText(event.target.value);
-              edited();
-            }}
-          />
-        </Field>
-      </Section>
+        </Section>
 
-      <Section title="Schedule">
-        {mode === "commit-reveal" ? (
-          <div className="grid grid-cols-2 gap-3">
-            <Field label="Commits close" error={fieldError("schedule")}>
+        <Section title="Schedule">
+          {mode === "commit-reveal" ? (
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Commits close" error={fieldError("schedule")}>
+                <Select
+                  value={commitPreset}
+                  onChange={(event) => {
+                    setCommitPreset(event.target.value as CommitPreset);
+                    edited();
+                  }}
+                >
+                  <option value="10m">in 10 minutes</option>
+                  <option value="1h">in 1 hour</option>
+                  <option value="1d">in 1 day</option>
+                  <option value="7d">in 7 days</option>
+                </Select>
+              </Field>
+              <Field label="Reveals close">
+                <Select
+                  value={revealPreset}
+                  onChange={(event) => {
+                    setRevealPreset(event.target.value as RevealPreset);
+                    edited();
+                  }}
+                >
+                  <option value="1h">1 hour later</option>
+                  <option value="1d">1 day later</option>
+                  <option value="7d">7 days later</option>
+                </Select>
+              </Field>
+            </div>
+          ) : (
+            <Field label="Expires" error={fieldError("schedule")}>
               <Select
-                value={commitPreset}
+                value={expiryPreset}
                 onChange={(event) => {
-                  setCommitPreset(event.target.value as CommitPreset);
+                  setExpiryPreset(event.target.value as RevealPreset);
                   edited();
                 }}
               >
-                <option value="10m">in 10 minutes</option>
                 <option value="1h">in 1 hour</option>
                 <option value="1d">in 1 day</option>
                 <option value="7d">in 7 days</option>
               </Select>
             </Field>
-            <Field label="Reveals close">
-              <Select
-                value={revealPreset}
-                onChange={(event) => {
-                  setRevealPreset(event.target.value as RevealPreset);
-                  edited();
-                }}
-              >
-                <option value="1h">1 hour later</option>
-                <option value="1d">1 day later</option>
-                <option value="7d">7 days later</option>
-              </Select>
-            </Field>
-          </div>
-        ) : (
-          <Field label="Expires" error={fieldError("schedule")}>
-            <Select
-              value={expiryPreset}
-              onChange={(event) => {
-                setExpiryPreset(event.target.value as RevealPreset);
-                edited();
-              }}
-            >
-              <option value="1h">in 1 hour</option>
-              <option value="1d">in 1 day</option>
-              <option value="7d">in 7 days</option>
-            </Select>
-          </Field>
-        )}
-        <p className={cn("text-ink-faint text-xs", mode === "proof" && "hidden")}>
-          Reveals open 60 seconds after commits close and stay open at least an hour.
-        </p>
-      </Section>
+          )}
+          <p className={cn("text-ink-faint text-xs", mode === "proof" && "hidden")}>
+            Reveals open 60 seconds after commits close and stay open at least an hour.
+          </p>
+        </Section>
+      </fieldset>
 
       <div className="flex flex-col gap-3 border-line border-t pt-6">
         {!signer ? <SignerGate action="create the bounty" /> : null}
@@ -573,6 +611,7 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
             </FormWarning>
             <CheckboxChip
               checked={ticked}
+              disabled={checking}
               onCheckedChange={(on) => setNobodyCanWin(on ? board : null)}
               label="Nobody can win this bounty, and I still want to create it"
               name="nobody-can-win"

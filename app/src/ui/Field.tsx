@@ -66,7 +66,7 @@ function useField() {
 }
 
 const controlFrame =
-  "flex h-10 w-full items-center rounded-md border bg-surface text-ink transition-quiet pointer-coarse:h-11 has-focus-visible:border-accent has-focus-visible:outline-2 has-focus-visible:outline-accent has-focus-visible:-outline-offset-1";
+  "flex h-10 w-full items-center rounded-md border bg-surface text-ink transition-quiet pointer-coarse:h-11 has-focus-visible:border-accent has-focus-visible:outline-2 has-focus-visible:outline-accent has-focus-visible:-outline-offset-1 has-disabled:bg-sunken has-disabled:text-ink-faint";
 
 /** Props of {@link Input}. */
 export type InputProps = Omit<InputHTMLAttributes<HTMLInputElement>, "prefix"> & {
@@ -97,7 +97,7 @@ export function Input({ prefix, suffix, mono, className, ...rest }: InputProps) 
         aria-describedby={field?.describedBy}
         aria-invalid={invalid || undefined}
         className={cn(
-          "h-full min-w-0 flex-1 bg-transparent px-3 text-sm outline-none placeholder:text-ink-faint",
+          "h-full min-w-0 flex-1 bg-transparent px-3 text-sm outline-none placeholder:text-ink-faint disabled:cursor-not-allowed",
           mono && "tabular font-mono",
         )}
         {...rest}
@@ -129,7 +129,7 @@ export function Select({ className, children, ...rest }: SelectProps) {
         id={field?.id}
         aria-describedby={field?.describedBy}
         aria-invalid={invalid || undefined}
-        className="h-full w-full cursor-pointer appearance-none bg-transparent pr-9 pl-3 text-sm outline-none"
+        className="h-full w-full cursor-pointer appearance-none bg-transparent pr-9 pl-3 text-sm outline-none disabled:cursor-not-allowed"
         {...rest}
       >
         {children}

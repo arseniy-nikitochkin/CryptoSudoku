@@ -101,6 +101,8 @@ export function SegmentedControl<T extends string>({
             className={cn(
               "inline-flex w-full select-none items-center justify-center gap-1.5 whitespace-nowrap rounded-sm px-3 font-medium transition-quiet",
               "has-focus-visible:outline-2 has-focus-visible:outline-accent",
+              // A radio disabled by a surrounding fieldset looks like a disabled option.
+              "has-disabled:cursor-not-allowed has-disabled:text-ink-faint",
               size === "sm" ? "h-7 text-xs pointer-coarse:h-9" : "h-8 text-sm pointer-coarse:h-10",
               option.disabled
                 ? "cursor-not-allowed text-ink-faint"

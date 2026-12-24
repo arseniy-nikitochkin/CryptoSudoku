@@ -1583,7 +1583,12 @@ export class SimulatedGateway implements ChainGateway, BotHost {
             "check-earlier-commit",
             {},
             () => {
-              const current = this.committedSubmission(b, actor.address);
+              // Another tab may have committed since this tab last read the saved world.
+              this.syncAndRepair();
+              const current = this.committedSubmission(
+                this.world.bounties.get(bounty) ?? b,
+                actor.address,
+              );
               if (current === null) return { earlier: "none" as const, same: null };
               if (bytesEqual(current.commitment, commitment))
                 return { earlier: "same" as const, same: current };

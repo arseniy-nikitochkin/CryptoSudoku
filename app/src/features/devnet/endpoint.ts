@@ -94,3 +94,30 @@ const getServerSnapshot = () => UNKNOWN;
 export function useDevnetEndpoint(): DevnetEndpoint {
   return useSyncExternalStore(subscribeDevnetEndpoint, getSnapshot, getServerSnapshot);
 }
+
+function subscribeQuietly(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+/**
+ * What is known about the endpoint, for a control that only words itself by
+ * it: it starts no check of its own (the network note does that).
+ */
+export function useKnownDevnetEndpoint(): DevnetEndpoint {
+  return useSyncExternalStore(subscribeQuietly, getSnapshot, getServerSnapshot);
+}
+
+/** Why the preview reads nothing, when the endpoint is not confirmed as devnet; null when it is. */
+export function endpointProblem(endpoint: DevnetEndpoint): string | null {
+  switch (endpoint.status) {
+    case "other":
+      return `The configured RPC endpoint is not devnet: its genesis hash is ${endpoint.genesisHash}. The preview reads nothing from it.`;
+    case "failed":
+      return "The RPC endpoint could not be reached to confirm that it is devnet, so the preview reads nothing yet.";
+    default:
+      return null;
+  }
+}

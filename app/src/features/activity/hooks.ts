@@ -18,15 +18,18 @@ import type { ActivityStore, ClockStore } from "./store.ts";
 const EMPTY: ActivityState = createActivityState();
 const noSubscribe = () => () => {};
 
-/** The app-wide gateway once it has loaded in the browser; null before, and on the server. */
-export function useChainGateway(kind: GatewayKind = "simulation"): ChainGateway | null {
-  const [gateway, setGateway] = useState<ChainGateway | null>(null);
+/**
+ * The app-wide gateway of `kind` once it has loaded in the browser; null
+ * before, on the server, and for a null kind, which asks for none.
+ */
+export function useChainGateway(kind: GatewayKind | null = "simulation"): ChainGateway | null {
+  const [loaded, setLoaded] = useState<{ kind: GatewayKind; gateway: ChainGateway } | null>(null);
   useEffect(() => {
-    if (!isBrowser()) return;
+    if (!isBrowser() || kind === null) return;
     let live = true;
     getChainGateway(kind).then(
-      (g) => {
-        if (live) setGateway(g);
+      (gateway) => {
+        if (live) setLoaded({ kind, gateway });
       },
       () => {},
     );
@@ -34,7 +37,7 @@ export function useChainGateway(kind: GatewayKind = "simulation"): ChainGateway 
       live = false;
     };
   }, [kind]);
-  return gateway;
+  return loaded !== null && loaded.kind === kind ? loaded.gateway : null;
 }
 
 /** The folded model of a store; the empty model without one. */
