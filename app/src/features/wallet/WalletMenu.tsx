@@ -162,11 +162,11 @@ function DevnetBalance({ owner }: { owner: Address }) {
       </dl>
       <div className="flex flex-wrap items-center gap-2">
         <CopyButton value={owner} label="Copy address" />
-        <FaucetLink variant="quiet" size="sm" />
+        <FaucetLink variant="quiet" size="sm" address={owner} />
       </div>
       <p className="text-ink-faint text-xs">
-        Fund this address only from the devnet faucet. Test SOL has no value, and the preview sends
-        nothing.
+        Fund this address only from the devnet faucet; clicking the link copies the address. Test
+        SOL has no value, and the preview sends nothing.
       </p>
     </>
   );
@@ -356,7 +356,11 @@ export default function WalletMenu({
     >
       {devnet ? <EndpointGate /> : null}
 
-      {signer && offered ? <ActingAs signer={signer} attempt={attempt} busy={busy} /> : null}
+      {signer && offered ? (
+        // The sheet keeps its content mounted while closed: keyed on `open`, the block starts afresh
+        // each time the menu opens, so a line beside the faucet link goes with the menu (spec 8).
+        <ActingAs key={open ? "open" : "closed"} signer={signer} attempt={attempt} busy={busy} />
+      ) : null}
 
       {offered ? (
         <Block title={signer ? "Switch account" : "Choose an account"}>

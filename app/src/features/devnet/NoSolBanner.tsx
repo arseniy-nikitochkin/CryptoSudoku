@@ -176,9 +176,10 @@ function Frame({ view, titleId }: { view: View; titleId: string }) {
       </div>
 
       <div className="flex flex-col gap-2 md:max-w-60 md:items-end md:text-right">
-        <FaucetLink className="w-full md:w-auto" />
+        <FaucetLink className="w-full md:w-auto" address={view.address} />
         <p className="text-ink-muted text-xs">
-          Fund it only from the devnet faucet: paste the address there and choose devnet.
+          Fund it only from the devnet faucet. Clicking the link copies the address: paste it there
+          and choose devnet.
         </p>
       </div>
     </section>
