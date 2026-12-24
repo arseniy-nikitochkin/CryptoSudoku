@@ -27,10 +27,15 @@ export function RepeatCommitWarning({
   const title = useId();
   const consequences = useId();
   const keep = useRef<HTMLButtonElement>(null);
+  const box = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    keep.current?.focus();
+    keep.current?.focus({ preventScroll: true });
+    // Its buttons sit low in the panel: bring the whole warning into view, clear of the activity
+    // toast in the bottom corner (scroll-mb-28).
+    const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+    box.current?.scrollIntoView?.({ behavior: reduce ? "auto" : "smooth", block: "nearest" });
     return () => {
       // Back to the control that opened the warning, or to a commit control when that one is gone.
       const target =
@@ -47,11 +52,12 @@ export function RepeatCommitWarning({
 
   return (
     <div
+      ref={box}
       role="alertdialog"
       aria-labelledby={title}
       aria-describedby={consequences}
       data-repeat-commit-warning=""
-      className="flex flex-col gap-3 rounded-md border border-warning/50 bg-warning-soft p-3"
+      className="flex scroll-mb-28 flex-col gap-3 rounded-md border border-warning/50 bg-warning-soft p-3"
       onKeyDown={(event) => {
         if (event.key !== "Escape") return;
         event.preventDefault();
