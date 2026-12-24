@@ -76,7 +76,9 @@ describe("sentences for a real run", () => {
 
     const reveal = sentences(opOf(state, "reveal-and-claim"));
     expect(reveal[0]).toMatch(/^You reveal and claim in one transaction/);
-    expect(reveal).toContain("The stored solution is deleted: it is public on-chain now.");
+    // Spec 7.2: the solver must still have the solution until it can no longer be used. The
+    // operation itself deletes nothing; the deletion waits for the reveal to be finalized.
+    expect(reveal).not.toContain("The stored solution is deleted: it is public on-chain now.");
     expect(
       reveal.some((s) => /^You are a winner and paid .* in the same transaction\.$/.test(s)),
     ).toBe(true);

@@ -6,7 +6,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { Address, Signer } from "../../src/chain/index.ts";
+import { type Address, type ChainError, isChainError, type Signer } from "../../src/chain/index.ts";
 import { solved } from "../helpers/boards.ts";
 import { boot, createSol, puzzle, type Sim } from "../helpers/sim.ts";
 
@@ -515,10 +515,40 @@ describe("listing and modes", () => {
     expect(
       (await sim.gw.listBounties({ creator: creator.address })).map((v) => v.account.address),
     ).not.toContain(made.bounty);
-    expect(await sim.gw.getBounty(made.bounty)).toBeNull();
+    // Spec 7.2 "Mode-aware": the SDK refuses to act on any other mode with a typed error.
+    // A bounty of an unknown mode is refused, not reported as absent.
+    for (const read of [
+      () => sim.gw.getBounty(made.bounty),
+      () => sim.gw.getBountyStatus(made.bounty),
+    ]) {
+      const caught = await read().then(
+        () => null,
+        (e: unknown) => e,
+      );
+      expect(isChainError(caught)).toBe(true);
+      expect((caught as ChainError).detail).toEqual({
+        kind: "unsupported-mode",
+        bounty: made.bounty,
+        mode: 7,
+      });
+    }
     mutable.mode = 0;
     const proofListing = await sim.gw.listBounties({ mode: 1 });
     expect(proofListing.length).toBeGreaterThan(0);
     expect(proofListing.every((v) => v.preview)).toBe(true);
+  });
+  it("leaves a bounty of an unknown mode out of the solver's list of submissions (7.2)", async () => {
+    const creator = await sim.signer();
+    const solver = await sim.signer();
+    const p = puzzle(2, 13);
+    const made = await createSol(sim, creator, p);
+    await sim.gw.commit({ bounty: made.bounty, solution: p.solution }, { signer: solver });
+    expect((await sim.gw.listSolverStatuses(solver.address)).map((s) => s.bounty)).toEqual([
+      made.bounty,
+    ]);
+    const mutable = sim.gw.world.bounties.get(made.bounty);
+    if (!mutable) throw new Error("missing");
+    mutable.mode = 7;
+    expect(await sim.gw.listSolverStatuses(solver.address)).toEqual([]);
   });
 });

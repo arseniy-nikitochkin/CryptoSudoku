@@ -39,11 +39,15 @@ vi.mock("../../src/features/wallet/gateway.ts", () => ({
 
 const { useChainQuery } = await import("../../src/features/bounty/hooks.ts");
 
-function fakeGateway(): ChainGateway {
+function fakeGateway(onChanges?: (listener: () => void) => void): ChainGateway {
   return {
     getClock: async () => ({ unixTimestamp: 1_000, finalizedUnixTimestamp: 990 }),
     subscribe: () => () => {},
     subscribeClock: () => () => {},
+    subscribeChanges: (listener: () => void) => {
+      onChanges?.(listener);
+      return () => {};
+    },
   } as unknown as ChainGateway;
 }
 
@@ -62,6 +66,25 @@ describe("useChainQuery retry", () => {
     const { result } = renderHook(() => useChainQuery("k", fetcher));
     await waitFor(() => expect(result.current.data).toBe("value"));
     expect(result.current.error).toBeNull();
+  });
+
+  it("reads again when the gateway reports a change by another actor", async () => {
+    let report: (() => void) | null = null;
+    store.set({
+      gateway: fakeGateway((listener) => {
+        report = listener;
+      }),
+      error: null,
+    });
+    const fetcher = vi.fn<() => Promise<string>>();
+    fetcher.mockResolvedValueOnce("before").mockResolvedValue("after");
+    const { result } = renderHook(() => useChainQuery("k", fetcher));
+    await waitFor(() => expect(result.current.data).toBe("before"));
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(report).not.toBeNull();
+    act(() => (report as unknown as () => void)());
+    await waitFor(() => expect(result.current.data).toBe("after"), { timeout: 3000 });
+    expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
   it("after a failed read, retry() clears the error and reads again", async () => {
