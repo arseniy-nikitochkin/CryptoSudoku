@@ -98,7 +98,7 @@ describe("the simulation is untouched", () => {
 describe("what the preview reads and sends", () => {
   it("reads only the genesis hash, the Clock, the rent minimum for 112 bytes and a balance", async () => {
     window.localStorage.setItem(NETWORK_KEY, "devnet");
-    await mountApp("/me");
+    await mountApp("/create");
     const signerModule = await import("../../src/features/wallet/signer.ts");
     await until(() => expect(rpc.methods()).toContain("getGenesisHash"));
     await act(async () => {

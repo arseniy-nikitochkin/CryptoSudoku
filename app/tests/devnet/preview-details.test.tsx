@@ -167,8 +167,13 @@ describe("following a wallet that changes account", () => {
         },
       },
     };
-    const register = (api: { register: (w: unknown) => void }) => api.register(wallet);
-    window.dispatchEvent(new CustomEvent("wallet-standard:register-wallet", { detail: register }));
+    // `@wallet-standard/app` is not a direct dependency, so the wallet registers as an extension's
+    // script does: through the registry's own window event, whose listener the helper leaves in place.
+    window.dispatchEvent(
+      new CustomEvent("wallet-standard:register-wallet", {
+        detail: (api: { register: (w: unknown) => void }) => api.register(wallet),
+      }),
+    );
     return {
       change(next: string[]) {
         accounts = next.map(account);

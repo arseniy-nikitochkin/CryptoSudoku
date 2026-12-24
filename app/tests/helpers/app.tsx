@@ -26,6 +26,9 @@ for (const target of [window, document] as EventTarget[]) {
 }
 afterEach(() => {
   for (const { target, type, listener, options } of added.splice(0)) {
+    // The wallet registry loads once per file and adds its listener once; it must stay.
+    if (type === "wallet-standard:register-wallet" || type === "wallet-standard:app-ready")
+      continue;
     target.removeEventListener(type, listener as never, options as never);
   }
 });
