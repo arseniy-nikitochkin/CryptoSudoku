@@ -64,6 +64,8 @@ describe("a bounty created in one tab", () => {
   it("is known to the other after its storage event, and the other tab is told", async () => {
     const a = await tab();
     const b = await tab();
+    // b's clock saves on its own every few slots, and a save adopts a's bounty before the storage event.
+    b.simulation.setPaused(true);
     const changes: ExternalChange[] = [];
     b.subscribeChanges((c) => changes.push(c));
     const creator = await a.simulation.addDemoSigner();
@@ -98,6 +100,10 @@ describe("both tabs commit on one bounty", () => {
   it("a save that lost the other tab's transaction is repaired by the storage event", async () => {
     const { a, b, made, p, s1, s2 } = await twoTabsWithABounty();
     await a.commit({ bounty: made.bounty, solution: p.solution }, { signer: s1 as Signer });
+    // a's clock saves on its own every few slots, and such a save would adopt b's commit by itself.
+    // Stop the clock, then flush a pending save, so a looks at storage only on the storage events below.
+    a.simulation.setPaused(true);
+    a.persistNow();
     const savedByA = readWorldText();
     otherTabSaved();
     await b.commit({ bounty: made.bounty, solution: p.solution }, { signer: s2 as Signer });
