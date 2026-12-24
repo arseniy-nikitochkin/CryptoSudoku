@@ -350,15 +350,18 @@ describe("the early checks refuse before anything is sent (spec 7.2)", () => {
     ).rejects.toMatchObject({
       detail: { kind: "precheck", error: "InvalidSolution" },
     });
-    const other = solved(2, 1234);
-    // A valid solution for other givens does not fit these givens (a given differs) unless it agrees: pick one that differs.
-    const differs = p.givens.some((g, i) => g !== 0 && other[i] !== g);
-    if (differs)
-      await expect(
-        sim.gw.commit({ bounty: made.bounty, solution: other }, { signer: solver }),
-      ).rejects.toMatchObject({
-        detail: { kind: "precheck", error: "InvalidSolution" },
-      });
+    // A valid solution for other givens breaks these givens when it changes a given: find one that does.
+    let other: Uint8Array | null = null;
+    for (let seed = 1_000; seed < 1_100 && other === null; seed++) {
+      const candidate = solved(2, seed);
+      if (p.givens.some((g, i) => g !== 0 && candidate[i] !== g)) other = candidate;
+    }
+    expect(other, "no board that changes a given was found").not.toBeNull();
+    await expect(
+      sim.gw.commit({ bounty: made.bounty, solution: other as Uint8Array }, { signer: solver }),
+    ).rejects.toMatchObject({
+      detail: { kind: "precheck", error: "InvalidSolution" },
+    });
     expect(await sentCount()).toBe(before);
     expect(feesPaid(solver.address)).toBe(0n);
   });
@@ -391,10 +394,7 @@ describe("the early checks refuse before anything is sent (spec 7.2)", () => {
     await expect(
       sim.gw.reveal({ bounty: made.bounty, solution: solved(2, 999) }, { signer: solver }),
     ).rejects.toMatchObject({
-      detail: {
-        kind: "precheck",
-        error: expect.stringMatching(/CommitmentMismatch|InvalidSolution/),
-      },
+      detail: { kind: "precheck", error: "CommitmentMismatch", checkId: "commitment" },
     });
     expect(await sentCount()).toBe(before);
   });
@@ -517,7 +517,8 @@ describe("listing and modes", () => {
     ).not.toContain(made.bounty);
     expect(await sim.gw.getBounty(made.bounty)).toBeNull();
     mutable.mode = 0;
-    const listed = (await sim.gw.listBounties({ mode: 1 })).every((v) => v.preview);
-    expect(listed).toBe(true);
+    const proofListing = await sim.gw.listBounties({ mode: 1 });
+    expect(proofListing.length).toBeGreaterThan(0);
+    expect(proofListing.every((v) => v.preview)).toBe(true);
   });
 });

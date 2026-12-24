@@ -218,7 +218,15 @@ describe("a failed transaction", () => {
     sim.events.length = 0;
     await expect(
       sim.gw.closeBounty({ bounty: made.bounty }, { signer: stranger }),
-    ).rejects.toBeDefined();
+    ).rejects.toMatchObject({
+      detail: {
+        kind: "program",
+        error: "IncorrectAuthority",
+        checkId: "creator",
+        instruction: "close_bounty_sol",
+        landed: false,
+      },
+    });
     const failed = sim.events.find((e) => e.type === "tx.failed");
     expect(failed).toMatchObject({
       type: "tx.failed",

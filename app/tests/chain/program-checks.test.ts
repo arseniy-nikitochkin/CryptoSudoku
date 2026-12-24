@@ -984,7 +984,7 @@ describe("reveal at an exact time (5.3, 5.4)", () => {
     );
   });
 
-  it("a commitment copied from another solver does not reveal: the solver address is hashed (6, row 1 and 2)", async () => {
+  it("a commitment copied from another solver does not reveal: the solver address is hashed (6, row 4)", async () => {
     const s = await setup();
     const [a, b] = s.solvers;
     d.succeeds(d.run([await d.commitIx(a.address, s.bounty, s.p.solution)], a.address, NOW + 1));

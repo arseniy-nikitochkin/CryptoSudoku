@@ -14,10 +14,30 @@ import { puzzle } from "../helpers/sim.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const calls: string[] = [];
+/** Every write to `document.cookie` and every URL change, recorded instead of assumed. */
+const cookieWrites: string[] = [];
+const urlWrites: string[] = [];
 const originals: Record<string, unknown> = {};
 const targets = ["fetch", "XMLHttpRequest", "WebSocket", "EventSource"] as const;
 
 function install(): void {
+  Object.defineProperty(document, "cookie", {
+    configurable: true,
+    get: () => "",
+    set: (value: string) => {
+      cookieWrites.push(value);
+    },
+  });
+  for (const name of ["pushState", "replaceState"] as const) {
+    vi.spyOn(history, name).mockImplementation((_state, _title, url) => {
+      urlWrites.push(`${name}:${String(url)}`);
+    });
+  }
+  vi.spyOn(window, "open").mockImplementation((url) => {
+    calls.push("window.open");
+    urlWrites.push(`open:${String(url)}`);
+    return null;
+  });
   for (const name of targets) {
     originals[name] = (globalThis as Record<string, unknown>)[name];
     const stub = function stubbed(this: unknown) {
@@ -39,12 +59,18 @@ function install(): void {
 
 beforeEach(() => {
   calls.length = 0;
+  cookieWrites.length = 0;
+  urlWrites.length = 0;
   localStorage.clear();
+  sessionStorage.clear();
   install();
 });
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  // Remove the own property so the real accessor shows again.
+  Reflect.deleteProperty(document, "cookie");
   Object.defineProperty(navigator, "sendBeacon", {
     configurable: true,
     writable: true,
@@ -92,10 +118,11 @@ describe("no solution reaches the network", () => {
         expect(k).not.toContain(solutionHex);
         expect(k).not.toContain(compact);
       }
-      expect(document.cookie).toBe("");
-      expect(location.href).not.toContain(solutionHex);
-      expect(location.href).not.toContain(compact);
-      expect(location.search + location.hash).toBe("");
+      // Nothing wrote a cookie or changed the URL while the solution was held.
+      expect(cookieWrites).toEqual([]);
+      expect(urlWrites).toEqual([]);
+      // Neither session storage nor any key holds it; local storage keeps it under a key without it.
+      expect(sessionStorage.length).toBe(0);
 
       await gw.simulation.jumpTo(made.bounty, "reveal-opens");
       await gw.reveal({ bounty: made.bounty }, { signer: a });
@@ -106,7 +133,9 @@ describe("no solution reaches the network", () => {
       expect(calls).toEqual([]);
       // After the reveal the stored solutions are gone, and still nothing is in a cookie or the URL.
       expect(Object.keys(localStorage).filter((k) => k.includes("solution"))).toEqual([]);
-      expect(document.cookie).toBe("");
+      expect(cookieWrites).toEqual([]);
+      expect(urlWrites).toEqual([]);
+      expect(sessionStorage.length).toBe(0);
     } finally {
       gw.dispose();
     }
@@ -135,25 +164,35 @@ describe("no solution reaches the network", () => {
       await gw.simulation.jumpTo(made.bounty, "reveal-opens");
       await gw.reveal({ bounty: made.bounty }, { signer: a });
       expect(calls).toEqual([]);
+      expect(cookieWrites).toEqual([]);
+      expect(urlWrites).toEqual([]);
     } finally {
       gw.dispose();
     }
   });
 
-  it("the gateway source mentions no network API", async () => {
-    // A static backstop: the simulation never names a way to reach a network.
-    const { readdirSync, readFileSync } = await import("node:fs");
-    const { join } = await import("node:path");
-    const dir = join(HERE, "../../src/chain/simulated");
+  it("no source file under app/src names a way to reach a network or write a cookie", async () => {
+    // A static backstop. The app's own Worker code lives outside app/src, and the
+    // chain simulation, the board, the solution store and every screen are in it.
+    const { readdirSync, readFileSync, statSync } = await import("node:fs");
+    const { join, relative } = await import("node:path");
+    const root = join(HERE, "../../src");
+    const files: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir)) {
+        const path = join(dir, entry);
+        if (statSync(path).isDirectory()) walk(path);
+        else if (/\.(ts|tsx)$/.test(entry)) files.push(path);
+      }
+    };
+    walk(root);
+    expect(files.length).toBeGreaterThan(100);
+    const forbidden =
+      /\b(fetch|sendBeacon)\s*\(|new\s+(XMLHttpRequest|WebSocket|EventSource|Image)\b|\bdocument\.cookie\b/;
     const offenders: string[] = [];
-    for (const file of readdirSync(dir)) {
-      const text = readFileSync(join(dir, file), "utf8");
-      if (
-        /\b(fetch|XMLHttpRequest|WebSocket|sendBeacon|EventSource)\b\s*\(|new\s+(XMLHttpRequest|WebSocket|EventSource)/.test(
-          text,
-        )
-      )
-        offenders.push(file);
+    for (const file of files) {
+      const text = readFileSync(file, "utf8");
+      if (forbidden.test(text)) offenders.push(relative(root, file));
     }
     expect(offenders).toEqual([]);
   });

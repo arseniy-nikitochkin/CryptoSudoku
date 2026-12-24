@@ -38,6 +38,12 @@ describe("generatePuzzle", () => {
           } else {
             expect(["proved", "multiple", "unknown"]).toContain(puzzle.uniqueness);
             expect(puzzle.unique).toBe(puzzle.uniqueness === "proved");
+            // A "proved" report is checked by an independent count, not taken on trust.
+            if (puzzle.uniqueness === "proved")
+              expect(countSolutions(4, puzzle.givens, 2, { timeLimitMs: 60_000 })).toMatchObject({
+                count: 1,
+                gaveUp: null,
+              });
           }
         });
       }
@@ -59,7 +65,12 @@ describe("generatePuzzle", () => {
     const puzzle = generatePuzzle({ boxSide: 4, difficulty: "hard", seed: "u", budgetMs: 200 });
     expect(puzzle.unique).toBe(puzzle.uniqueness === "proved");
     expect(checkSolution(4, puzzle.givens, puzzle.solution).ok).toBe(true);
-  });
+    if (puzzle.uniqueness === "proved")
+      expect(countSolutions(4, puzzle.givens, 2, { timeLimitMs: 60_000 })).toMatchObject({
+        count: 1,
+        gaveUp: null,
+      });
+  }, 120_000);
 
   it("harder presets leave fewer givens on 9x9", () => {
     const counts = DIFFICULTIES.map(

@@ -81,7 +81,7 @@ describe("solve", () => {
     const result = solve(4, new Uint8Array(256), { maxNodes: 1 });
     expect(result).toMatchObject({ status: "gave-up", reason: "node-limit" });
     const hard = solve(3, new Uint8Array(81), { maxNodes: 1 });
-    expect(hard.status === "gave-up" || hard.status === "solved").toBe(true);
+    expect(hard).toMatchObject({ status: "gave-up", reason: "node-limit" });
   });
 
   it("gives up with time-limit when the time limit is zero on a board that needs search", () => {
