@@ -122,7 +122,7 @@ describe("the sweep", () => {
     }
   });
 
-  it("keeps an entry for a bounty this world does not know", async () => {
+  it("deletes an entry for a bounty at which no Bounty exists (spec 8), after the finalization delay", async () => {
     const solver = await sim.signer();
     const unknown = getAddressDecoder().decode(new Uint8Array(32).fill(9));
     const entry: StoredSolution = {
@@ -131,18 +131,19 @@ describe("the sweep", () => {
       boxSide: 2,
       solution: new Uint8Array(16).fill(1),
       commitment: toHex(new Uint8Array(32).fill(3)),
+      bountyCreatedSlot: 5,
       storedAt: 1,
     };
     await sim.store.put(entry);
     sim.gw.simulation.setPaused(true);
-    for (let i = 0; i < 4; i++) {
-      await sweep();
-      advanceSlots(40);
-      await sleep(10);
-    }
-    await sweep();
+    await sweep(); // first finds it
     await sleep(20);
     expect(await sim.store.get(unknown, solver.address)).not.toBeNull();
+    advanceSlots(32);
+    await sweep();
+    await vi.waitFor(async () => expect(await sim.store.get(unknown, solver.address)).toBeNull(), {
+      timeout: 2_000,
+    });
   });
 
   it("deletes an entry no sooner than 32 slots after a sweep first found it unusable", async () => {
@@ -234,5 +235,150 @@ describe("never deleted while a Committed submission can still be revealed", () 
     expect((await sim.gw.getSolverStatus(second.bounty, solver.address))?.solutionStored).toBe(
       true,
     );
+  });
+});
+
+describe("each condition of spec 8, one at a time", () => {
+  /** A bounty with no commits, so that no Submission exists to hold an entry. */
+  async function open() {
+    const creator = await sim.signer();
+    const solver = await sim.signer();
+    const p = puzzle(2, 7);
+    const made = await createSol(sim, creator, p);
+    const view = await sim.gw.getBounty(made.bounty);
+    if (!view) throw new Error("no bounty");
+    return { creator, solver, p, made, slot: view.account.createdSlot };
+  }
+  const put = (
+    bounty: Address,
+    solver: Signer,
+    over: Partial<StoredSolution> & { commitment: string },
+  ) =>
+    sim.store.put({
+      bounty,
+      solver: solver.address,
+      boxSide: 2,
+      solution: new Uint8Array(16).fill(1),
+      storedAt: 1,
+      ...over,
+    });
+  const has = async (bounty: Address, solver: Signer, commitment: string, slot: number | null) =>
+    (await sim.store.entries(bounty, solver.address)).some(
+      (e) => e.commitment === commitment && (e.bountyCreatedSlot ?? null) === slot,
+    );
+  /** Two sweeps 32 slots apart, the clock paused: the earliest a deletion can come. */
+  async function sweepTwice() {
+    sim.gw.simulation.setPaused(true);
+    await sweep();
+    advanceSlots(32);
+    await sweep();
+    await sleep(50);
+  }
+  const C1 = toHex(new Uint8Array(32).fill(1));
+  const C2 = toHex(new Uint8Array(32).fill(2));
+
+  it("a created_slot other than the Bounty's: that entry goes, the one of this instance stays", async () => {
+    const { solver, made, slot } = await open();
+    await put(made.bounty, solver, { commitment: C1, bountyCreatedSlot: slot + 1 });
+    await put(made.bounty, solver, { commitment: C2, bountyCreatedSlot: slot });
+    await sweepTwice();
+    expect(await has(made.bounty, solver, C1, slot + 1)).toBe(false);
+    expect(await has(made.bounty, solver, C2, slot)).toBe(true);
+  });
+
+  it("the Bounty's refunded flag set: the entry goes although both deadlines are in the future", async () => {
+    const { solver, made, slot } = await open();
+    await put(made.bounty, solver, { commitment: C1, bountyCreatedSlot: slot });
+    await sweepTwice();
+    expect(await has(made.bounty, solver, C1, slot), "not refunded: kept").toBe(true);
+    // The program refunds only after reveal_deadline (5.3), so the flag is set on the world directly.
+    const live = sim.gw.world.bounties.get(made.bounty);
+    if (!live) throw new Error("no bounty");
+    live.refunded = true;
+    await sweepTwice();
+    expect(await has(made.bounty, solver, C1, slot)).toBe(false);
+  });
+
+  it("the finalized clock at or after reveal_deadline: the entry goes, even with a Committed Submission holding it", async () => {
+    const { solver, made, p } = await committed();
+    const entries = await sim.store.entries(made.bounty, solver.address);
+    expect(entries).toHaveLength(1);
+    await sim.gw.simulation.jumpTo(made.bounty, "reveal-deadline");
+    await sim.gw.simulation.advanceClock(60);
+    expect((await sim.gw.getSolverStatus(made.bounty, solver.address))?.submission?.state).toBe(1);
+    await sweepTwice();
+    expect(await sim.store.entries(made.bounty, solver.address)).toEqual([]);
+    expect(p.solution.length).toBe(16);
+  });
+
+  it("at or after commit_deadline, a Submission holding another commitment: the entry goes, and the one it holds stays", async () => {
+    const { solver, made } = await committed();
+    const [own] = await sim.store.entries(made.bounty, solver.address);
+    if (!own) throw new Error("no entry");
+    await put(made.bounty, solver, {
+      commitment: C1,
+      bountyCreatedSlot: own.bountyCreatedSlot ?? null,
+    });
+    await sim.gw.simulation.jumpTo(made.bounty, "reveal-opens");
+    await sweepTwice();
+    expect(await has(made.bounty, solver, C1, own.bountyCreatedSlot ?? null)).toBe(false);
+    expect(await has(made.bounty, solver, own.commitment, own.bountyCreatedSlot ?? null)).toBe(
+      true,
+    );
+  });
+
+  it("before commit_deadline, an entry with no Submission is kept however long the sweeps run", async () => {
+    const { solver, made, slot } = await open();
+    await put(made.bounty, solver, { commitment: C1, bountyCreatedSlot: slot });
+    sim.gw.simulation.setPaused(true);
+    for (let i = 0; i < 3; i++) {
+      await sweep();
+      advanceSlots(33);
+    }
+    await sweep();
+    await sleep(30);
+    expect(await has(made.bounty, solver, C1, slot)).toBe(true);
+  });
+
+  it("a close during the commit phase deletes nothing before commit_deadline", async () => {
+    const creator = await sim.signer();
+    const solver = await sim.signer();
+    const p = puzzle(2, 5);
+    const first = await createSol(sim, creator, p, { id: 88n });
+    await sim.gw.commit({ bounty: first.bounty, solution: p.solution }, { signer: solver });
+    await sim.gw.simulation.jumpTo(first.bounty, "reveal-deadline");
+    await sim.gw.closeBounty({ bounty: first.bounty }, { signer: creator });
+    const second = await createSol(sim, creator, p, { id: 88n });
+    const view = await sim.gw.getBounty(second.bounty);
+    const slot = view?.account.createdSlot ?? -1;
+    // An entry of the new instance, written before any commit: nothing holds it yet.
+    await put(second.bounty, solver, { commitment: C2, bountyCreatedSlot: slot });
+    // Closing the stale Submission of the first instance, during the new commit phase.
+    await sim.gw.closeSubmission({ bounty: second.bounty }, { signer: solver });
+    sim.gw.simulation.setPaused(false);
+    await sim.gw.simulation.advanceClock(20);
+    await sleep(200);
+    expect(await has(second.bounty, solver, C2, slot)).toBe(true);
+  });
+});
+
+describe("a Submission no longer Committed", () => {
+  it("a revealed Submission that holds no claim (state Revealed) no longer holds the entry: it goes once finalized", async () => {
+    const creator = await sim.signer();
+    const early = await sim.signer();
+    const late = await sim.signer();
+    const p = puzzle(2, 5);
+    const made = await createSol(sim, creator, p, { winners: 1 });
+    await sim.gw.commit({ bounty: made.bounty, solution: p.solution }, { signer: early });
+    await sim.gw.commit({ bounty: made.bounty, solution: p.solution }, { signer: late });
+    await sim.gw.simulation.jumpTo(made.bounty, "reveal-opens");
+    // seq 1 is not below the winner count: no claim in the same transaction, so the Submission stays.
+    const result = await sim.gw.reveal({ bounty: made.bounty }, { signer: late });
+    expect(result.claimed).toBe(false);
+    expect((await sim.gw.getSolverStatus(made.bounty, late.address))?.submission?.state).toBe(2);
+    await sim.gw.simulation.advanceClock(20);
+    await vi.waitFor(async () => expect(await kept(made.bounty, late)).toBeNull(), {
+      timeout: 5_000,
+    });
   });
 });

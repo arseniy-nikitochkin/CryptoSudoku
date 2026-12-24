@@ -1,18 +1,35 @@
 /**
- * The network switch (spec 8 "A network switch shows devnet as not yet
- * available"): devnet is shown, cannot be chosen, and says why; choosing it
- * through the module throws and changes nothing.
+ * The network switch (spec 8 "A network switch offers the simulation and the
+ * devnet preview"): both networks can be chosen, devnet is tagged as a
+ * preview and says what that means, and the choice is remembered in this
+ * browser. Nothing here sends a request: the RPC is mocked and asserted idle.
  */
 
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { getNetwork, NETWORK_OPTIONS, selectNetwork } from "../../src/features/wallet/gateway.ts";
 import { NetworkSwitch } from "../../src/layout/NetworkSwitch.tsx";
+import { installMockRpc, type MockRpc } from "../helpers/devnetRpc.ts";
 
-afterEach(cleanup);
+let rpc: MockRpc;
+beforeEach(() => {
+  rpc = installMockRpc();
+});
+afterEach(() => {
+  cleanup();
+  selectNetwork("simulation");
+  window.localStorage.clear();
+  rpc.restore();
+});
+
+function radio(value: string): HTMLInputElement {
+  const found = document.querySelector<HTMLInputElement>(`input[value=${value}]`);
+  if (!found) throw new Error(`no ${value} radio`);
+  return found;
+}
 
 describe("NetworkSwitch", () => {
-  it("shows both networks, the simulation chosen and devnet marked soon", () => {
+  it("shows both networks, the simulation chosen, and devnet selectable as a preview", () => {
     render(<NetworkSwitch />);
     const group = screen.getByRole("radiogroup", { name: "Network" });
     const radios = group.querySelectorAll<HTMLInputElement>("input[type=radio]");
@@ -21,49 +38,55 @@ describe("NetworkSwitch", () => {
     expect(simulation?.checked).toBe(true);
     expect(simulation?.disabled).toBe(false);
     expect(devnet?.checked).toBe(false);
-    expect(devnet?.disabled).toBe(true);
+    expect(devnet?.disabled).toBe(false);
     expect(group.textContent).toContain("Simulated chain");
     expect(group.textContent).toContain("Devnet");
-    expect(group.textContent).toContain("soon");
+    expect(group.textContent?.toLowerCase()).toContain("preview");
+    expect(group.textContent?.toLowerCase()).not.toContain("soon");
   });
 
-  it("devnet carries its reason, which its radio is described by", () => {
+  it("devnet carries the preview note, which its radio is described by", () => {
     render(<NetworkSwitch />);
-    const devnet = document.querySelector<HTMLInputElement>("input[value=devnet]");
-    const reasonId = devnet?.getAttribute("aria-describedby");
+    const reasonId = radio("devnet").getAttribute("aria-describedby");
     expect(reasonId).toBeTruthy();
-    const reason = document.getElementById(reasonId ?? "");
-    expect(reason?.textContent).toBe(
-      "Devnet waits for the TypeScript SDK (M7) and the devnet deployment (M8).",
-    );
+    const note = document.getElementById(reasonId ?? "")?.textContent ?? "";
+    expect(note).toContain("preview");
+    expect(note).toContain("does not act on devnet yet");
+    expect(note).toContain("nothing is sent");
     // The simulation has no such note.
-    expect(
-      document.querySelector("input[value=simulation]")?.getAttribute("aria-describedby"),
-    ).toBeNull();
+    expect(radio("simulation").getAttribute("aria-describedby")).toBeNull();
   });
 
-  it("clicking devnet does not change the network", () => {
+  it("clicking devnet selects it, remembers it, and sends nothing", () => {
     render(<NetworkSwitch />);
-    const devnet = document.querySelector<HTMLInputElement>("input[value=devnet]");
-    if (!devnet) throw new Error("no devnet radio");
-    fireEvent.click(devnet);
+    fireEvent.click(radio("devnet"));
+    expect(getNetwork()).toBe("devnet");
+    expect(radio("devnet").checked).toBe(true);
+    expect(radio("simulation").checked).toBe(false);
+    expect(window.localStorage.getItem("sudoku-bounty:network")).toBe("devnet");
+    expect(rpc.calls).toEqual([]);
+  });
+
+  it("clicking the simulation again returns to it and forgets the choice", () => {
+    render(<NetworkSwitch />);
+    fireEvent.click(radio("devnet"));
+    fireEvent.click(radio("simulation"));
     expect(getNetwork()).toBe("simulation");
-    expect(document.querySelector<HTMLInputElement>("input[value=simulation]")?.checked).toBe(true);
+    expect(radio("simulation").checked).toBe(true);
+    expect(window.localStorage.getItem("sudoku-bounty:network")).toBeNull();
   });
 });
 
 describe("selectNetwork", () => {
-  it("throws for devnet with the reason, and the network stays", () => {
-    expect(() => selectNetwork("devnet")).toThrowError(
-      "Devnet waits for the TypeScript SDK (M7) and the devnet deployment (M8).",
-    );
-    expect(getNetwork()).toBe("simulation");
+  it("selects devnet without throwing", () => {
+    expect(() => selectNetwork("devnet")).not.toThrow();
+    expect(getNetwork()).toBe("devnet");
   });
 
-  it("the options say devnet is unavailable and the simulation is", () => {
-    expect(NETWORK_OPTIONS.find((o) => o.network === "devnet")).toMatchObject({
-      available: false,
-    });
+  it("the options offer both networks, devnet as a preview that says what it is", () => {
+    const devnet = NETWORK_OPTIONS.find((o) => o.network === "devnet");
+    expect(devnet).toMatchObject({ available: true, tag: "preview" });
+    expect(devnet?.reason).toContain("does not act on devnet yet");
     expect(NETWORK_OPTIONS.find((o) => o.network === "simulation")).toMatchObject({
       available: true,
       reason: null,

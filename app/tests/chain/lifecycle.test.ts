@@ -286,17 +286,28 @@ describe("a bounty from creation to close, SOL", () => {
     const creator = await sim.signer();
     const [a, b] = [await sim.signer(), await sim.signer()];
     const p = puzzle(2, 9);
-    const made = await createSol(sim, creator, p, { winners: 1 });
+    // No givens, so that any two different solved boards are two valid solutions.
+    const made = await createSol(sim, creator, p, { winners: 1, givens: new Uint8Array(16) });
+    const other = solved(2, 10);
+    expect([...other]).not.toEqual([...p.solution]);
     expect(
       (await sim.gw.commit({ bounty: made.bounty, solution: p.solution }, { signer: a })).seq,
     ).toBe(0);
     expect(
       (await sim.gw.commit({ bounty: made.bounty, solution: p.solution }, { signer: b })).seq,
     ).toBe(1);
+    // The same solution again sends nothing and keeps its number.
     expect(
-      (await sim.gw.commit({ bounty: made.bounty, solution: p.solution }, { signer: a })).seq,
-    ).toBe(2);
+      await sim.gw.commit({ bounty: made.bounty, solution: p.solution }, { signer: a }),
+    ).toMatchObject({ seq: 0, alreadyCommitted: true, signatures: [] });
+    // Another solution replaces the commitment and takes the next number, behind every commit made since.
+    const recommit = await sim.gw.commit({ bounty: made.bounty, solution: other }, { signer: a });
+    expect(recommit).toMatchObject({ seq: 2, alreadyCommitted: false });
     await sim.gw.simulation.jumpTo(made.bounty, "reveal-opens");
+    // The earlier solution gives the earlier commitment, which the Submission no longer holds.
+    await expect(
+      sim.gw.reveal({ bounty: made.bounty, solution: p.solution }, { signer: a }),
+    ).rejects.toMatchObject({ detail: { kind: "precheck", error: "CommitmentMismatch" } });
     // b (seq 1) now beats a (seq 2) for the only prize.
     await sim.gw.reveal({ bounty: made.bounty }, { signer: b });
     await sim.gw.simulation.jumpTo(made.bounty, "reveal-deadline");

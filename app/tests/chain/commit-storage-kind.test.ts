@@ -98,7 +98,12 @@ describe("an entry that no longer matches the chain", () => {
     const s = await setup();
     await gw.commit({ bounty: s.made.bounty, solution: s.p.solution }, { signer: s.solver });
     const entry = (await store.get(s.made.bounty, s.solver.address)) as StoredSolution;
-    // Another browser re-committed: this one's entry is for another commitment.
+    // Another browser re-committed: this one holds no entry for the Submission's commitment.
+    // (Putting an entry with another commitment adds a second entry, so the matching one goes.)
+    await store.delete(s.made.bounty, s.solver.address, {
+      commitment: entry.commitment,
+      bountyCreatedSlot: entry.bountyCreatedSlot ?? null,
+    });
     await store.put({ ...entry, commitment: toHex(new Uint8Array(32).fill(1)) });
     return s;
   }

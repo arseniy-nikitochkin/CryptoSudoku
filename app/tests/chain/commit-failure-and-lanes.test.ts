@@ -7,6 +7,7 @@
  * a commit is pending the app sends no other).
  */
 
+import type { Address } from "@solana/kit";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type ChainEvent, computeCommitment, isChainError, toHex } from "../../src/chain/index.ts";
 import { boot, createSol, puzzle, type Sim } from "../helpers/sim.ts";
@@ -112,7 +113,7 @@ describe("a failed commit restores what it replaced", () => {
 });
 
 describe("a failed commit removes only its own entry", () => {
-  /** Cancels the commit once its solution is stored, optionally writing `foreign` first. */
+  /** Cancels the commit once its solution is stored, optionally running `onStored` first. */
   function cancelAfterStoring(onStored?: () => void): AbortController {
     const controller = new AbortController();
     const off = sim.gw.subscribe((e) => {
@@ -124,15 +125,31 @@ describe("a failed commit removes only its own entry", () => {
     });
     return controller;
   }
+  const createdSlotOf = async (bounty: Address) => {
+    const view = await sim.gw.getBounty(bounty);
+    if (!view) throw new Error("no bounty");
+    return view.account.createdSlot;
+  };
+  const hasEntry = async (
+    bounty: Address,
+    solver: Address,
+    commitment: string,
+    slot: number | null,
+  ) => {
+    const found = await sim.store.get(bounty, solver, { commitment, bountyCreatedSlot: slot });
+    return found !== null && (found.bountyCreatedSlot ?? null) === slot ? found : null;
+  };
 
-  it("an entry another writer put meanwhile (same key, other commitment) is left alone", async () => {
-    const { solver, made } = await afterFirstCommit();
+  it("an entry with another identity put meanwhile is left alone, and so is the earlier one; its own goes", async () => {
+    const { solver, made, first } = await afterFirstCommit();
+    const slot = await createdSlotOf(made.bounty);
     const foreign = {
       bounty: made.bounty,
       solver: solver.address,
       boxSide: 2 as const,
       solution: filler(),
       commitment: toHex(new Uint8Array(32).fill(0xee)),
+      bountyCreatedSlot: slot,
       storedAt: 123,
     };
     const controller = cancelAfterStoring(() => {
@@ -144,14 +161,18 @@ describe("a failed commit removes only its own entry", () => {
         { signer: solver, unchecked: true, signal: controller.signal },
       ),
     ).rejects.toMatchObject({ detail: { kind: "cancelled" } });
-    const after = await sim.store.get(made.bounty, solver.address);
-    expect(after?.commitment).toBe(foreign.commitment);
-    expect(after?.storedAt).toBe(123);
+    const kept = await hasEntry(made.bounty, solver.address, foreign.commitment, slot);
+    expect(kept?.storedAt).toBe(123);
+    expect(
+      await hasEntry(made.bounty, solver.address, toHex(first.commitment), slot),
+    ).not.toBeNull();
+    const own = toHex(await computeCommitment(made.bounty, solver.address, filler()));
+    expect(await hasEntry(made.bounty, solver.address, own, slot)).toBeNull();
   });
 
-  it("an entry with the same commitment but another storedAt is not its own", async () => {
+  it("the same commitment recorded for another bounty instance is a different entry and is left alone", async () => {
     const { solver, made } = await afterFirstCommit();
-    // The commitment this commit will make; another writer stores the same one, at another time.
+    const slot = await createdSlotOf(made.bounty);
     const ownCommitment = toHex(await computeCommitment(made.bounty, solver.address, filler()));
     const other = {
       bounty: made.bounty,
@@ -159,6 +180,7 @@ describe("a failed commit removes only its own entry", () => {
       boxSide: 2 as const,
       solution: filler(),
       commitment: ownCommitment,
+      bountyCreatedSlot: slot + 1,
       storedAt: 1,
     };
     const controller = cancelAfterStoring(() => {
@@ -170,30 +192,135 @@ describe("a failed commit removes only its own entry", () => {
         { signer: solver, unchecked: true, signal: controller.signal },
       ),
     ).rejects.toMatchObject({ detail: { kind: "cancelled" } });
-    // Neither removed nor replaced by the entry the failed commit had replaced.
-    const after = await sim.store.get(made.bounty, solver.address);
-    expect(after?.commitment).toBe(ownCommitment);
-    expect(after?.storedAt).toBe(1);
+    expect((await hasEntry(made.bounty, solver.address, ownCommitment, slot + 1))?.storedAt).toBe(
+      1,
+    );
+    expect(await hasEntry(made.bounty, solver.address, ownCommitment, slot)).toBeNull();
   });
 
-  it("when the chain already holds its commitment, the entry stays and nothing older is put back", async () => {
+  it("an entry with the same identity that existed before the commit is kept", async () => {
+    const { solver, made } = await afterFirstCommit();
+    const slot = await createdSlotOf(made.bounty);
+    const ownCommitment = toHex(await computeCommitment(made.bounty, solver.address, filler()));
+    await sim.store.put({
+      bounty: made.bounty,
+      solver: solver.address,
+      boxSide: 2,
+      solution: filler(),
+      commitment: ownCommitment,
+      bountyCreatedSlot: slot,
+      storedAt: 1,
+    });
+    const controller = cancelAfterStoring();
+    await expect(
+      sim.gw.commit(
+        { bounty: made.bounty, solution: filler() },
+        { signer: solver, unchecked: true, signal: controller.signal },
+      ),
+    ).rejects.toMatchObject({ detail: { kind: "cancelled" } });
+    // Kept, and still the earlier copy: a write never replaces an entry of its identity.
+    expect((await hasEntry(made.bounty, solver.address, ownCommitment, slot))?.storedAt).toBe(1);
+  });
+
+  it("when the chain already holds its commitment, the entry stays", async () => {
     const { solver, made, p, first } = await afterFirstCommit();
-    // Make the replaced entry recognisable: it is older than any new one.
-    const old = await sim.store.get(made.bounty, solver.address);
-    if (!old) throw new Error("missing entry");
-    await sim.store.put({ ...old, storedAt: 1 });
-    // The same solution again: the same commitment as on chain. Cancel it after it stored.
+    const slot = await createdSlotOf(made.bounty);
+    // Another browser committed it: this one has no entry. The guard is skipped to send the same commit.
+    await sim.store.delete(made.bounty, solver.address, {
+      commitment: toHex(first.commitment),
+      bountyCreatedSlot: slot,
+    });
     const controller = cancelAfterStoring();
     await expect(
       sim.gw.commit(
         { bounty: made.bounty, solution: p.solution },
-        { signer: solver, signal: controller.signal },
+        { signer: solver, unchecked: true, signal: controller.signal },
       ),
     ).rejects.toMatchObject({ detail: { kind: "cancelled" } });
-    const after = await sim.store.get(made.bounty, solver.address);
-    expect(after?.commitment).toBe(toHex(first.commitment));
-    // Its own entry stayed (storedAt is the new commit's, not the older 1).
-    expect(after?.storedAt).toBeGreaterThan(1);
+    expect(
+      await hasEntry(made.bounty, solver.address, toHex(first.commitment), slot),
+    ).not.toBeNull();
+  });
+});
+
+describe("an identical commit sends nothing", () => {
+  it("resolves with alreadyCommitted, no transaction, the same sequence number, and keeps one entry", async () => {
+    const { solver, made, p, first } = await afterFirstCommit();
+    const from = sim.events.length;
+    const again = await sim.gw.commit(
+      { bounty: made.bounty, solution: p.solution },
+      { signer: solver },
+    );
+    expect(again.alreadyCommitted).toBe(true);
+    expect(again.seq).toBe(first.seq);
+    expect(again.signatures).toEqual([]);
+    const events = sim.events.slice(from);
+    expect(events.some((e) => e.type === "tx.built")).toBe(false);
+    expect((await sim.gw.getBountyStatus(made.bounty))?.commits).toBe(1);
+    expect(await sim.store.entries(made.bounty, solver.address)).toHaveLength(1);
+  });
+});
+
+describe("one commit at a time per bounty and signer (spec 8)", () => {
+  it("a second commit while one is pending is refused with commit-pending, sends nothing, and the first lands", async () => {
+    const creator = await sim.signer();
+    const solver = await sim.signer();
+    const p = puzzle(2, 5);
+    const made = await createSol(sim, creator, p);
+    const from = sim.events.length;
+    const a = sim.gw.commit({ bounty: made.bounty, solution: p.solution }, { signer: solver });
+    const b = sim.gw.commit({ bounty: made.bounty, solution: p.solution }, { signer: solver });
+    const refused = await b.then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(isChainError(refused) && refused.detail).toEqual({
+      kind: "commit-pending",
+      bounty: made.bounty,
+      solver: solver.address,
+    });
+    const first = await a;
+    expect(first.seq).toBe(0);
+    const events = sim.events.slice(from);
+    expect(events.filter((e) => e.type === "tx.built")).toHaveLength(1);
+    expect(events.filter((e) => e.type === "operation.started")).toHaveLength(1);
+    expect((await sim.gw.getBountyStatus(made.bounty))?.commits).toBe(1);
+    // Once the first is over, a commit is accepted again.
+    await expect(
+      sim.gw.commit({ bounty: made.bounty, solution: p.solution }, { signer: solver }),
+    ).resolves.toMatchObject({ alreadyCommitted: true });
+  });
+
+  it("a commit after a failed one is accepted: the pending mark goes with the failure", async () => {
+    const creator = await sim.signer();
+    const solver = await sim.signer();
+    const p = puzzle(2, 5);
+    const made = await createSol(sim, creator, p);
+    await expect(
+      sim.gw.commit(
+        { bounty: made.bounty, solution: new Uint8Array(16).fill(1) },
+        { signer: solver },
+      ),
+    ).rejects.toMatchObject({ detail: { kind: "precheck", error: "InvalidSolution" } });
+    await expect(
+      sim.gw.commit({ bounty: made.bounty, solution: p.solution }, { signer: solver }),
+    ).resolves.toMatchObject({ seq: 0 });
+  });
+
+  it("the same signer committing on another bounty, or another signer on this one, is not refused", async () => {
+    const creator = await sim.signer();
+    const s1 = await sim.signer();
+    const s2 = await sim.signer();
+    const p = puzzle(2, 5);
+    const one = await createSol(sim, creator, p);
+    const two = await createSol(sim, creator, p);
+    await expect(
+      Promise.all([
+        sim.gw.commit({ bounty: one.bounty, solution: p.solution }, { signer: s1 }),
+        sim.gw.commit({ bounty: two.bounty, solution: p.solution }, { signer: s1 }),
+        sim.gw.commit({ bounty: one.bounty, solution: p.solution }, { signer: s2 }),
+      ]),
+    ).resolves.toHaveLength(3);
   });
 });
 
@@ -203,17 +330,28 @@ describe("actions on one bounty by one signer run one at a time, in call order",
       .filter((e) => e.type === "operation.started" && e.operation.kind === kind)
       .map((e) => e.operationId);
 
-  it("the second commit starts its first step after the first operation finished", async () => {
+  it("an action queued behind a commit starts its first step after the commit finished", async () => {
     const creator = await sim.signer();
     const solver = await sim.signer();
     const p = puzzle(2, 5);
     const made = await createSol(sim, creator, p);
     const from = sim.events.length;
     const a = sim.gw.commit({ bounty: made.bounty, solution: p.solution }, { signer: solver });
-    const b = sim.gw.commit({ bounty: made.bounty, solution: p.solution }, { signer: solver });
-    const [ra, rb] = await Promise.all([a, b]);
+    // A reveal reads the Submission the commit creates: begun first, it would not find one.
+    const b = sim.gw.reveal({ bounty: made.bounty }, { signer: solver });
+    const failed = b.then(
+      () => null,
+      (e: unknown) => e,
+    );
+    const ra = await a;
+    const caught = await failed;
+    expect(isChainError(caught) && caught.detail).toMatchObject({
+      kind: "precheck",
+      error: "RevealNotOpen",
+    });
     const events = sim.events.slice(from);
-    const [idA, idB] = ids(events, "commit");
+    const idA = ids(events, "commit")[0];
+    const idB = ids(events, "reveal")[0];
     expect(idA).toBeDefined();
     expect(idB).toBeDefined();
     const aFinished = events.findIndex(
@@ -222,8 +360,7 @@ describe("actions on one bounty by one signer run one at a time, in call order",
     const bFirstStep = events.findIndex((e) => e.type === "step.started" && e.operationId === idB);
     expect(aFinished).toBeGreaterThan(-1);
     expect(bFirstStep).toBeGreaterThan(aFinished);
-    // In call order: the first call took the earlier sequence number.
-    expect(ra.seq).toBeLessThan(rb.seq);
+    expect(ra.seq).toBe(0);
   });
 
   it("two signers do not wait for each other", async () => {
@@ -276,10 +413,7 @@ describe("actions on one bounty by one signer run one at a time, in call order",
     const from = sim.events.length;
     const controller = new AbortController();
     const a = sim.gw.commit({ bounty: made.bounty, solution: p.solution }, { signer: solver });
-    const b = sim.gw.commit(
-      { bounty: made.bounty, solution: p.solution },
-      { signer: solver, signal: controller.signal },
-    );
+    const b = sim.gw.reveal({ bounty: made.bounty }, { signer: solver, signal: controller.signal });
     const failed = b.then(
       () => null,
       (e: unknown) => e,
@@ -291,13 +425,51 @@ describe("actions on one bounty by one signer run one at a time, in call order",
     expect(result.seq).toBe(0);
 
     const events = sim.events.slice(from);
-    const [, idB] = ids(events, "commit");
+    const idB = ids(events, "reveal")[0];
+    expect(idB).toBeDefined();
     expect(events.some((e) => e.type === "step.started" && e.operationId === idB)).toBe(false);
     expect(events.some((e) => e.type === "tx.built" && e.operationId === idB)).toBe(false);
     expect(
       events.find((e) => e.type === "operation.finished" && e.operationId === idB),
     ).toMatchObject({ outcome: "cancelled" });
-    // Only one commit landed.
     expect((await sim.gw.getBountyStatus(made.bounty))?.commits).toBe(1);
+  });
+
+  it("cancelling a queued action does not let the next start alongside the running one", async () => {
+    const creator = await sim.signer();
+    const solver = await sim.signer();
+    const p = puzzle(2, 5);
+    const made = await createSol(sim, creator, p);
+    const from = sim.events.length;
+    const controller = new AbortController();
+    const a = sim.gw.commit({ bounty: made.bounty, solution: p.solution }, { signer: solver });
+    const b = sim.gw.reveal({ bounty: made.bounty }, { signer: solver, signal: controller.signal });
+    const c = sim.gw.reveal({ bounty: made.bounty }, { signer: solver });
+    const bFailed = b.then(
+      () => null,
+      (e: unknown) => e,
+    );
+    const cFailed = c.then(
+      () => null,
+      (e: unknown) => e,
+    );
+    controller.abort();
+    expect(isChainError(await bFailed) && (await bFailed)).toMatchObject({
+      detail: { kind: "cancelled" },
+    });
+    await a;
+    // c ran after a, found the Submission it made, and met the closed window of the reveal.
+    expect(isChainError(await cFailed) && (await cFailed)).toMatchObject({
+      detail: { kind: "precheck", error: "RevealNotOpen" },
+    });
+    const events = sim.events.slice(from);
+    const idA = ids(events, "commit")[0];
+    const idC = ids(events, "reveal")[1];
+    const aFinished = events.findIndex(
+      (e) => e.type === "operation.finished" && e.operationId === idA,
+    );
+    const cFirstStep = events.findIndex((e) => e.type === "step.started" && e.operationId === idC);
+    expect(aFinished).toBeGreaterThan(-1);
+    expect(cFirstStep).toBeGreaterThan(aFinished);
   });
 });

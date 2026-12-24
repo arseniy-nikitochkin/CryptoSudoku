@@ -87,7 +87,17 @@ let storage: FakeStorage;
 let store: SolutionStore;
 
 /** The one storage key that holds an entry. */
-function keyOf(bounty: Address, solver: Address): string {
+function keyOf(
+  bounty: Address,
+  solver: Address,
+  commitment: string = entry().commitment,
+  slot: number | null = null,
+): string {
+  return `sudoku-bounty/solution/v2/test/${bounty}/${solver}/${commitment}/${slot ?? "-"}`;
+}
+
+/** The earlier format, one entry per bounty and solver, which the store still reads. */
+function legacyKeyOf(bounty: Address, solver: Address): string {
   return `sudoku-bounty/solution/v1/test/${bounty}/${solver}`;
 }
 
@@ -113,7 +123,10 @@ describe("where an entry is kept", () => {
     expect(await store.where(BOUNTY_A, SOLVER)).toBe("local-storage");
     expect(store.kind()).toBe("memory");
     storage.failSet = false;
+    // The same identity again does not write, so kind() keeps what the last write said.
     await store.put(entry());
+    expect(store.kind()).toBe("memory");
+    await store.put(entry({ commitment: toHex(new Uint8Array(32).fill(8)) }));
     expect(store.kind()).toBe("local-storage");
   });
 
@@ -124,6 +137,13 @@ describe("where an entry is kept", () => {
     await bare.put(entry());
     expect(await bare.where(BOUNTY_A, SOLVER)).toBe("memory");
     expect((await bare.get(BOUNTY_A, SOLVER))?.commitment).toBe(entry().commitment);
+  });
+
+  it("the memory store keeps the first copy when the same identity is put again", async () => {
+    const memory = createMemorySolutionStore({ namespace: "test" });
+    expect(await memory.put(entry({ storedAt: 1 }))).toEqual({ storage: "memory", created: true });
+    expect(await memory.put(entry({ storedAt: 2 }))).toEqual({ storage: "memory", created: false });
+    expect((await memory.get(BOUNTY_A, SOLVER))?.storedAt).toBe(1);
   });
 
   it("the memory store reports memory", async () => {
@@ -155,19 +175,86 @@ describe("after a refused write", () => {
     expect(await store.list(SOLVER)).toEqual([]);
   });
 
-  it("a refused overwrite removes the stale stored copy, so a reload cannot read it", async () => {
-    await store.put(entry({ commitment: toHex(new Uint8Array(32).fill(1)) }));
+  it("a refused write leaves the earlier copy in place, so a reload still reads it (spec 8)", async () => {
+    const earlier = entry({ commitment: toHex(new Uint8Array(32).fill(1)) });
+    await store.put(earlier);
     storage.failSet = true;
     const newer = entry({ commitment: toHex(new Uint8Array(32).fill(2)), storedAt: 5_000 });
-    await store.put(newer);
-    // This page reads the newer one from memory.
+    expect((await store.put(newer)).storage).toBe("memory");
+    // This page reads the newer one from memory, and both are kept.
     expect((await store.get(BOUNTY_A, SOLVER))?.commitment).toBe(newer.commitment);
-    // The stale copy is gone from storage.
-    expect(storage.map.has(keyOf(BOUNTY_A, SOLVER))).toBe(false);
-    // A reload: memory is gone, storage is read afresh. The stale copy must not come back.
+    expect((await store.entries(BOUNTY_A, SOLVER)).map((e) => e.commitment)).toEqual([
+      newer.commitment,
+      earlier.commitment,
+    ]);
+    // The earlier copy is still in storage.
+    expect(storage.map.has(keyOf(BOUNTY_A, SOLVER, earlier.commitment))).toBe(true);
+    // A reload: memory is gone, and the earlier copy is read.
     storage.failSet = false;
     const reloaded = createBrowserSolutionStore({ namespace: "test" });
-    expect(await reloaded.get(BOUNTY_A, SOLVER)).toBeNull();
+    expect((await reloaded.get(BOUNTY_A, SOLVER))?.commitment).toBe(earlier.commitment);
+  });
+
+  it("putting the same identity again writes nothing and keeps the first copy", async () => {
+    const first = entry({ storedAt: 1_000 });
+    expect(await store.put(first)).toEqual({ storage: "local-storage", created: true });
+    const before = storage.map.get(keyOf(BOUNTY_A, SOLVER));
+    expect(await store.put(entry({ storedAt: 9_000 }))).toEqual({
+      storage: "local-storage",
+      created: false,
+    });
+    expect(storage.map.get(keyOf(BOUNTY_A, SOLVER))).toBe(before);
+    expect((await store.get(BOUNTY_A, SOLVER))?.storedAt).toBe(1_000);
+  });
+
+  it("an entry with another commitment or another created_slot is a second entry, never an overwrite", async () => {
+    const a = entry({ bountyCreatedSlot: 10 });
+    const otherCommitment = entry({
+      bountyCreatedSlot: 10,
+      commitment: toHex(new Uint8Array(32).fill(2)),
+      storedAt: 2_000,
+    });
+    const otherSlot = entry({ bountyCreatedSlot: 11, storedAt: 3_000 });
+    for (const e of [a, otherCommitment, otherSlot])
+      expect((await store.put(e)).created).toBe(true);
+    expect(await store.entries(BOUNTY_A, SOLVER)).toHaveLength(3);
+    const id = { commitment: a.commitment, bountyCreatedSlot: 10 };
+    expect((await store.get(BOUNTY_A, SOLVER, id))?.storedAt).toBe(1_000);
+    expect(
+      (await store.get(BOUNTY_A, SOLVER, { commitment: a.commitment, bountyCreatedSlot: 11 }))
+        ?.storedAt,
+    ).toBe(3_000);
+    expect(
+      (
+        await store.get(BOUNTY_A, SOLVER, {
+          commitment: otherCommitment.commitment,
+          bountyCreatedSlot: 10,
+        })
+      )?.storedAt,
+    ).toBe(2_000);
+    // Deleting one identity deletes only it.
+    await store.delete(BOUNTY_A, SOLVER, id);
+    expect((await store.entries(BOUNTY_A, SOLVER)).map((e) => e.storedAt)).toEqual([3_000, 2_000]);
+  });
+
+  it("an entry kept by the earlier version (v1) is still read, as one without a recorded slot", async () => {
+    const old = entry({ storedAt: 500 });
+    storage.map.set(legacyKeyOf(BOUNTY_A, SOLVER), planted(old));
+    const read = await store.get(BOUNTY_A, SOLVER, {
+      commitment: old.commitment,
+      bountyCreatedSlot: 77,
+    });
+    expect(read?.commitment).toBe(old.commitment);
+    expect(read?.bountyCreatedSlot ?? null).toBeNull();
+    expect([...(read?.solution ?? [])]).toEqual([...old.solution]);
+    expect((await store.list(SOLVER)).map((e) => e.storedAt)).toEqual([500]);
+    // Another commitment is not matched by it.
+    expect(
+      await store.get(BOUNTY_A, SOLVER, {
+        commitment: toHex(new Uint8Array(32).fill(9)),
+        bountyCreatedSlot: 77,
+      }),
+    ).toBeNull();
   });
 
   it("a write that succeeds again drops the memory copy it supersedes", async () => {
@@ -262,6 +349,7 @@ describe("a storage that throws", () => {
     storage.failRemove = true;
     await expect(store.delete(BOUNTY_A, SOLVER)).resolves.toBeUndefined();
     expect(storage.map.has(keyOf(BOUNTY_A, SOLVER))).toBe(true);
+    expect((await store.get(BOUNTY_A, SOLVER))?.commitment).toBe(entry().commitment);
   });
 });
 
@@ -276,5 +364,35 @@ describe("namespaces and owners", () => {
     expect(await store.list(SOLVER)).toEqual([]);
     expect(await store.list(OTHER_SOLVER)).toEqual([]);
     expect((await elsewhere.list(SOLVER)).map((e) => e.bounty)).toEqual([BOUNTY_B]);
+  });
+});
+
+describe("asking the browser to keep its storage (spec 8)", () => {
+  it("navigator.storage.persist() is requested once, by the first write", async () => {
+    vi.resetModules();
+    const persist = vi.fn(async () => true);
+    vi.stubGlobal("navigator", { storage: { persist } });
+    const fresh = await import("../../src/chain/solution-store.ts");
+    const fresher = fresh.createBrowserSolutionStore({ namespace: "test" });
+    expect(persist).not.toHaveBeenCalled();
+    await fresher.put(entry());
+    expect(persist).toHaveBeenCalledTimes(1);
+    await fresher.put(entry({ commitment: toHex(new Uint8Array(32).fill(3)) }));
+    expect(persist).toHaveBeenCalledTimes(1);
+  });
+
+  it("a refusal of persist() or a missing StorageManager does not stop the write", async () => {
+    vi.resetModules();
+    vi.stubGlobal("navigator", {
+      storage: {
+        persist: async () => {
+          throw new Error("denied");
+        },
+      },
+    });
+    const fresh = await import("../../src/chain/solution-store.ts");
+    const s = fresh.createBrowserSolutionStore({ namespace: "test" });
+    expect(await s.put(entry())).toEqual({ storage: "local-storage", created: true });
+    expect(await s.where(BOUNTY_A, SOLVER)).toBe("local-storage");
   });
 });
