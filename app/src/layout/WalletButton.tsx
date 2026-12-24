@@ -1,4 +1,5 @@
 import { Suspense, useState } from "react";
+import { useFunding } from "../features/devnet/funding.ts";
 import { chainChunk } from "../features/wallet/gateway.ts";
 import { useSignerState } from "../features/wallet/signer.ts";
 import { cn } from "../lib/cn.ts";
@@ -15,11 +16,16 @@ const warmWalletMenu = preloadable(() => Promise.all([WalletMenu.preload(), chai
 
 /**
  * The account button (spec 8 "Wallet"): "Connect" until an account is chosen,
- * then its short address. It opens the account menu. It has one width in every
- * state, so the server's placeholder and the real button are the same size.
+ * then its short address. A wallet remembered from an earlier visit shows as
+ * "Connect" too, until it is connected again. On devnet its dot turns to the
+ * warning tone while the account cannot pay for a commit. It opens the account
+ * menu. It has one width in every state, so the server's placeholder and the
+ * real button are the same size.
  */
 export function WalletButton({ block = false }: { block?: boolean }) {
   const { signer } = useSignerState();
+  const funding = useFunding();
+  const short = funding.status === "known" && funding.short && funding.address === signer?.address;
   const [open, setOpen] = useState(false);
   const [opened, setOpened] = useState(false);
   usePreloadOnIdle(warmWalletMenu);
@@ -34,7 +40,13 @@ export function WalletButton({ block = false }: { block?: boolean }) {
         aria-expanded={open}
         data-signer={signer?.address}
         className={cn(!block && "w-36")}
-        icon={signer ? <Dot className="bg-success" /> : <IconWallet size={16} />}
+        icon={
+          signer ? (
+            <Dot className={short ? "bg-warning" : "bg-success"} />
+          ) : (
+            <IconWallet size={16} />
+          )
+        }
         {...intentHandlers(warmWalletMenu)}
         onClick={() => {
           setOpened(true);
@@ -44,6 +56,7 @@ export function WalletButton({ block = false }: { block?: boolean }) {
         <span className={cn(signer && "tabular font-mono")}>
           {signer ? shortenAddress(signer.address, 4) : "Connect"}
         </span>
+        {short ? <span className="sr-only">, needs devnet SOL</span> : null}
       </Button>
       {opened ? (
         <Suspense fallback={null}>

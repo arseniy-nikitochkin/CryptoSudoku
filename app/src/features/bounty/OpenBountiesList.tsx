@@ -3,6 +3,8 @@ import type { BoxSide } from "../../sudoku/board.ts";
 import { ButtonLink } from "../../ui/Button.tsx";
 import { EmptyState } from "../../ui/EmptyState.tsx";
 import { Loading } from "../../ui/Skeleton.tsx";
+import { NotActingState } from "../devnet/NotActingState.tsx";
+import { useNetwork } from "../wallet/gateway.ts";
 import { BountyCard } from "./BountyCard.tsx";
 import { ErrorState } from "./ErrorState.tsx";
 import { useBounties } from "./hooks.ts";
@@ -12,10 +14,13 @@ const GRID = "grid gap-4 @2xl/main:grid-cols-2 @5xl/main:grid-cols-3";
 
 /**
  * The bounties taking commits, as cards. The server renders the skeletons; the
- * browser reads the chain and replaces them at the same size.
+ * browser reads the chain and replaces them at the same size. In the devnet
+ * preview nothing is listed, and the list says why (spec 8).
  */
 export function OpenBountiesList({ boxSide }: { boxSide: BoxSide | undefined }) {
   const query = useBounties(boxSide);
+  const network = useNetwork();
+  if (network === "devnet") return <NotActingState name="bounties" />;
   if (query.error) {
     return (
       <ErrorState

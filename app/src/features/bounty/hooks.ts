@@ -16,6 +16,11 @@ import { loadGateway, useGatewayState } from "../wallet/gateway.ts";
  * a chain operation finishes or the clock moves, and when the clock crosses a
  * time the data depends on (a deadline). Refetches are throttled. The server
  * renders `undefined`, which screens show as skeletons at their final size.
+ *
+ * A query's key is scoped by the network of the gateway it reads, so one
+ * network's data never shows on another: after a network change the old
+ * data no longer matches, and the screen shows its skeleton until the new
+ * network's gateway has answered.
  */
 
 /** Shortest time between two refetches of one query, in ms. */
@@ -51,6 +56,8 @@ export function useChainQuery<T>(
   options: QueryOptions<T> = {},
 ): Query<T> {
   const { gateway, error: gatewayError } = useGatewayState();
+  // While no gateway is there, as during a network change, no earlier data matches.
+  const scoped = key === null ? null : `${gateway ? gateway.network : "none"}:${key}`;
   const [state, setState] = useState<QueryState<T>>({ key: null, data: undefined, error: null });
   // Bumped by retry(), to run the reading effect again.
   const [attempt, setAttempt] = useState(0);
@@ -59,7 +66,7 @@ export function useChainQuery<T>(
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `attempt` is not read; a change of it is retry(), which reads again
   useEffect(() => {
-    if (!gateway || key === null) return;
+    if (!gateway || scoped === null) return;
     let alive = true;
     let timer: number | undefined;
     let running = false;
@@ -86,12 +93,12 @@ export function useChainQuery<T>(
             seenUnix = clock.unixTimestamp;
             seenFinal = clock.finalizedUnixTimestamp;
             boundaries = boundariesOf(data);
-            setState({ key, data, error: null });
+            setState({ key: scoped, data, error: null });
           } catch (error) {
             if (!alive) return;
             setState((previous) => ({
-              key,
-              data: previous.key === key ? previous.data : undefined,
+              key: scoped,
+              data: previous.key === scoped ? previous.data : undefined,
               error,
             }));
           }
@@ -131,9 +138,9 @@ export function useChainQuery<T>(
       offClock();
       offChanges();
     };
-  }, [gateway, key, attempt]);
+  }, [gateway, scoped, attempt]);
 
-  const current = state.key === key ? state : null;
+  const current = state.key === scoped ? state : null;
   const retry = () => {
     setState((previous) => ({ ...previous, error: null }));
     if (!gateway) {

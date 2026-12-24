@@ -1,13 +1,14 @@
 import { useSyncExternalStore } from "react";
 import type { ChainGateway } from "../../chain/gateway.ts";
 import type { ChainClock } from "../../chain/types.ts";
-import { whenGatewayLoaded } from "./gateway.ts";
+import { subscribeNetwork, whenGatewayLoaded } from "./gateway.ts";
 
 /*
  * The chain's clock as a store (spec 7.2 "Chain time, not local time"). Countdowns
  * read the chain's unix time, never the local one. The store listens to the
  * gateway's clock only while a component uses it, and tells its readers at most
- * four times a second, and only when the whole second changed.
+ * four times a second, and only when the whole second changed. When the network
+ * changes it forgets the old network's time and follows the new gateway.
  */
 
 const listeners = new Set<() => void>();
@@ -16,6 +17,7 @@ let attached: ChainGateway | null = null;
 let detach: (() => void) | null = null;
 let timer: number | undefined;
 let pendingNow: number | null = null;
+let offNetwork: (() => void) | null = null;
 
 const NOTIFY_MS = 250;
 
@@ -66,12 +68,27 @@ function release() {
   now = null;
 }
 
+/** The network changed: the old time is not this network's, so drop it and follow the new gateway. */
+function follow() {
+  const hadTime = now !== null;
+  release();
+  if (hadTime) emit();
+  whenGatewayLoaded(attach);
+}
+
 function subscribe(listener: () => void) {
   listeners.add(listener);
-  if (listeners.size === 1) whenGatewayLoaded(attach);
+  if (listeners.size === 1) {
+    offNetwork = subscribeNetwork(follow);
+    whenGatewayLoaded(attach);
+  }
   return () => {
     listeners.delete(listener);
-    if (listeners.size === 0) release();
+    if (listeners.size === 0) {
+      offNetwork?.();
+      offNetwork = null;
+      release();
+    }
   };
 }
 

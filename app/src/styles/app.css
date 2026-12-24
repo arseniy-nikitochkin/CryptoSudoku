@@ -529,3 +529,56 @@
     animation-delay: 0s;
   }
 }
+
+/* --- devnet: the no-SOL banner --- */
+
+/*
+ * The banner folds open and shut by its grid row, from nothing to its height,
+ * and fades with it; the frame settles from a few pixels above. Under reduced
+ * motion it only fades: the row changes at once when opening, and after the
+ * fade when closing.
+ */
+.funding-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows var(--dur-slow) var(--ease-out),
+    opacity var(--dur-gentle) var(--ease-out);
+}
+
+.funding-collapse[data-open] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.funding-collapse > * {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.funding-collapse .funding-frame {
+  translate: 0 calc(var(--motion-shift) * -1);
+  transition:
+    translate var(--dur-slow) var(--ease-out),
+    background-color var(--dur-gentle) var(--ease-out),
+    border-color var(--dur-gentle) var(--ease-out);
+}
+
+.funding-collapse[data-open] .funding-frame {
+  translate: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .funding-collapse {
+    transition:
+      opacity var(--dur-base) var(--ease-out),
+      grid-template-rows 0s linear var(--dur-base);
+  }
+
+  .funding-collapse[data-open] {
+    transition:
+      opacity var(--dur-base) var(--ease-out),
+      grid-template-rows 0s;
+  }
+}

@@ -10,7 +10,9 @@ import {
   PreviewMark,
 } from "../../features/bounty/present.tsx";
 import { SignerGate } from "../../features/bounty/SignerGate.tsx";
+import { NotActingState } from "../../features/devnet/NotActingState.tsx";
 import { useChainNow } from "../../features/wallet/chainClock.ts";
+import { useNetwork } from "../../features/wallet/gateway.ts";
 import { useSignerState } from "../../features/wallet/signer.ts";
 import { formatBoardSize, shortenAddress } from "../../lib/format.ts";
 import { ButtonLink } from "../../ui/Button.tsx";
@@ -71,6 +73,8 @@ function Row({ view }: { view: BountyView }) {
 export function MyBountiesList() {
   const { signer, restored } = useSignerState();
   const query = useMyBounties(signer?.address ?? null);
+  const network = useNetwork();
+  if (network === "devnet") return <NotActingState name="my-bounties" what="Your bounties" />;
   if (restored && !signer) return <SignerGate action="see the bounties you created" fill />;
   if (query.error) {
     return (

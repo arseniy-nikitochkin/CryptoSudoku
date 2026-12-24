@@ -1,5 +1,6 @@
 import { useRouter } from "@tanstack/react-router";
 import { type ReactNode, useEffect } from "react";
+import { NoSolBanner } from "../features/devnet/NoSolBanner.tsx";
 import { usePreloadOnIdle } from "../lib/preload.ts";
 import { installStaleBuildReload } from "../lib/staleBuild.ts";
 import { ActivityDockFloating, ActivityDockPanel, ActivityPanel } from "./ActivityDock.tsx";
@@ -10,8 +11,9 @@ import { SimulatedBanner } from "./SimulatedBanner.tsx";
 import { TabBar } from "./TabBar.tsx";
 
 /**
- * The page frame: the simulated-chain marker, the header, the main column, the
- * footer, the activity dock and, on small screens, the tab bar. The main
+ * The page frame: the network marker (simulated chain or devnet preview), the
+ * header, the no-SOL banner under it on devnet, the main column, the footer,
+ * the activity dock and, on small screens, the tab bar. The main
  * element is a size container named "main": page layouts respond to its width,
  * which shrinks when the dock is open.
  */
@@ -37,6 +39,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <div className="flex min-h-dvh min-w-0 flex-col pb-[calc(var(--tabbar-h)+env(safe-area-inset-bottom))] lg:pb-0">
           <SimulatedBanner />
           <Header />
+          <NoSolBanner />
           <main id="main" tabIndex={-1} className="@container/main flex-1 outline-none">
             {children}
           </main>
