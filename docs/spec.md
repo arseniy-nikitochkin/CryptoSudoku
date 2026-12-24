@@ -708,6 +708,8 @@ The stubs show the figures of 15.4, 15.5 and 15.7 as estimates, not measurements
 **Creator mode.**
 
 - A form for the board, the asset, the prize per winner, the winner count and the schedule. The board can be typed or pasted.
+- A check when the creator presses Create, before the wallet is asked to sign, or, on the simulation, before the action runs. A board that fails the givens check (5.5) is refused. Otherwise the in-browser solver solves it; a board the form generated and the creator did not edit counts as solved. If the board has no solution, the no-solution warning below is shown, and Create stays disabled until the creator ticks a box stating that nobody can win this bounty. With the box ticked, Create proceeds for that board; any edit to the board clears the box. If the solver stops after 10 seconds without a result, the warning says that this was not checked, and Create stays available.
+- The cancellation warning below, visible in the form whenever it is open, beside the total the creator will deposit.
 - A list of the creator's bounties with phase, commits so far, winners so far and time left.
 - A close action: it refunds unwon prizes after the reveal deadline and closes the bounty once every winner is paid. Unpaid winners can be paid from here.
 
@@ -715,6 +717,7 @@ The stubs show the figures of 15.4, 15.5 and 15.7 as estimates, not measurements
 
 - A list of bounties in the commit phase, with prize, board size, time left and number of commits already made.
 - A board to fill in, checked in the browser before anything is sent.
+- A guard on committing again. It applies when the connected wallet already has a Submission on this bounty in state `Committed` whose `bounty_created_slot` equals the bounty's `created_slot`; a Submission left from an earlier bounty at the same address counts as none. If the board gives the same commitment as that Submission, the app sends nothing, stores the solution in this browser as for a commit (7.2), and says that this solution is already committed. Otherwise, before the wallet is asked to sign, or, on the simulation, before the action runs, it shows the repeat-commit warning below and asks the solver to confirm; if they cancel, nothing is sent. While a commit from this wallet on this bounty is pending, from signing until it is reported confirmed or failed or its blockhash has expired (7.2), the app sends no other.
 - A list of the solver's submissions, each with its next action and when it opens: reveal, claim, or recover rent.
 - The result: won and paid, verified but not a winner, or missed.
 
@@ -724,6 +727,9 @@ The stubs show the figures of 15.4, 15.5 and 15.7 as estimates, not measurements
 - N or more commits already exist. Commits cost nothing to make and may be junk; only verified reveals count.
 - The solution is stored only in this browser until reveal.
 - The same board is still in its commit phase in another bounty, so revealing here publishes the solution there.
+- The board has no solution, so nobody can win and the deposit stays locked until `reveal_deadline` (5.5); or the in-browser solver stopped after 10 seconds, so whether it has one was not checked.
+- A bounty cannot be cancelled. Prizes nobody wins return to the creator from `reveal_deadline`, through the close action (5.4). The warning shows, as a date and time, the `reveal_deadline` the transaction would carry, estimated from the chain's clock (7.2).
+- Committing again replaces the earlier commitment and takes the next sequence number, behind every commit made since (5.3). The new commit can rank below solvers the earlier one would have beaten, it can lose immediate payment (5.4: a number below N is paid at reveal, and the new number may be N or above), and a solution stored for the earlier commit, in this browser or another, no longer reveals.
 
 ## 9. Testing
 
@@ -735,7 +741,7 @@ The stubs show the figures of 15.4, 15.5 and 15.7 as estimates, not measurements
 | Attack | LiteSVM | Every row of the threat model |
 | Compute | Mollusk bencher | Compute units per instruction and board size, committed as a report |
 | SDK | LiteSVM through the Kit plugin, and the Rust crate | Each SDK action end to end; both SDKs produce the same commitment for shared vectors |
-| App | Vitest, Testing Library | The app's port of 5.5 and of the commitment; the simulation against the checks of 5.3, the timing of 5.4 and the errors of 5.7; puzzle generation and the uniqueness it reports; board input by keyboard and pointer; that the Worker serves no server function or API route, that no request to it carries a solution, and the security headers of every page |
+| App | Vitest, Testing Library | The app's port of 5.5 and of the commitment; the simulation against the checks of 5.3, the timing of 5.4 and the errors of 5.7; puzzle generation and the uniqueness it reports; board input by keyboard and pointer; that the Worker serves no server function or API route, that no request to it carries a solution, and the security headers of every page; the creator's solvability check and its confirmation; that an identical repeat commit on the same bounty instance sends no transaction and stores the solution, and that one on a re-created bounty does; that a cancelled repeat-commit warning sends nothing; that no second commit is sent while one is pending |
 | Devnet | CLI `e2e` | The full scenario for SOL, SPL Token and Token-2022 |
 | Manual | Web app | Creator and solver walkthroughs with a real wallet on devnet, and a pass on the simulation for the proof-mode preview |
 
@@ -902,9 +908,10 @@ Questions 12 to 17 are about phase 2 (15) and do not block phase 1.
 16. When does a proof-mode bounty expire, so that the creator can take back unwon prizes, and which schedule arguments does its creation take?
 17. How is a scheme that turns out to be broken switched off, and what happens to funded bounties that accept it?
 
-Question 18 is about the web app.
+Questions 18 and 19 are about the clients.
 
 18. Does the app's simulation of the program stay as a demo mode once the SDK is wired (8)?
+19. The app's guard on committing again (8) needs the SDK to expose the commitment function and, in the status of 7.2, the caller's stored commitment and whether it belongs to this bounty instance; 7.2 is revised to say so when the SDK lands. Open: should both SDKs also refuse such a commit themselves? Related: how a commit is resent so that it cannot land twice, for example by resending the same signed transaction until its blockhash expires and signing a new one only then (7.2).
 
 ## 14. Limitations and pre-mainnet work
 
@@ -1109,3 +1116,4 @@ Every change to this spec made after it was accepted as the basis for the build 
 | 2026-12-23 | 6: row 29 is checked by review and a header test, not an attack test; its wallet claim dropped. 7.2: slots where a stage has one; the instruction-level functions report nothing. 8: `ChainGateway` named; prover modules fetched only on choice; the content security policy; checks on a landed transaction marked as inferred; the listing exception scoped; a 10-second limit for auto-fill. 9: generation, headers and requests tested. 10: the developer stores the secrets, agents never use the token; the branch deploy accepted. 14.1: the solver line reworded | Second review |
 | 2026-12-23 | 4.2: `@cloudflare/vite-plugin` pinned to 1.72.4 instead of 2.2.3 | Version 2 reads `cloudflare.config.ts` from the `cf` CLI instead of `wrangler.jsonc`, and Wrangler 4.177.0 refuses to deploy its build output. 1.72.4 is maintained and works with Wrangler, which section 10 deploys with |
 | 2026-12-23 | 8: the simulation also evaluates the argument and balance checks of 5.3, not only those of state and time | Found when the simulation was built: those checks fail from the app's own inputs, so they can be shown |
+| 2026-12-24 | 8: when Create is pressed the board is solved in the browser; a board with no solution needs a ticked confirmation, and one the in-browser solver could not settle in 10 seconds gets a warning; a warning that a bounty cannot be cancelled and that unwon prizes return from `reveal_deadline`. A guard on committing again on the same bounty instance: a confirmed warning, nothing sent for an identical commitment, one commit at a time. 9: tests for both. 13: question 19 | Found in the review of the web app: a creator could lock a deposit on an unsolvable board without knowing it, and a solver committing twice moves behind every commit made since. The program is unchanged; the SDK side is question 19 |
