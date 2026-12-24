@@ -39,10 +39,22 @@ function Note({ children }: { children: ReactNode }) {
   return <p className="text-ink-muted text-xs">{children}</p>;
 }
 
+/** Why an action control is disabled on this network (spec 8 "Devnet preview"). */
+function UnavailableNote({ reason }: { reason: string | null }) {
+  return reason ? (
+    <p className="text-ink-muted text-xs" data-unavailable="">
+      {reason}
+    </p>
+  ) : null;
+}
+
 /**
  * The solver's next action on a bounty, from `SolverStatus.nextAction` (spec 7.2,
  * 8): commit, reveal (with claim when it can), claim, close the submission, wait
- * for an opening, or nothing. The proof-mode preview supplies its own control.
+ * for an opening, or nothing. A solver who committed can commit again while
+ * commits are open, through the guard of spec 8. The proof-mode preview
+ * supplies its own control. On a network where actions cannot run, every
+ * control is disabled with the reason.
  */
 export function SolverAction({
   status,
@@ -52,27 +64,42 @@ export function SolverAction({
   onReveal,
   proof,
   boardProblem,
+  repeatWarning,
+  unavailable,
 }: {
   status: SolverStatus;
   now: number;
   actions: Actions;
-  /** Checks the board, then commits. */
+  /** Checks the board, then commits through the guard on committing again. */
   onCommit: () => void;
   /** Reveals with the stored solution, or checks the board and reveals with it when none is stored. */
   onReveal: () => void;
   /** The proof-mode control, for a "prove" action: `ProveAction`. */
   proof: ReactNode;
   boardProblem: string | null;
+  /** The repeat-commit warning while it asks for confirmation, else null. */
+  repeatWarning: ReactNode;
+  /** Why actions cannot run on this network, or null. */
+  unavailable: string | null;
 }) {
   const next = status.nextAction;
+  const off = unavailable !== null;
   switch (next.kind) {
     case "commit":
       return (
         <div className="flex flex-col gap-3" data-next="commit">
           <Note>The solution will be kept in this browser until you reveal it.</Note>
-          <Button variant="primary" block loading={actions.commit.running} onClick={onCommit}>
+          <Button
+            variant="primary"
+            block
+            loading={actions.commit.running}
+            disabled={off || repeatWarning !== null}
+            onClick={onCommit}
+          >
             Commit solution
           </Button>
+          <UnavailableNote reason={unavailable} />
+          {repeatWarning}
           {boardProblem ? (
             <p role="alert" className="text-danger text-sm" data-board-problem="">
               {boardProblem}
@@ -91,9 +118,16 @@ export function SolverAction({
     case "reveal":
       return (
         <div className="flex flex-col gap-3" data-next="reveal">
-          <Button variant="primary" block loading={actions.reveal.running} onClick={onReveal}>
+          <Button
+            variant="primary"
+            block
+            loading={actions.reveal.running}
+            disabled={off}
+            onClick={onReveal}
+          >
             {next.alsoClaims ? "Reveal and claim" : "Reveal solution"}
           </Button>
+          <UnavailableNote reason={unavailable} />
           {status.solutionStored ? null : boardProblem ? (
             <p role="alert" className="text-danger text-sm" data-board-problem="">
               {boardProblem}
@@ -123,10 +157,12 @@ export function SolverAction({
             variant="primary"
             block
             loading={actions.claim.running}
+            disabled={off}
             onClick={() => void actions.claim.run()}
           >
             Claim prize
           </Button>
+          <UnavailableNote reason={unavailable} />
           <Note>
             {next.reason === "seq-below-n"
               ? "You hold a winner slot that cannot be taken away, so the prize is ready."
@@ -144,17 +180,22 @@ export function SolverAction({
             variant="primary"
             block
             loading={actions.closeSubmission.running}
+            disabled={off}
             onClick={() => void actions.closeSubmission.run()}
           >
             Recover rent
           </Button>
+          <UnavailableNote reason={unavailable} />
           <Note>{CLOSE_SUBMISSION[next.reason]}</Note>
           {actions.closeSubmission.state.status === "failed" ? (
             <ErrorNotice error={actions.closeSubmission.state.error} />
           ) : null}
         </div>
       );
-    case "wait":
+    case "wait": {
+      // While commits are open a committed solver may commit again, through the guard (spec 8).
+      const until = next.commitAgainUntil;
+      const again = until !== null && now < until;
       return (
         <div className="flex flex-col gap-2" data-next="wait">
           <p className="text-ink-muted text-sm">
@@ -168,8 +209,38 @@ export function SolverAction({
                 : "You committed. Come back when reveals open. This browser has no stored solution, so have it ready to type or paste."
               : "You hold a winner slot, but it can still be displaced until reveals end."}
           </Note>
+          {again ? (
+            <div className="mt-2 flex flex-col gap-3" data-commit-again="">
+              <Button
+                variant="quiet"
+                block
+                loading={actions.commit.running}
+                disabled={off || repeatWarning !== null}
+                onClick={onCommit}
+              >
+                Commit again
+              </Button>
+              <UnavailableNote reason={unavailable} />
+              {repeatWarning}
+              {boardProblem ? (
+                <p role="alert" className="text-danger text-sm" data-board-problem="">
+                  {boardProblem}
+                </p>
+              ) : (
+                <Note>
+                  Commits close in <Countdown deadline={until} now={now} className="text-ink" />.
+                  The same solution sends nothing and stores it in this browser; a different one
+                  asks first, because it takes a later place in the order.
+                </Note>
+              )}
+              {actions.commit.state.status === "failed" ? (
+                <ErrorNotice error={actions.commit.state.error} />
+              ) : null}
+            </div>
+          ) : null}
         </div>
       );
+    }
     case "prove":
       return (
         <div className="flex flex-col gap-3" data-next="prove">
@@ -234,10 +305,19 @@ export function SolverNotices({ actions, asset }: { actions: Actions; asset: Ass
   return (
     <div className="flex flex-col gap-2" role="status" data-notices="">
       {commit.state.status === "done" ? (
-        <p className="text-ink-muted text-sm">
-          Committed as number {commit.state.result.seq}. The solution is stored only in this browser
-          until you reveal it.
-        </p>
+        commit.state.result.alreadyCommitted ? (
+          <p className="text-ink-muted text-sm" data-already-committed="">
+            This solution is already committed, as number {commit.state.result.seq}. Nothing was
+            sent. It is stored in this browser
+            {commit.state.result.storage === "memory" ? ", in this tab's memory only," : ""} until
+            you reveal it.
+          </p>
+        ) : (
+          <p className="text-ink-muted text-sm">
+            Committed as number {commit.state.result.seq}. The solution is stored only in this
+            browser until you reveal it.
+          </p>
+        )
       ) : null}
       {reveal.state.status === "done" ? (
         <p className="text-ink-muted text-sm">

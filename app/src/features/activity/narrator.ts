@@ -236,6 +236,7 @@ const STEP_LABELS: Readonly<Record<StepKind, string>> = {
   "check-phase": "Check the phase",
   "derive-addresses": "Derive addresses",
   "compute-commitment": "Hash the solution",
+  "check-earlier-commit": "Look for an earlier commit",
   "store-solution": "Store the solution",
   "load-solution": "Load the solution",
   "delete-solution": "Delete the stored solution",
@@ -539,6 +540,10 @@ export function failureText(error: ChainErrorDetail): string {
       return `No ${error.what.replace("-", " ")} at ${shortenAddress(error.address)}.`;
     case "cancelled":
       return "Cancelled before anything more was sent.";
+    case "commit-pending":
+      return "A commit from this wallet on this bounty is still pending, in this tab or another one. Nothing was sent: try again once it is confirmed or has failed.";
+    case "submission-changed":
+      return "The commitment on-chain changed after the warning was confirmed. Nothing was sent: read the warning again before committing.";
     case "not-wired":
       return "Devnet waits for the TypeScript SDK (M7) and the devnet deployment (M8).";
     case "unavailable":
@@ -738,9 +743,14 @@ function stepStarted(
       return line("The app reads the mint and its extensions (spec 5.6).");
     case "check-phase": {
       const opens = num(d.opens);
+      const closes = num(d.closes);
+      if (d.again === true)
+        return line(
+          "The app checks again that reveals are still open and the unwon prizes were not refunded while it waited.",
+        );
       return line(
         opens !== null
-          ? `The app checks the phase: reveals open at ${chainTime(opens)} on the chain's clock.`
+          ? `The app checks the phase: reveals open at ${chainTime(opens)}${closes !== null ? ` and close at ${chainTime(closes)}` : ""} on the chain's clock.`
           : "The app checks the phase.",
       );
     }
@@ -752,13 +762,19 @@ function stepStarted(
       return line(
         "The app hashes the solution with the bounty's address and the solver's: SHA-256, with no salt (spec 5.5).",
       );
+    case "check-earlier-commit":
+      return line(
+        "The app looks for an earlier commit of this wallet on this bounty: committing again takes the next sequence number, behind every commit made since (spec 8).",
+      );
     case "store-solution":
       return line(
-        "The solution is stored in this browser until the reveal. It never leaves it (spec 8).",
+        "The solution is stored in this browser until the reveal, under its commitment. It never leaves it (spec 8).",
       );
     case "load-solution":
       return line(
-        user ? "The app loads your stored solution." : "The solver loads the stored solution.",
+        user
+          ? "The app loads the stored solution that matches your commitment on-chain."
+          : "The solver loads the stored solution.",
       );
     case "delete-solution":
       return line("The stored solution is deleted: it is public on-chain now.");
@@ -842,13 +858,24 @@ function stepFinished(
       return typeof d.commitment === "string"
         ? line(`Commitment ${shortenAddress(d.commitment, 6)}.`)
         : null;
-    case "store-solution":
+    case "check-earlier-commit":
+      if (d.earlier === "same")
+        return line("This commitment is on-chain already, so there is nothing to send.");
+      if (d.earlier === "replaced")
+        return line(
+          "An earlier commitment is on-chain. The new one replaces it, as confirmed, and takes the next sequence number.",
+          "warning",
+        );
+      return line("No earlier commit on this bounty.");
+    case "store-solution": {
+      const already = d.created === false;
       return d.storage === "memory"
         ? line(
-            "Kept in memory only: closing this tab loses it, and the reveal needs it.",
+            `${already ? "Already kept" : "Kept"} in memory only: closing this tab loses it, and the reveal needs it.`,
             "warning",
           )
-        : line("Stored in this browser's local storage.");
+        : line(`${already ? "Already stored" : "Stored"} in this browser's local storage.`);
+    }
     case "check-schedule": {
       const commit = num(d.commitDeadline);
       const reveal = num(d.revealDeadline);
@@ -1076,6 +1103,12 @@ function finished(
     }
     case "commit": {
       const seq = num(r.seq);
+      if (r.alreadyCommitted === true)
+        return line(
+          `Already committed with this solution${seq !== null ? `, sequence number ${seq}` : ""}. Nothing was sent; the solution is stored in this browser for the reveal.`,
+          "success",
+          "stage",
+        );
       return line(
         seq !== null
           ? `Committed with sequence number ${seq}. Lower numbers rank first.`

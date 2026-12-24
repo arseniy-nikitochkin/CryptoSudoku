@@ -9,17 +9,22 @@
  * sign, or for a key made in the browser (spec 8). Proof mode is a
  * provisional preview with stub provers (spec 8, 15).
  *
- * Several tabs share the persisted world. A tab saves right after every
- * landed transaction, adopts a world another tab saved as soon as it hears of
- * it (a `storage` event, or before it runs a transaction), and applies again
- * its own transactions that the adopted world lacks, so that no landed
- * transaction is lost between tabs. Only the tab holding a Web Lock runs the
- * simulated actors.
+ * Several tabs share the persisted world, its clock included (spec 8). A
+ * tab runs each transaction on the latest saved world and saves the result in
+ * the same step, under a Web Lock the other tabs wait for, so transactions
+ * apply one at a time and none is lost or reuses a sequence number. Every
+ * other save takes the same lock. A tab also adopts a world another tab saved
+ * as soon as it hears of it (a `storage` event). Only the tab holding another
+ * Web Lock runs the simulated actors. Without Web Locks the lock holds within
+ * the page only, and each landing still reads, applies and saves in one
+ * synchronous step; a save the browser refuses is the one case in which a
+ * transaction can be lost to another tab's world.
  *
- * Stored solutions follow the rule on `ChainGateway`: operations on one
- * bounty by one signer run one at a time, a failed commit removes only its
- * own entry and only if the world does not hold its commitment, and an entry
- * goes only once it can no longer be used, read at finalized commitment.
+ * Stored solutions follow the rule on `ChainGateway`: entries keyed by
+ * commitment and the bounty's `created_slot`, one commit at a time per bounty
+ * and signer across tabs, a failed commit removes only the entry it wrote and
+ * only when the world does not hold its commitment, and an entry goes only
+ * once one of the conditions of spec 8 holds on finalized state.
  */
 
 import type { Address } from "@solana/kit";
@@ -62,9 +67,9 @@ import type {
   FaultSettings,
   ProveAndSubmitResult,
   RevealResult,
-  ScheduleInput,
   SimulationControls,
 } from "../gateway.ts";
+import { withLock, withLockIfFree } from "../locks.ts";
 import {
   type ErrorName,
   type InstructionName,
@@ -74,9 +79,11 @@ import {
   TOKEN_2022_PROGRAM_ID,
   TOKEN_PROGRAM_ID,
 } from "../program.ts";
+import { scheduleFrom } from "../schedule.ts";
 import { schemeById } from "../schemes.ts";
 import {
   createBrowserSolutionStore,
+  type SolutionIdentity,
   type SolutionStore,
   type StoredSolution,
 } from "../solution-store.ts";
@@ -104,7 +111,7 @@ import {
 } from "../types.ts";
 import { type BotActor, type BotHost, SimBots } from "./bots.ts";
 import { FINALITY_SLOTS, SimClock, SLOT_MS } from "./clock.ts";
-import { executeTransaction, type SimIx } from "./execution.ts";
+import type { SimIx } from "./execution.ts";
 import {
   airdropIx,
   claimIx,
@@ -129,7 +136,7 @@ import {
 } from "./instructions.ts";
 import {
   fundLamports,
-  fundTokens,
+  fundTokensTo,
   newKeyAddress,
   randomBountyId,
   STARTER_LAMPORTS,
@@ -140,6 +147,7 @@ import {
 import { createStubProver, StubProverCancelled, StubWitnessError } from "./stub-prover.ts";
 import {
   type AppliedTransaction,
+  type LandingStep,
   type PipelineHost,
   sendTransaction,
   type TxOutcome,
@@ -162,17 +170,14 @@ import {
   type WorldState,
 } from "./world.ts";
 
-/** Seconds added to relative schedules so the deadlines still satisfy 5.2 when the transaction lands. Provisional. */
-export const SCHEDULE_ALLOWANCE_SECONDS = 20;
+export { SCHEDULE_ALLOWANCE_SECONDS } from "../schedule.ts";
 /** Chunk uploads in flight at once (plan 2.3 "a few at a time"). */
 export const CHUNK_CONCURRENCY = 4;
 
 /** The Web Lock held by the one tab that runs the simulated actors. */
 const BOTS_LOCK = "sudoku-bounty/sim/bots";
-/** This tab's landed transactions kept to apply again to another tab's world: at most this many, */
-const OWN_TRANSACTIONS_KEPT = 128;
-/** and none older than this many slots (10 minutes of chain time). */
-const OWN_TRANSACTIONS_SLOTS = 1_500;
+/** The Web Lock under which a tab reads, changes and saves the shared world (spec 8). */
+const WORLD_LOCK = "sudoku-bounty/sim/world";
 /** Newest applied signatures compared to tell whether another tab's world has transactions this one lacks. */
 const COMPARED_SIGNATURES = 128;
 /** Slots between sweeps of the stored solutions. */
@@ -271,8 +276,37 @@ function orCancelled<T>(promise: Promise<T>, signal: AbortSignal | undefined): P
 /** What `storeSolution` stored, and how to take it back after a failed commit. */
 interface CommitStorage {
   readonly storage: SolutionStorageKind;
-  /** Removes this commit's entry when the rule of `ChainGateway` allows it, and puts back the one it replaced. */
+  /** False when an entry with this identity was stored before this commit: it is kept whatever happens. */
+  readonly created: boolean;
+  /** Removes the entry this commit wrote, when the rule of `ChainGateway` allows it. */
   readonly undo: () => Promise<void>;
+}
+
+/** A stored solution as a sweep sees it: a user's entry with its identity, or a simulated solver's. */
+interface SweptEntry {
+  readonly bounty: Address;
+  readonly solver: Address;
+  /** Null for a simulated solver's entry, which is one per bounty and solver. */
+  readonly id: SolutionIdentity | null;
+}
+
+/** An `AbortSignal` that aborts when either of two does, and a function that unhooks it from both. */
+function linkSignals(
+  first: AbortSignal,
+  second: AbortSignal | undefined,
+): { readonly signal: AbortSignal; readonly release: () => void } {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (first.aborted || second?.aborted) controller.abort();
+  first.addEventListener("abort", abort, { once: true });
+  second?.addEventListener("abort", abort, { once: true });
+  return {
+    signal: controller.signal,
+    release: () => {
+      first.removeEventListener("abort", abort);
+      second?.removeEventListener("abort", abort);
+    },
+  };
 }
 
 function precheck(
@@ -294,30 +328,6 @@ function errorNameOf(error: unknown): string {
 
 function randomId(): string {
   return Math.random().toString(36).slice(2, 10);
-}
-
-/** Deadlines from a `ScheduleInput`, before the 5.2 bounds are checked. */
-function scheduleFrom(
-  schedule: ScheduleInput,
-  mode: number,
-  now: number,
-): { commitDeadline: number; revealDeadline: number } {
-  const base = now + SCHEDULE_ALLOWANCE_SECONDS;
-  let commitDeadline: number;
-  let revealDeadline: number;
-  if ("commitFor" in schedule) {
-    commitDeadline = base + schedule.commitFor;
-    revealDeadline = commitDeadline + REVEAL_GAP + schedule.revealFor;
-  } else if ("commitDeadline" in schedule) {
-    commitDeadline = schedule.commitDeadline;
-    revealDeadline = schedule.revealDeadline;
-  } else if ("expiresIn" in schedule) {
-    commitDeadline = revealDeadline = base + schedule.expiresIn;
-  } else {
-    commitDeadline = revealDeadline = schedule.expiry;
-  }
-  if (mode === 1) commitDeadline = revealDeadline;
-  return { commitDeadline: Math.floor(commitDeadline), revealDeadline: Math.floor(revealDeadline) };
 }
 
 /** The simulation. Create it with `createSimulatedGateway`. */
@@ -342,6 +352,8 @@ export class SimulatedGateway implements ChainGateway, BotHost {
   private opSeq = 0;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
+  /** Aborted by `dispose`: every action still running settles as cancelled. */
+  private readonly disposal = new AbortController();
 
   /** This tab, as the `writer` of the worlds it saves. */
   private readonly tabId = `tab-${randomId()}${randomId()}`;
@@ -349,14 +361,12 @@ export class SimulatedGateway implements ChainGateway, BotHost {
   private lastWorldText: string | null = null;
   /** Local `Date.now()` of this tab's last save. */
   private lastWriteAt = 0;
-  /** This tab's landed transactions, oldest first, to apply again to a world another tab saved without them. */
-  private ownTransactions: AppliedTransaction[] = [];
   private readonly changes = createEmitter<ExternalChange>();
   private removeStorageListener: (() => void) | null = null;
 
   /** The tail of each (bounty, signer) queue: operations on one bounty by one signer run one at a time. */
   private readonly lanes = new Map<string, Promise<void>>();
-  /** The slot at which a sweep first found a stored solution unusable, by `${bounty}/${solver}`. */
+  /** The slot at which a sweep first found a stored solution unusable, by `sweptKey`. */
   private readonly unusableSince = new Map<string, number>();
   /** Deletions queued by a sweep and not yet run. */
   private readonly pendingDeletions = new Set<string>();
@@ -387,10 +397,8 @@ export class SimulatedGateway implements ChainGateway, BotHost {
         this.faults = { ...this.faults, dropNext: false };
         return true;
       },
-      sync: () => {
-        this.syncFromStorage();
-      },
-      landed: (transaction) => this.landed(transaction),
+      sync: () => this.syncAndRepair(),
+      land: (step) => this.land(step),
     };
     this.lastClockSlot = clock.slot;
     this.unsubscribeClock = clock.subscribe((c) => {
@@ -435,12 +443,37 @@ export class SimulatedGateway implements ChainGateway, BotHost {
 
   // ---------------------------------------------------------------- persistence and other tabs
 
+  /**
+   * Runs `change` on the latest saved world and saves the result in the same
+   * step, under the lock the tabs share (spec 8). Without persistence it runs
+   * `change` at once. Without Web Locks the step runs at once and
+   * synchronously, so a caller in this page sees its effect as soon as this
+   * returns.
+   */
+  private inWorld<T>(change: () => T): Promise<T> {
+    if (!this.persist) {
+      try {
+        return Promise.resolve(change());
+      } catch (error) {
+        return Promise.reject(error);
+      }
+    }
+    return withLock(WORLD_LOCK, () => {
+      this.syncFromStorage();
+      const value = change();
+      this.writeWorld();
+      return value;
+    });
+  }
+
   /** Saves the world now, after adopting what another tab saved since this tab last looked. */
   persistNow(): void {
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.saveTimer = null;
     if (!this.persist) return;
-    if (!this.syncFromStorage()) this.writeWorld();
+    this.inWorld(() => undefined).catch((error: unknown) =>
+      console.error("saving the simulated world failed", error),
+    );
   }
 
   private persistSoon(): void {
@@ -448,6 +481,7 @@ export class SimulatedGateway implements ChainGateway, BotHost {
     this.saveTimer = setTimeout(() => this.persistNow(), 250);
   }
 
+  /** Writes this tab's world. Called only under the world's lock (`inWorld`), or by `reset` under it. */
   private writeWorld(): void {
     if (!this.persist) return;
     this.world.revision += 1;
@@ -462,7 +496,7 @@ export class SimulatedGateway implements ChainGateway, BotHost {
   private listenToOtherTabs(): void {
     if (typeof window === "undefined") return;
     const onStorage = (event: StorageEvent) => {
-      if (event.key === WORLD_STORAGE_KEY || event.key === null) this.syncFromStorage();
+      if (event.key === WORLD_STORAGE_KEY || event.key === null) this.syncAndRepair();
     };
     window.addEventListener("storage", onStorage);
     this.removeStorageListener = () => window.removeEventListener("storage", onStorage);
@@ -472,45 +506,41 @@ export class SimulatedGateway implements ChainGateway, BotHost {
     return this.changes.subscribe(listener);
   }
 
-  /** Records a transaction that ran against this tab's world, and saves at once. */
-  private landed(transaction: AppliedTransaction): void {
-    this.world.applied.push(transaction.signature);
+  /**
+   * A transaction lands (`PipelineHost.land`): it runs on the latest saved
+   * world, and is recorded and saved in the same step, under the lock.
+   */
+  private land<T>(step: LandingStep<T>): Promise<T> {
+    return this.inWorld(() => {
+      const { applied, value } = step();
+      if (applied) this.recordApplied(applied.signature);
+      return value;
+    });
+  }
+
+  private recordApplied(signature: string): void {
+    this.world.applied.push(signature);
     if (this.world.applied.length > APPLIED_SIGNATURES_KEPT)
       this.world.applied.splice(0, this.world.applied.length - APPLIED_SIGNATURES_KEPT);
-    if (this.persist) {
-      const oldest = this.clock.slot - OWN_TRANSACTIONS_SLOTS;
-      this.ownTransactions = [
-        ...this.ownTransactions.filter((t) => t.slot >= oldest),
-        transaction,
-      ].slice(-OWN_TRANSACTIONS_KEPT);
-    }
-    this.persistNow();
   }
 
   /**
    * Adopts the world another tab saved, when it holds transactions this
-   * tab's world lacks, and applies again this tab's own transactions that it
-   * lacks. Writes this tab's world back when the saved one lacks some of its
-   * transactions and has nothing new. Chain time only moves forward. Returns
-   * true when it wrote the world.
+   * tab's world lacks, or a reset. Chain time only moves forward. Writes
+   * nothing: returns true when the saved world lacks something of this tab's
+   * and should be written again.
    */
   private syncFromStorage(): boolean {
     if (!this.persist) return false;
     const text = readWorldText();
     if (text === null || text === this.lastWorldText) return false;
     const incoming = parseWorld(text);
-    if (!incoming) {
-      // Unreadable, or saved by another version: this tab's world replaces it.
-      this.writeWorld();
-      return true;
-    }
+    // Unreadable, or saved by another version: this tab's world replaces it.
+    if (!incoming) return true;
     this.lastWorldText = text;
     if (incoming.seededAt !== this.world.seededAt) {
-      if (incoming.seededAt < this.world.seededAt) {
-        // A world from before the last reset.
-        this.writeWorld();
-        return true;
-      }
+      // A world from before the last reset is replaced; a newer reset is adopted.
+      if (incoming.seededAt < this.world.seededAt) return true;
       this.adoptReset(incoming);
       return false;
     }
@@ -526,11 +556,14 @@ export class SimulatedGateway implements ChainGateway, BotHost {
       this.mergeIdentities(incoming.identities);
       this.clock.catchUp(incoming.slot, incoming.unixMs);
       this.updateBots();
-      if (!lacking) return false;
-      this.writeWorld();
-      return true;
+      return lacking;
     }
-    const replay = this.ownTransactions.filter((t) => !theirs.has(t.signature));
+    if (lacking) {
+      // Every landing reads and saves under the lock, so only a save the browser refused gets here.
+      console.warn(
+        "another tab's simulated world lacks a transaction of this tab whose save failed; it is lost",
+      );
+    }
     const slot = this.world.slot;
     const unixMs = this.world.unixMs;
     const identities = this.world.identities;
@@ -542,18 +575,15 @@ export class SimulatedGateway implements ChainGateway, BotHost {
     this.mergeIdentities(identities);
     // The simulated actors run in one tab, whose memory of their solutions is the current one.
     if (this.botsLeader) this.world.botSolutions = new Map(botSolutions);
-    for (const t of replay) {
-      const outcome = executeTransaction(this.world, t.request, t.slot, t.now);
-      if (outcome.ok || outcome.reason !== "fee") this.world.applied.push(t.signature);
-    }
-    if (this.world.applied.length > APPLIED_SIGNATURES_KEPT)
-      this.world.applied.splice(0, this.world.applied.length - APPLIED_SIGNATURES_KEPT);
     this.clock.catchUp(incoming.slot, incoming.unixMs);
     this.updateBots();
-    const wrote = replay.length > 0 || lacking;
-    if (wrote) this.writeWorld();
     this.changes.emit({ source: "other-tab", accounts: null });
-    return wrote;
+    return false;
+  }
+
+  /** Adopts what another tab saved, and saves this tab's world again when the saved one lacks some of it. */
+  private syncAndRepair(): void {
+    if (this.syncFromStorage()) this.persistNow();
   }
 
   private mergeIdentities(identities: readonly WorldState["identities"][number][]): void {
@@ -566,7 +596,6 @@ export class SimulatedGateway implements ChainGateway, BotHost {
   private adoptReset(incoming: WorldState): void {
     restoreWorld(this.world, incoming);
     this.clock.setTime(this.world.slot, this.world.unixMs);
-    this.ownTransactions = [];
     this.unusableSince.clear();
     this.lastClockSlot = this.clock.slot;
     this.updateBots();
@@ -668,9 +697,12 @@ export class SimulatedGateway implements ChainGateway, BotHost {
     scheme: number | null,
     body: (op: Op) => Promise<{ readonly value: V; readonly result: EventParams }>,
   ): Promise<{ readonly value: V; readonly op: Op }> {
+    // Disposing the gateway cancels the action as its own signal would (`ChainGateway.dispose`).
+    const link = linkSignals(this.disposal.signal, actor.signal);
+    const acting: Actor = { ...actor, signal: link.signal };
     const op: Op = {
       id: `op-${++this.opSeq}-${randomId()}`,
-      actor,
+      actor: acting,
       steps: 0,
       txs: 0,
       signatures: [],
@@ -696,9 +728,9 @@ export class SimulatedGateway implements ChainGateway, BotHost {
     // Operations on one bounty by one signer run one at a time (`ChainGateway`).
     const lane = bounty !== null && actor.role !== "tester" ? `${bounty}/${actor.address}` : null;
     try {
-      if (actor.signal?.aborted) throw new ChainError({ kind: "cancelled" });
+      if (acting.signal?.aborted) throw new ChainError({ kind: "cancelled" });
       const { value, result } = lane
-        ? await this.inLane(lane, actor.signal, () => body(op))
+        ? await this.inLane(lane, acting.signal, () => body(op))
         : await body(op);
       this.emit({
         type: "operation.finished",
@@ -720,12 +752,16 @@ export class SimulatedGateway implements ChainGateway, BotHost {
         result: null,
       });
       throw error;
+    } finally {
+      link.release();
     }
   }
 
   /**
    * Runs `fn` once every earlier task queued under `key` has finished, in
-   * call order. The wait ends early, with "cancelled", if `signal` aborts.
+   * call order. The wait ends early, with "cancelled", if `signal` aborts; a
+   * task cancelled while it waits still holds its place, so the task after it
+   * waits for every task before it.
    */
   private async inLane<V>(
     key: string,
@@ -737,6 +773,7 @@ export class SimulatedGateway implements ChainGateway, BotHost {
     const done = new Promise<void>((resolve) => {
       release = resolve;
     });
+    // The tail settles once this task and every task before it have finished.
     const tail = previous.then(() => done);
     this.lanes.set(key, tail);
     try {
@@ -744,7 +781,10 @@ export class SimulatedGateway implements ChainGateway, BotHost {
       return await fn();
     } finally {
       release();
-      if (this.lanes.get(key) === tail) this.lanes.delete(key);
+      // The lane goes only once its tail has settled and nothing was queued behind it meanwhile.
+      void tail.then(() => {
+        if (this.lanes.get(key) === tail) this.lanes.delete(key);
+      });
     }
   }
 
@@ -1072,20 +1112,42 @@ export class SimulatedGateway implements ChainGateway, BotHost {
     return (await this.getBounty(bounty))?.status ?? null;
   }
 
-  /** The solution kept for the solver's reveal, as `computeSolverStatus` compares it with the submission. */
+  /**
+   * The solution kept for the solver's reveal, as `computeSolverStatus`
+   * compares it with the submission: the entry that matches the submission's
+   * commitment and `bounty_created_slot`, else the newest entry, which then
+   * shows as not matching.
+   */
   private async storedSolutionOf(
     bounty: Address,
     solver: Address,
+    sub: SimSubmission | null,
   ): Promise<SolverStatusInput["storedSolution"]> {
     const botHex = this.world.botSolutions.get(`${bounty}/${solver}`);
     if (botHex !== undefined) {
       const commitment = await computeCommitment(bounty, solver, fromHex(botHex));
       return { commitment: toHex(commitment), storage: "memory" };
     }
-    const entry = await this.store.get(bounty, solver);
+    const id = sub ? this.identityOfSubmission(sub) : null;
+    const entry =
+      (id ? await this.store.get(bounty, solver, id) : null) ??
+      (await this.store.get(bounty, solver));
     if (!entry) return null;
-    const storage = (await this.store.where(bounty, solver)) ?? this.store.kind();
-    return { commitment: entry.commitment, storage };
+    const own: SolutionIdentity = {
+      commitment: entry.commitment,
+      bountyCreatedSlot: entry.bountyCreatedSlot ?? null,
+    };
+    const storage = (await this.store.where(bounty, solver, own)) ?? this.store.kind();
+    return {
+      commitment: entry.commitment,
+      bountyCreatedSlot: entry.bountyCreatedSlot ?? null,
+      storage,
+    };
+  }
+
+  /** The identity of the stored entry a submission's reveal needs (spec 8 "Stored solutions"). */
+  private identityOfSubmission(sub: SimSubmission): SolutionIdentity {
+    return { commitment: toHex(sub.commitment), bountyCreatedSlot: sub.bountyCreatedSlot };
   }
 
   async getSolverStatus(bounty: Address, solver: Address): Promise<SolverStatus | null> {
@@ -1113,7 +1175,7 @@ export class SimulatedGateway implements ChainGateway, BotHost {
       paid: payout
         ? { amount: payout.amount, slot: payout.slot, signature: payout.signature }
         : null,
-      storedSolution: await this.storedSolutionOf(bounty, solver),
+      storedSolution: await this.storedSolutionOf(bounty, solver, sub),
       clock,
       sameBoardInCommit: live ? this.sameBoardInCommit(live) : [],
       simulated: true,
@@ -1147,10 +1209,30 @@ export class SimulatedGateway implements ChainGateway, BotHost {
   }
 
   commit(
-    input: { readonly bounty: Address; readonly solution: Uint8Array },
+    input: {
+      readonly bounty: Address;
+      readonly solution: Uint8Array;
+      readonly replaces?: Uint8Array | null;
+    },
     options: SimulatedActionOptions,
   ): Promise<CommitResult> {
-    return this.doCommit(input.bounty, input.solution, this.actorFrom(options));
+    const actor = this.actorFrom(options);
+    // One commit at a time per bounty and signer, across this browser's tabs: refused, never queued (spec 8).
+    return withLockIfFree(
+      this.commitLockName(input.bounty, actor.address),
+      () => this.doCommit(input.bounty, input.solution, actor, input.replaces),
+      () => new ChainError({ kind: "commit-pending", bounty: input.bounty, solver: actor.address }),
+    );
+  }
+
+  /**
+   * The lock a commit holds from the start of the action until it is
+   * confirmed, failed or expired. The persisted simulation shares it with the
+   * other tabs; a private one (the walkthrough, tests) keeps its own.
+   */
+  private commitLockName(bounty: Address, solver: Address): string {
+    const chain = this.persist ? "simulation" : `private-${this.tabId}`;
+    return `sudoku-bounty/commit/${chain}/${bounty}/${solver}`;
   }
 
   reveal(
@@ -1389,10 +1471,13 @@ export class SimulatedGateway implements ChainGateway, BotHost {
   }
 
   /**
-   * Stores the solution before the commit is sent (7.2). The returned `undo`
-   * follows the rule of `ChainGateway`: it removes the entry only while it is
-   * still this commit's own and the world does not hold its commitment, and
-   * then puts back the entry it replaced.
+   * Stores the solution before the commit is sent (7.2, 8 "Stored
+   * solutions"), under its identity: the commitment and the bounty's
+   * `created_slot`. It never touches an entry with another identity. The
+   * returned `undo` follows the rule of `ChainGateway`: it removes the entry
+   * only when this commit wrote it and the world does not hold its
+   * commitment on this bounty instance. Simulated solvers keep one solution
+   * per bounty in the world instead.
    */
   private async storeSolution(
     actor: Actor,
@@ -1400,17 +1485,22 @@ export class SimulatedGateway implements ChainGateway, BotHost {
     solution: Uint8Array,
     commitment: Uint8Array,
   ): Promise<CommitStorage> {
-    const key = `${b.address}/${actor.address}`;
     const heldByChain = () => {
       const sub = this.findSubmission(b.address, actor.address);
-      return sub !== undefined && bytesEqual(sub.commitment, commitment);
+      return (
+        sub !== undefined &&
+        sub.bountyCreatedSlot === b.createdSlot &&
+        bytesEqual(sub.commitment, commitment)
+      );
     };
     if (actor.bot) {
+      const key = `${b.address}/${actor.address}`;
       const previous = this.world.botSolutions.get(key);
       const own = toHex(solution);
       this.world.botSolutions.set(key, own);
       return {
         storage: "memory",
+        created: previous !== own,
         undo: async () => {
           if (this.world.botSolutions.get(key) !== own || heldByChain()) return;
           if (previous !== undefined) this.world.botSolutions.set(key, previous);
@@ -1418,35 +1508,42 @@ export class SimulatedGateway implements ChainGateway, BotHost {
         },
       };
     }
-    const previous = await this.store.get(b.address, actor.address);
-    const own: StoredSolution = {
+    const id: SolutionIdentity = {
+      commitment: toHex(commitment),
+      bountyCreatedSlot: b.createdSlot,
+    };
+    const entry: StoredSolution = {
       bounty: b.address,
       solver: actor.address,
       boxSide: b.boxSide,
       solution: new Uint8Array(solution),
-      commitment: toHex(commitment),
+      commitment: id.commitment,
+      bountyCreatedSlot: b.createdSlot,
       storedAt: Date.now(),
     };
-    await this.store.put(own);
+    const put = await this.store.put(entry);
     return {
-      storage: (await this.store.where(b.address, actor.address)) ?? this.store.kind(),
+      storage: put.storage,
+      created: put.created,
       undo: async () => {
-        const current = await this.store.get(b.address, actor.address);
-        const mine =
-          current !== null &&
-          current.commitment === own.commitment &&
-          current.storedAt === own.storedAt;
-        if (!mine || heldByChain()) return;
-        if (previous) await this.store.put(previous);
-        else await this.store.delete(b.address, actor.address);
+        // The commit lock is held: no other commit with this commitment, which binds bounty and solver, is pending.
+        if (!put.created || heldByChain()) return;
+        await this.store.delete(b.address, actor.address, id);
       },
     };
+  }
+
+  /** The solver's Submission in state Committed on this bounty instance, or null: what the guard counts (spec 8). */
+  private committedSubmission(b: SimBounty, solver: Address): SimSubmission | null {
+    const sub = this.findSubmission(b.address, solver);
+    return sub && sub.state === 1 && sub.bountyCreatedSlot === b.createdSlot ? sub : null;
   }
 
   private async doCommit(
     bounty: Address,
     solution: Uint8Array,
     actor: Actor,
+    replaces?: Uint8Array | null,
   ): Promise<CommitResult> {
     const { value, op } = await this.operate("commit", actor, bounty, {}, null, async (op) => {
       const b = await this.step(
@@ -1478,13 +1575,53 @@ export class SimulatedGateway implements ChainGateway, BotHost {
         () => computeCommitment(bounty, actor.address, solution),
         (c) => ({ commitment: toHex(c) }),
       );
+      // The guard on committing again (spec 8), a check of the client's: `unchecked` skips it.
+      const guard = actor.unchecked
+        ? null
+        : await this.step(
+            op,
+            "check-earlier-commit",
+            {},
+            () => {
+              const current = this.committedSubmission(b, actor.address);
+              if (current === null) return { earlier: "none" as const, same: null };
+              if (bytesEqual(current.commitment, commitment))
+                return { earlier: "same" as const, same: current };
+              // Replacing a commitment needs the solver's confirmation of that very one.
+              if (
+                replaces !== undefined &&
+                (replaces === null || !bytesEqual(current.commitment, replaces))
+              )
+                throw new ChainError({
+                  kind: "submission-changed",
+                  bounty,
+                  solver: actor.address,
+                  commitment: toHex(current.commitment),
+                });
+              return { earlier: "replaced" as const, same: null };
+            },
+            (g) => ({ earlier: g.earlier }),
+          );
+      const earlier = guard?.same ?? null;
       const stored = await this.step(
         op,
         "store-solution",
-        {},
+        { alreadyCommitted: earlier !== null },
         () => this.storeSolution(actor, b, solution, commitment),
-        (s) => ({ storage: s.storage }),
+        (s) => ({ storage: s.storage, created: s.created, alreadyCommitted: earlier !== null }),
       );
+      if (earlier) {
+        // The same commitment is on chain already: nothing is sent.
+        return {
+          value: {
+            seq: earlier.seq,
+            commitment,
+            storage: stored.storage,
+            alreadyCommitted: true,
+          },
+          result: { seq: earlier.seq, commitment: toHex(commitment), alreadyCommitted: true },
+        };
+      }
       let tx: TxOutcome;
       try {
         tx = await this.send(op, "commit", [
@@ -1497,16 +1634,16 @@ export class SimulatedGateway implements ChainGateway, BotHost {
           }),
         ]);
       } catch (error) {
-        // The simulated chain is the world, so whether this commit landed is known: a dropped
-        // send never lands later, and a landed failure changed nothing. `undo` still keeps the
-        // entry if the world holds its commitment or the entry is no longer this commit's.
+        // The simulated chain is the world, so whether this commit landed is known: a cancelled
+        // or dropped send never lands later, and a landed failure changed nothing. `undo` still
+        // keeps the entry if the world holds its commitment or the entry was there before.
         await stored.undo();
         throw error;
       }
       const seq = tx.results.seq ?? -1;
       return {
-        value: { seq, commitment, storage: stored.storage },
-        result: { seq, commitment: toHex(commitment) },
+        value: { seq, commitment, storage: stored.storage, alreadyCommitted: false },
+        result: { seq, commitment: toHex(commitment), alreadyCommitted: false },
       };
     });
     return { ...this.result(op), ...value };
@@ -1572,9 +1709,11 @@ export class SimulatedGateway implements ChainGateway, BotHost {
         if (!actor.unchecked && b.mode !== 0) precheck("UnsupportedMode", "reveal", "mode");
         const opens = b.commitDeadline + REVEAL_GAP;
         if (!actor.unchecked) {
-          // The window first, as the program checks it first (5.3).
+          // The window first, both ends of it, as the program checks it first (5.3).
           await this.step(op, "check-phase", { opens, closes: b.revealDeadline }, () => {
             if (this.clock.unixTimestamp < opens) precheck("RevealNotOpen", "reveal", "opened");
+            if (this.clock.unixTimestamp >= b.revealDeadline || b.refunded)
+              precheck("RevealClosed", "reveal", "not-closed");
           });
         }
         const solution = await this.step(
@@ -1586,7 +1725,12 @@ export class SimulatedGateway implements ChainGateway, BotHost {
             const key = `${bounty}/${actor.address}`;
             const botHex = this.world.botSolutions.get(key);
             if (actor.bot && botHex) return fromHex(botHex);
-            const stored = actor.bot ? null : await this.store.get(bounty, actor.address);
+            // The entry that matches the Submission's commitment and bounty_created_slot (spec 8).
+            // Reveals open after the commit deadline, past which the Submission cannot change,
+            // so the state read here is the finalized one.
+            const stored = actor.bot
+              ? null
+              : await this.store.get(bounty, actor.address, this.identityOfSubmission(sub));
             if (!stored)
               throw new ChainError({ kind: "solution-missing", bounty, solver: actor.address });
             return stored.solution;
@@ -1609,7 +1753,24 @@ export class SimulatedGateway implements ChainGateway, BotHost {
             if (!checkSolution(b.boxSide, b.cells, solution).ok)
               precheck("InvalidSolution", "reveal", "solution");
           });
-          await this.waitForFinalizedClock(op, opens);
+          if (this.clock.snapshot().finalizedUnixTimestamp < opens) {
+            await this.waitForFinalizedClock(op, opens);
+            // The wait can outlast the window, or the creator can refund meanwhile (5.3).
+            await this.step(
+              op,
+              "check-phase",
+              { opens, closes: b.revealDeadline, again: true },
+              () => {
+                const current = this.world.bounties.get(bounty);
+                if (
+                  !current ||
+                  this.clock.unixTimestamp >= current.revealDeadline ||
+                  current.refunded
+                )
+                  precheck("RevealClosed", "reveal", "not-closed");
+              },
+            );
+          }
         }
         // The simulated program hashes the revealed solution itself (5.4, 5.5).
         const ixs: SimIx[] = [
@@ -1640,8 +1801,7 @@ export class SimulatedGateway implements ChainGateway, BotHost {
         const tx = await this.send(op, alsoClaims ? "reveal-and-claim" : "reveal", ixs, {
           solPrize: b.asset === 0 ? b.prizePerWinner : null,
         });
-        // Deleted once the reveal is finalized, not when it is confirmed (`ChainGateway`).
-        this.forgetAfterFinalized(tx.finalized, bounty, actor);
+        this.checkOnceFinalized(tx.finalized, bounty, actor);
         const winner = tx.results.winner ?? false;
         const prize = alsoClaims ? (tx.results.prize ?? null) : null;
         return {
@@ -1655,91 +1815,130 @@ export class SimulatedGateway implements ChainGateway, BotHost {
 
   // ---------------------------------------------------------------- deleting stored solutions
 
-  /**
-   * True while a Committed submission of `(bounty, solver)` of the live
-   * bounty instance can still be revealed: the stored entry is then never
-   * deleted (`ChainGateway`).
-   */
-  private revealStillPossible(bounty: Address, solver: Address): boolean {
-    const b = this.world.bounties.get(bounty);
-    const sub = this.findSubmission(bounty, solver);
-    if (!b || !sub || sub.state !== 1 || sub.bountyCreatedSlot !== b.createdSlot) return false;
-    return this.clock.snapshot().finalizedUnixTimestamp < b.revealDeadline && !b.refunded;
+  private sweptKey(entry: SweptEntry): string {
+    const pair = `${entry.bounty}/${entry.solver}`;
+    return entry.id
+      ? `${pair}/${entry.id.commitment}/${entry.id.bountyCreatedSlot ?? "-"}`
+      : `bot:${pair}`;
   }
 
-  private async deleteStoredSolution(
+  /**
+   * True when one of the conditions of spec 8 ("Stored solutions") holds for
+   * the entry, on the world as this tab holds it and the finalized clock:
+   * - no Bounty exists at the entry's bounty address, or its `created_slot`
+   *   differs from the entry's;
+   * - the Bounty's `refunded` is set;
+   * - the finalized clock is at or after `reveal_deadline`;
+   * - the finalized clock is at or after `commit_deadline`, and the solver's
+   *   Submission is not Committed with the entry's commitment and slot.
+   * An entry stored by an earlier version of the app has no slot; it counts
+   * as of the bounty instance now at its address, as the reveal reads it. A
+   * simulated solver's entry is compared by state and slot only.
+   */
+  private storedSolutionUnusable(entry: SweptEntry): boolean {
+    const b = this.world.bounties.get(entry.bounty);
+    if (!b) return true;
+    const slot = entry.id ? (entry.id.bountyCreatedSlot ?? b.createdSlot) : b.createdSlot;
+    if (slot !== b.createdSlot) return true;
+    if (b.refunded) return true;
+    const finalized = this.clock.snapshot().finalizedUnixTimestamp;
+    if (finalized >= b.revealDeadline) return true;
+    if (finalized < b.commitDeadline) return false;
+    const sub = this.findSubmission(entry.bounty, entry.solver);
+    const holds =
+      sub !== undefined &&
+      sub.state === 1 &&
+      sub.bountyCreatedSlot === slot &&
+      (entry.id === null || toHex(sub.commitment) === entry.id.commitment);
+    return !holds;
+  }
+
+  /** The stored entries of `(bounty, solver)` as a sweep sees them. */
+  private async sweptEntriesOf(
     bounty: Address,
     solver: Address,
     bot: boolean,
-  ): Promise<void> {
-    if (bot) this.world.botSolutions.delete(`${bounty}/${solver}`);
-    else await this.store.delete(bounty, solver);
-    this.unusableSince.delete(`${bounty}/${solver}`);
+  ): Promise<SweptEntry[]> {
+    if (bot)
+      return this.world.botSolutions.has(`${bounty}/${solver}`)
+        ? [{ bounty, solver, id: null }]
+        : [];
+    return (await this.store.entries(bounty, solver)).map((entry) => ({
+      bounty,
+      solver,
+      id: { commitment: entry.commitment, bountyCreatedSlot: entry.bountyCreatedSlot ?? null },
+    }));
   }
 
   /**
-   * Deletes the stored solution of `(bounty, actor)` once `finalized`
-   * resolves, after the reveal or the `close_submission` that made it
-   * useless, queued behind the signer's operations on that bounty, unless a
-   * reveal with it is still possible.
+   * Once the reveal or `close_submission` whose transaction landed with
+   * `finalized` is finalized, checks the signer's entries on that bounty
+   * against the conditions of `storedSolutionUnusable` and deletes those that
+   * meet one, queued behind the signer's operations on that bounty. The rule
+   * is the sweep's; only the moment differs: the state that change made is
+   * finalized now, so no further wait is needed, and an entry goes soon after
+   * its reveal rather than at a later sweep.
    */
-  private forgetAfterFinalized(finalized: Promise<void>, bounty: Address, actor: Actor): void {
+  private checkOnceFinalized(finalized: Promise<void>, bounty: Address, actor: Actor): void {
     finalized
       .then(() =>
         this.inLane(`${bounty}/${actor.address}`, undefined, async () => {
-          if (this.disposed || this.revealStillPossible(bounty, actor.address)) return;
-          await this.deleteStoredSolution(bounty, actor.address, actor.bot);
+          if (this.disposed) return;
+          for (const entry of await this.sweptEntriesOf(bounty, actor.address, actor.bot))
+            if (this.storedSolutionUnusable(entry)) await this.deleteStoredSolution(entry);
         }),
       )
-      .catch((error: unknown) => console.error("deleting a stored solution failed", error));
+      .catch((error: unknown) => {
+        // A disposed simulation never finalizes it: nothing to check.
+        if (!(error instanceof ChainError && error.detail.kind === "cancelled"))
+          console.error("deleting a stored solution failed", error);
+      });
   }
 
-  /**
-   * True when a stored solution of `(bounty, solver)` can no longer be used:
-   * the bounty is closed; the finalized clock has passed the reveal deadline,
-   * or the unwon prizes were refunded; the finalized clock has passed the
-   * commit deadline and the solver has no submission; or the submission is
-   * no longer Committed. A bounty this world does not know keeps its entries.
-   */
-  private storedSolutionUnusable(bounty: Address, solver: Address): boolean {
-    const b = this.world.bounties.get(bounty);
-    if (!b) return this.world.closedBounties.has(bounty);
-    const finalized = this.clock.snapshot().finalizedUnixTimestamp;
-    if (finalized >= b.revealDeadline || b.refunded) return true;
-    const sub = this.findSubmission(bounty, solver);
-    if (!sub) return finalized >= b.commitDeadline;
-    return sub.state !== 1;
+  private async deleteStoredSolution(entry: SweptEntry): Promise<void> {
+    if (entry.id) await this.store.delete(entry.bounty, entry.solver, entry.id);
+    else this.world.botSolutions.delete(`${entry.bounty}/${entry.solver}`);
+    this.unusableSince.delete(this.sweptKey(entry));
   }
 
   /**
    * Deletes the stored solutions that can no longer be used, of this
-   * browser's keys and wallets and of the simulated solvers. Rule, where the
-   * spec is silent: an entry goes on the first sweep at least FINALITY_SLOTS
-   * slots after a sweep first found it unusable, so that an action already
-   * under way with it finishes first, and the deletion is queued behind the
+   * browser's keys and wallets and of the simulated solvers, under the
+   * conditions of `storedSolutionUnusable`. Those must hold on finalized
+   * state (spec 8); the simulated chain has no forks, so the state a sweep
+   * reads becomes finalized FINALITY_SLOTS slots later. An entry therefore
+   * goes on the first sweep at least FINALITY_SLOTS slots after a sweep first
+   * found it unusable, if it still is, and the deletion is queued behind the
    * signer's operations on that bounty.
    */
   private async sweepStoredSolutions(): Promise<void> {
     if (this.sweeping || this.disposed) return;
     this.sweeping = true;
     try {
-      const entries: { bounty: Address; solver: Address; bot: boolean }[] = [];
+      const entries: SweptEntry[] = [];
       for (const key of this.world.botSolutions.keys()) {
         const [bounty, solver] = key.split("/");
         if (bounty && solver)
-          entries.push({ bounty: bounty as Address, solver: solver as Address, bot: true });
+          entries.push({ bounty: bounty as Address, solver: solver as Address, id: null });
       }
       for (const identity of this.world.identities) {
         if (identity.kind !== "demo" && identity.kind !== "wallet") continue;
         for (const entry of await this.store.list(identity.address))
-          entries.push({ bounty: entry.bounty, solver: identity.address, bot: false });
+          entries.push({
+            bounty: entry.bounty,
+            solver: identity.address,
+            id: {
+              commitment: entry.commitment,
+              bountyCreatedSlot: entry.bountyCreatedSlot ?? null,
+            },
+          });
       }
       const finalizedSlot = this.clock.snapshot().finalizedSlot;
       const present = new Set<string>();
-      for (const { bounty, solver, bot } of entries) {
-        const key = `${bounty}/${solver}`;
+      for (const entry of entries) {
+        const key = this.sweptKey(entry);
         present.add(key);
-        if (!this.storedSolutionUnusable(bounty, solver)) {
+        if (!this.storedSolutionUnusable(entry)) {
           this.unusableSince.delete(key);
           continue;
         }
@@ -1750,9 +1949,11 @@ export class SimulatedGateway implements ChainGateway, BotHost {
         }
         if (finalizedSlot < since || this.pendingDeletions.has(key)) continue;
         this.pendingDeletions.add(key);
-        void this.inLane(key, undefined, async () => {
-          if (!this.disposed && this.storedSolutionUnusable(bounty, solver))
-            await this.deleteStoredSolution(bounty, solver, bot);
+        void this.inLane(`${entry.bounty}/${entry.solver}`, undefined, async () => {
+          if (this.disposed) return;
+          // Judged again on the latest saved world, which holds what other tabs did.
+          this.syncAndRepair();
+          if (this.storedSolutionUnusable(entry)) await this.deleteStoredSolution(entry);
         })
           .catch((error: unknown) => console.error("deleting a stored solution failed", error))
           .finally(() => this.pendingDeletions.delete(key));
@@ -1892,7 +2093,7 @@ export class SimulatedGateway implements ChainGateway, BotHost {
             : await this.send(op, "close-winner-record", [
                 closeWinnerRecordIx({ solver: actor.address, record: found.address, bounty }),
               ]);
-        if (found.kind === "submission") this.forgetAfterFinalized(tx.finalized, bounty, actor);
+        if (found.kind === "submission") this.checkOnceFinalized(tx.finalized, bounty, actor);
         const rentReturned = tx.results.rentReturned ?? 0n;
         return { value: { rentReturned }, result: { rentReturned } };
       },
@@ -1969,7 +2170,7 @@ export class SimulatedGateway implements ChainGateway, BotHost {
               }
               this.progress(op, handle, fraction);
             },
-            actor.signal,
+            op.actor.signal,
           );
           if (stages.current) this.finishStep(op, stages.current, true, {});
         } catch (error) {
@@ -2246,25 +2447,42 @@ export class SimulatedGateway implements ChainGateway, BotHost {
   }
 
   private async fundStarter(owner: Address): Promise<void> {
-    // Recorded like landed transactions, so another tab's world gets them too.
-    const applied = (transaction: AppliedTransaction) => this.landed(transaction);
-    fundLamports(this.world, this.clock, owner, STARTER_LAMPORTS, applied);
-    for (const m of this.world.mints.values()) {
-      const whole = STARTER_TOKENS[m.symbol];
-      if (whole)
-        await fundTokens(
-          this.world,
-          this.clock,
-          owner,
-          m,
-          whole * 10n ** BigInt(m.decimals),
-          applied,
+    // The token accounts are derived first, so that the step under the world's lock is synchronous.
+    const accounts = new Map<Address, Address>();
+    for (const m of this.world.mints.values())
+      if (STARTER_TOKENS[m.symbol])
+        accounts.set(
+          m.address,
+          await findAssociatedTokenAddress(owner, tokenProgramOf(m), m.address),
         );
-    }
-    this.persistNow();
+    // Applied and recorded like landed transactions, so another tab's world gets them too.
+    await this.inWorld(() => {
+      const applied = (transaction: AppliedTransaction) =>
+        this.recordApplied(transaction.signature);
+      fundLamports(this.world, this.clock, owner, STARTER_LAMPORTS, applied);
+      for (const m of this.world.mints.values()) {
+        const whole = STARTER_TOKENS[m.symbol];
+        const account = accounts.get(m.address);
+        if (whole && account)
+          fundTokensTo(
+            this.world,
+            this.clock,
+            owner,
+            m,
+            account,
+            whole * 10n ** BigInt(m.decimals),
+            applied,
+          );
+      }
+    });
   }
 
-  private async moveClock(seconds: number, reason: "advance" | "jump"): Promise<ChainClock> {
+  /** Moves the clock forward by `secondsFrom()`, read on the latest saved clock, under the world's lock. */
+  private async moveClock(
+    secondsFrom: () => number,
+    reason: "advance" | "jump",
+  ): Promise<ChainClock> {
+    const seconds = secondsFrom();
     if (!(seconds > 0)) return this.clock.snapshot();
     await this.operate(
       "move-clock",
@@ -2273,11 +2491,14 @@ export class SimulatedGateway implements ChainGateway, BotHost {
       { seconds: Math.ceil(seconds) },
       null,
       async (op) => {
-        const from = { slot: this.clock.slot, unixTimestamp: this.clock.unixTimestamp };
-        this.clock.advance(Math.ceil(seconds));
-        const to = { slot: this.clock.slot, unixTimestamp: this.clock.unixTimestamp };
+        const { from, to } = await this.inWorld(() => {
+          const from = { slot: this.clock.slot, unixTimestamp: this.clock.unixTimestamp };
+          const by = secondsFrom();
+          if (by > 0) this.clock.advance(Math.ceil(by));
+          const to = { slot: this.clock.slot, unixTimestamp: this.clock.unixTimestamp };
+          return { from, to };
+        });
         this.emit({ type: "clock.moved", operationId: op.id, from, to, reason });
-        this.persistNow();
         return {
           value: null,
           result: { fromSlot: from.slot, toSlot: to.slot, toUnixTimestamp: to.unixTimestamp },
@@ -2373,7 +2594,11 @@ export class SimulatedGateway implements ChainGateway, BotHost {
       setSpeed: (speed) => this.clock.setSpeed(speed),
       isPaused: () => this.clock.isPaused(),
       setPaused: (paused) => this.clock.setPaused(paused),
-      advanceClock: (seconds) => this.moveClock(seconds, "advance"),
+      advanceClock: (seconds) => {
+        // Measured from where the clock stood when asked, even if another tab moved it meanwhile.
+        const target = this.clock.unixTimestamp + seconds;
+        return this.moveClock(() => target - this.clock.unixTimestamp, "advance");
+      },
       jumpTo: async (bounty, target: ClockTarget) => {
         const b = this.world.bounties.get(bounty) ?? this.world.closedBounties.get(bounty);
         if (!b) throw new ChainError({ kind: "not-found", what: "bounty", address: bounty });
@@ -2385,7 +2610,7 @@ export class SimulatedGateway implements ChainGateway, BotHost {
               : b.revealDeadline;
         // One second past the target on the finalized clock, so a reveal can go at once (7.2).
         const required = time + 1 + Math.ceil((FINALITY_SLOTS * SLOT_MS) / 1000);
-        return this.moveClock(required - this.clock.unixTimestamp, "jump");
+        return this.moveClock(() => required - this.clock.unixTimestamp, "jump");
       },
       getFaults: () => this.faults,
       setFaults: (faults) => {
@@ -2399,7 +2624,15 @@ export class SimulatedGateway implements ChainGateway, BotHost {
           this.claimBots();
         }
         this.updateBots();
-        this.persistNow();
+        if (!this.persist) return;
+        // Set again on the latest saved world, under the lock: a save another tab made
+        // while this one waited for the lock does not undo the setting.
+        this.inWorld(() => {
+          this.world.botsEnabled = enabled;
+        }).then(
+          () => this.updateBots(),
+          (error: unknown) => console.error("saving the simulated world failed", error),
+        );
       },
       reset: async () => {
         const bots = this.world.botsEnabled;
@@ -2412,15 +2645,14 @@ export class SimulatedGateway implements ChainGateway, BotHost {
         this.world.botsEnabled = bots;
         this.log.clear();
         this.faults = DEFAULT_FAULTS;
-        this.ownTransactions = [];
         this.unusableSince.clear();
         this.lastClockSlot = this.clock.slot;
         await this.operate("reset", this.testerActor(null), null, {}, null, async () => ({
           value: null,
           result: {},
         }));
-        // Written without adopting: the new world replaces every tab's.
-        this.writeWorld();
+        // Written without adopting, under the world's lock: the new world replaces every tab's.
+        if (this.persist) await withLock(WORLD_LOCK, () => this.writeWorld());
         if (!this.disposed) {
           this.clock.start();
           this.updateBots();
@@ -2438,10 +2670,13 @@ export class SimulatedGateway implements ChainGateway, BotHost {
     void this.sweepStoredSolutions();
   }
 
+  /** Stops the clock, the simulated actors and the listeners; actions still running settle as cancelled. */
   dispose(): void {
+    if (this.disposed) return;
     this.disposed = true;
+    this.disposal.abort();
     this.bots.stop();
-    this.clock.stop();
+    this.clock.dispose();
     this.unsubscribeClock();
     this.removeStorageListener?.();
     this.botLock?.abort();

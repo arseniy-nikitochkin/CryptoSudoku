@@ -1,22 +1,28 @@
 import { isAddress } from "@solana/kit";
 import { useNavigate } from "@tanstack/react-router";
-import { useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { formatAmount, parseAmount } from "../../chain/amounts.ts";
 import type { CreateBountyInput, ScheduleInput } from "../../chain/gateway.ts";
+import { scheduleFrom } from "../../chain/schedule.ts";
 import { SCHEMES } from "../../chain/schemes.ts";
 import { assetWarnings } from "../../chain/status.ts";
 import { type Address, type Asset, SOL, type TokenAsset } from "../../chain/types.ts";
 import { Section } from "../../layout/Page.tsx";
 import { cn } from "../../lib/cn.ts";
 import { intentHandlers } from "../../lib/preload.ts";
+import { getSudokuEngine, knownSolution } from "../../sudoku/engine-client.ts";
 import { checkGivens } from "../../sudoku/rules.ts";
 import { Button } from "../../ui/Button.tsx";
+import { CheckboxChip } from "../../ui/CheckboxChip.tsx";
 import { Field, Input, Select } from "../../ui/Field.tsx";
+import { IconAlert } from "../../ui/icons.tsx";
 import type { BoxSide } from "../board/index.ts";
 import { ModeSwitch } from "../proof/ModeSwitch.tsx";
 import { SchemePicker } from "../proof/SchemePicker.tsx";
+import { useChainNow } from "../wallet/chainClock.ts";
 import { loadGateway, warmGateway } from "../wallet/gateway.ts";
 import { useSigner } from "../wallet/signer.ts";
+import { useActionsUnavailable } from "./availability.ts";
 import { ErrorNotice } from "./ErrorNotice.tsx";
 import { describeError, errorNameOf } from "./errors.ts";
 import { useAssets } from "./hooks.ts";
@@ -56,6 +62,31 @@ function sameCells(a: Uint8Array, b: Uint8Array): boolean {
 /** The u64 limit of spec 5.1 amounts. */
 const U64_MAX = 2n ** 64n - 1n;
 
+/** How long the in-browser solver may take when Create is pressed (spec 8). */
+const SOLVE_LIMIT_MS = 10_000;
+
+/** The board a check was made for: its size and every cell. */
+function boardKeyOf(boxSide: BoxSide, cells: Uint8Array): string {
+  return `${boxSide}:${cells.join(",")}`;
+}
+
+/**
+ * What the check when Create is pressed found for one board (spec 8 "Creator
+ * mode"): it has a solution, it has none, or the solver stopped after 10
+ * seconds, or failed, without settling it.
+ */
+type Solvability =
+  | { readonly state: "checking"; readonly board: string }
+  | { readonly state: "solved"; readonly board: string }
+  | { readonly state: "no-solution"; readonly board: string }
+  | { readonly state: "not-checked"; readonly board: string; readonly why: "gave-up" | "failed" };
+
+/** A date and time for a chain unix time, in this browser's time zone. */
+const dateTimeFormat = new Intl.DateTimeFormat("en-GB", {
+  dateStyle: "medium",
+  timeStyle: "short",
+});
+
 type FormField = "board" | "asset" | "prize" | "winners" | "schedule" | "schemes";
 type Problems = Partial<Record<FormField, string>>;
 
@@ -91,6 +122,16 @@ function givensProblem(boxSide: BoxSide, cells: Uint8Array): string | null {
   return "The givens break the rules of the puzzle.";
 }
 
+/** A warning of spec 8 in the create form. */
+function FormWarning({ name, children }: { name: string; children: ReactNode }) {
+  return (
+    <p className="flex items-start gap-2.5 text-ink-muted text-sm" data-warning={name}>
+      <IconAlert size={16} className="mt-0.5 shrink-0 text-warning" />
+      <span className="min-w-0">{children}</span>
+    </p>
+  );
+}
+
 /**
  * The creator's form (spec 8 "Creator mode"): admission mode, asset, prize per
  * winner, winners and schedule, wired to `createBounty`. Mistakes are shown
@@ -122,6 +163,21 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
   const create = useChainAction(({ gateway, options }, input: CreateBountyInput) =>
     gateway.createBounty(input, options),
   );
+  const unavailable = useActionsUnavailable();
+  const chainNow = useChainNow();
+  // The solvability check of the board, and the box that says nobody can win it, both for one
+  // board: any edit makes them another board's, which clears the box.
+  const board = boardKeyOf(boxSide, cells);
+  const [solvability, setSolvability] = useState<Solvability | null>(null);
+  const found = solvability?.board === board ? solvability : null;
+  const [nobodyCanWin, setNobodyCanWin] = useState<string | null>(null);
+  const ticked = nobodyCanWin === board;
+  const blockedByNoSolution = found?.state === "no-solution" && !ticked;
+  // The board now, for a check that ends after the creator edited it.
+  const latestBoard = useRef(board);
+  useEffect(() => {
+    latestBoard.current = board;
+  });
 
   const list: readonly Asset[] = assets.data ?? [SOL];
   const mint = mintText.trim();
@@ -237,13 +293,62 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
       ? perWinner * BigInt(winners)
       : null;
 
+  const schedule: ScheduleInput =
+    mode === "proof"
+      ? { expiresIn: REVEAL_FOR[expiryPreset] }
+      : { commitFor: COMMIT_FOR[commitPreset], revealFor: REVEAL_FOR[revealPreset] };
+  // The reveal_deadline (proof mode: the expiry) the transaction would carry, estimated from the
+  // chain's clock as the gateway computes it (spec 8, the cancellation warning).
+  const refundsFrom =
+    chainNow === null
+      ? null
+      : scheduleFrom(schedule, mode === "proof" ? 1 : 0, chainNow).revealDeadline;
+
+  /**
+   * The check when Create is pressed (spec 8 "Creator mode"): true when the
+   * board may go on to the action. A board the form generated, and so solved,
+   * passes at once; any other is solved in the browser for up to 10 seconds.
+   * No solution: Create waits for the box. The solver stopped: the warning
+   * shows, and the next press goes ahead.
+   */
+  const solvable = async (): Promise<boolean> => {
+    if (knownSolution(boxSide, cells)) return true;
+    if (found?.state === "solved" || found?.state === "not-checked") return true;
+    if (found?.state === "no-solution") return ticked;
+    if (found?.state === "checking") return false;
+    const forBoard = board;
+    setSolvability({ state: "checking", board: forBoard });
+    let result: Solvability;
+    try {
+      const outcome = await getSudokuEngine().solve(boxSide, cells.slice(), {
+        timeLimitMs: SOLVE_LIMIT_MS,
+      });
+      result =
+        outcome.status === "solved"
+          ? { state: "solved", board: forBoard }
+          : outcome.status === "no-solution"
+            ? { state: "no-solution", board: forBoard }
+            : {
+                state: "not-checked",
+                board: forBoard,
+                why: outcome.status === "gave-up" ? "gave-up" : "failed",
+              };
+    } catch {
+      // The engine failed or was stopped: the board was not checked.
+      result = { state: "not-checked", board: forBoard, why: "failed" };
+    }
+    setSolvability(result);
+    return result.state === "solved";
+  };
+
   const submit = async () => {
     setChecked(true);
+    if (unavailable) return;
     if (Object.keys(validate()).length > 0 || perWinner === null || asset === null) return;
-    const schedule: ScheduleInput =
-      mode === "proof"
-        ? { expiresIn: REVEAL_FOR[expiryPreset] }
-        : { commitFor: COMMIT_FOR[commitPreset], revealFor: REVEAL_FOR[revealPreset] };
+    const forBoard = board;
+    if (!(await solvable())) return;
+    // The board changed while it was being solved: that check was for another board.
+    if (forBoard !== latestBoard.current) return;
     const input: CreateBountyInput = {
       boxSide,
       givens: cells.slice(),
@@ -267,15 +372,22 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
   return (
     <>
       <Section title="Admission">
-        <ModeSwitch
-          value={mode}
-          onChange={(next) => {
-            setMode(next);
-            edited();
-          }}
-          block
-        />
-        {mode === "proof" ? (
+        {unavailable ? (
+          // The proof-mode controls act only on the simulation (spec 8 "Devnet preview").
+          <p className="text-ink-muted text-sm" data-unavailable="">
+            Commit-reveal. The admission mode switch and the proof schemes are hidden: {unavailable}
+          </p>
+        ) : (
+          <ModeSwitch
+            value={mode}
+            onChange={(next) => {
+              setMode(next);
+              edited();
+            }}
+            block
+          />
+        )}
+        {mode === "proof" && !unavailable ? (
           <SchemePicker
             value={schemeIds}
             onChange={(next) => {
@@ -436,15 +548,61 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
             ? `Total deposit: ${formatAmount(deposit, asset.decimals)} ${asset.symbol} (${formatAmount(perWinner, asset.decimals)} × ${winners})`
             : "Total deposit: enter a prize and winners"}
         </p>
+        <FormWarning name="cancellation">
+          A bounty cannot be cancelled. Prizes nobody wins return to you from the{" "}
+          {mode === "proof" ? "expiry" : "reveal deadline"},{" "}
+          {refundsFrom === null ? (
+            "a time read from the chain's clock"
+          ) : (
+            <time dateTime={new Date(refundsFrom * 1000).toISOString()} data-refunds-from="">
+              about {dateTimeFormat.format(new Date(refundsFrom * 1000))}
+            </time>
+          )}
+          , through the close action.
+        </FormWarning>
+        {found?.state === "checking" ? (
+          <p className="text-ink-muted text-xs" data-solvability="checking">
+            Checking in this browser that the board has a solution, for up to 10 seconds.
+          </p>
+        ) : null}
+        {found?.state === "no-solution" ? (
+          <div className="flex flex-col gap-2" data-solvability="no-solution">
+            <FormWarning name="no-solution">
+              This board has no solution, so nobody can win this bounty, and the deposit stays
+              locked until the {mode === "proof" ? "expiry" : "reveal deadline"}.
+            </FormWarning>
+            <CheckboxChip
+              checked={ticked}
+              onCheckedChange={(on) => setNobodyCanWin(on ? board : null)}
+              label="Nobody can win this bounty, and I still want to create it"
+              name="nobody-can-win"
+            />
+          </div>
+        ) : null}
+        {found?.state === "not-checked" ? (
+          <FormWarning name="not-checked">
+            {found.why === "gave-up"
+              ? "The solver in this browser stopped after 10 seconds, so whether this board has a solution was not checked."
+              : "The solver in this browser could not run, so whether this board has a solution was not checked."}{" "}
+            If it has none, nobody can win, and the deposit stays locked until the{" "}
+            {mode === "proof" ? "expiry" : "reveal deadline"}. Create stays available.
+          </FormWarning>
+        ) : null}
         <Button
           variant="primary"
           block
-          loading={create.running}
+          loading={create.running || found?.state === "checking"}
+          disabled={blockedByNoSolution || unavailable !== null}
           onClick={() => void submit()}
           {...intentHandlers(warmGateway)}
         >
           Create bounty
         </Button>
+        {unavailable ? (
+          <p className="text-ink-muted text-xs" data-unavailable="">
+            {unavailable}
+          </p>
+        ) : null}
         <p className="text-ink-faint text-xs">
           The prize is deposited when the bounty is created. Only the program pays it out.
         </p>

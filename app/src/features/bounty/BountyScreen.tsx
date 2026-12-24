@@ -24,6 +24,7 @@ import {
 import { useChainNow } from "../wallet/chainClock.ts";
 import { useSigner } from "../wallet/signer.ts";
 import { useSolverActions } from "./actions.ts";
+import { useActionsUnavailable } from "./availability.ts";
 import { useBoardCheck } from "./boardCheck.ts";
 import { CreatorAction } from "./CreatorPanel.tsx";
 import { ErrorNotice } from "./ErrorNotice.tsx";
@@ -31,6 +32,7 @@ import { useSolverStatus } from "./hooks.ts";
 import { PhaseTimeline } from "./PhaseTimeline.tsx";
 import { ProveAction } from "./ProveAction.tsx";
 import { amountText, keyDeadline, PhaseBadge, PreviewMark } from "./present.tsx";
+import { RepeatCommitWarning } from "./RepeatCommitWarning.tsx";
 import { SignerGate } from "./SignerGate.tsx";
 import { SolverAction, SolverActionSkeleton, SolverNotices, SolverResult } from "./SolverPanel.tsx";
 import { SkipTools } from "./TestingTools.tsx";
@@ -58,6 +60,19 @@ export function BountyScreen({ view }: { view: BountyView }) {
     computeConflicts: findConflicts,
   });
   const boardCheck = useBoardCheck(account.boxSide, account.cells, editor);
+  const unavailable = useActionsUnavailable();
+  // The repeat-commit warning, while it asks: for the board as it was when Commit was pressed.
+  const [repeat, setRepeat] = useState<{
+    readonly solution: Uint8Array;
+    readonly replaces: Uint8Array;
+    readonly seq: number;
+    readonly forCells: Uint8Array;
+    readonly signer: string;
+  } | null>(null);
+  const asking =
+    repeat !== null && repeat.forCells === editor.cells && repeat.signer === signer?.address
+      ? repeat
+      : null;
   const [autofill, setAutofill] = useState<AutofillStatus>({ state: "idle" });
   usePreloadOnIdle(prewarmEngine);
   const [notice, setNotice] = useState<string | null>(null);
@@ -69,6 +84,8 @@ export function BountyScreen({ view }: { view: BountyView }) {
   const editable = next
     ? next.kind === "commit" ||
       next.kind === "prove" ||
+      // A committed solver may commit again while commits are open (spec 8).
+      (next.kind === "wait" && next.commitAgainUntil !== null && now < next.commitAgainUntil) ||
       // No stored solution: the board is typed in, and the commitment has no salt (spec 5.5).
       (next.kind === "reveal" && !solver.data?.solutionStored)
     : status.phase === "commit" || status.phase === "open";
@@ -129,9 +146,40 @@ export function BountyScreen({ view }: { view: BountyView }) {
     say(`Pasted a ${side}×${side} solution.`);
   };
 
+  /**
+   * The guard on committing again (spec 8). It counts only a Submission of
+   * this bounty instance in state Committed. The same commitment goes to the
+   * gateway, which sends nothing and stores the solution; another one shows
+   * the repeat-commit warning first, and nothing is sent until it is
+   * confirmed. The gateway checks again against the chain, and refuses a
+   * second commit while one is pending in any tab.
+   */
   const commit = async () => {
     const solution = boardCheck.check();
-    if (solution) await actions.commit.run(solution);
+    if (!solution || !signer) return;
+    const sub = solver.data?.submission ?? null;
+    const committed =
+      sub !== null && sub.state === 1 && sub.bountyCreatedSlot === account.createdSlot ? sub : null;
+    if (committed) {
+      const { bytesEqual, computeCommitment } = await import("../../chain/commitment.ts");
+      const commitment = await computeCommitment(account.address, signer.address, solution);
+      if (!bytesEqual(commitment, committed.commitment)) {
+        setRepeat({
+          solution,
+          replaces: committed.commitment,
+          seq: committed.seq,
+          forCells: editor.cells,
+          signer: signer.address,
+        });
+        return;
+      }
+    }
+    await actions.commit.run(solution, committed?.commitment ?? null);
+  };
+  const confirmRepeat = async () => {
+    const confirmed = asking;
+    setRepeat(null);
+    if (confirmed) await actions.commit.run(confirmed.solution, confirmed.replaces);
   };
   const reveal = async () => {
     if (solver.data?.solutionStored) {
@@ -243,10 +291,21 @@ export function BountyScreen({ view }: { view: BountyView }) {
                   onCommit={() => void commit()}
                   onReveal={() => void reveal()}
                   boardProblem={boardCheck.problem?.message ?? null}
+                  unavailable={unavailable}
+                  repeatWarning={
+                    asking ? (
+                      <RepeatCommitWarning
+                        seq={asking.seq}
+                        onConfirm={() => void confirmRepeat()}
+                        onCancel={() => setRepeat(null)}
+                      />
+                    ) : null
+                  }
                   proof={
                     <ProveAction
                       bounty={account.address}
                       boxSide={account.boxSide}
+                      unavailable={unavailable}
                       acceptedSchemes={
                         solver.data.nextAction.kind === "prove"
                           ? solver.data.nextAction.acceptedSchemes

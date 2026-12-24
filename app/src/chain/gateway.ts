@@ -126,6 +126,12 @@ export interface CommitResult extends ActionResult {
   readonly commitment: Uint8Array;
   /** Where the solution was stored for the reveal (7.2); also in `SolverStatus.solutionStorage`. */
   readonly storage: SolutionStorageKind;
+  /**
+   * True when the signer's Submission on this bounty instance already held
+   * this commitment: nothing was sent, `signatures` is empty, and the solution
+   * was stored as for a commit (spec 8, "A guard on committing again").
+   */
+  readonly alreadyCommitted: boolean;
 }
 
 export interface RevealResult extends ActionResult {
@@ -223,25 +229,38 @@ export interface ExternalChange {
 /**
  * The app's single way to the chain (spec 8).
  *
- * The stored solution (spec 7.2 "Solution storage"), a rule every
- * implementation follows, so that no solution and no prize is lost:
- * - `commit` stores the solution before it sends. Operations on one bounty
- *   by one signer run one at a time, in the order they were called.
- * - An implementation deletes a stored solution after a failed commit only
- *   when it knows the transaction did not land, and only its own entry, and
- *   only when the chain does not hold that entry's commitment. It then puts
- *   back the entry the commit replaced. On a real network an `expired`
- *   failure, a timeout or a `network` failure with `mayHaveLanded` can hide
- *   a landed commit, so the entry stays.
- * - Otherwise a stored solution is deleted only once it can no longer be
- *   used, read at finalized commitment: after its reveal is finalized, after
- *   a `closeSubmission` of its submission is finalized, once the reveal
- *   deadline has passed or the unwon prizes were refunded, once the commit
- *   deadline has passed with no submission of the solver, and once the
- *   bounty is closed. A deletion never removes an entry while a Committed
- *   submission of that solver can still be revealed, and an entry for a
- *   bounty the implementation cannot read is kept. A leftover plaintext
- *   solution is exposure: the same board may be open elsewhere.
+ * The stored solution (spec 7.2 "Solution storage", 8 "Stored solutions"),
+ * a rule every implementation follows, so that no solution and no prize is
+ * lost:
+ * - An entry is identified by its commitment and the bounty's `created_slot`
+ *   at the commit. `commit` writes its entry before the wallet is asked to
+ *   sign, or, on the simulation, before the action runs. It never overwrites
+ *   an entry with another identity, and a write the browser refuses leaves
+ *   every earlier copy in place.
+ * - While a commit from one signer on one bounty is pending, until it is
+ *   confirmed, failed or its blockhash has expired, no other commit from that
+ *   signer on that bounty is sent from any tab of this browser: `commit`
+ *   refuses with "commit-pending" and never queues. Other operations on one
+ *   bounty by one signer run one at a time, in the order they were called.
+ * - After a failed commit, the entry that commit wrote is removed only when
+ *   no commit with that commitment is pending in any tab, and the
+ *   transaction is known to have had no effect: the wallet refused to sign,
+ *   it was refused before sending, it was included with an error, or the
+ *   block height passed the last valid block height of every transaction
+ *   sent for it with none of their signatures having a status. A `network`
+ *   failure leaves it unknown and keeps the entry; so does a timeout. An
+ *   entry with the same identity that existed before the commit is kept.
+ * - The reveal uses the entry that matches the Submission's commitment and
+ *   `bounty_created_slot`, read at finalized commitment.
+ * - Otherwise an entry is deleted only on state read successfully at
+ *   finalized commitment, and only when one of these holds: no Bounty exists
+ *   at its bounty address, or its `created_slot` differs from the entry's;
+ *   the Bounty's `refunded` is set; the finalized clock is at or after
+ *   `reveal_deadline`; or the finalized clock is at or after
+ *   `commit_deadline` and the solver's Submission is not Committed with the
+ *   entry's commitment and slot. An entry for a bounty the implementation
+ *   cannot read is kept. A leftover plaintext solution is exposure: the same
+ *   board may be open elsewhere.
  */
 export interface ChainGateway {
   readonly network: NetworkName;
@@ -302,18 +321,35 @@ export interface ChainGateway {
   createBounty(input: CreateBountyInput, options: ActionOptions): Promise<CreateBountyResult>;
   /**
    * Checks the solution, computes the commitment, stores the solution, sends
-   * `commit` (5.3, 7.2). A repeat commit is sent like the first: it replaces
-   * the commitment and takes a later sequence number (5.3).
+   * `commit` (5.3, 7.2), with the guard of spec 8 ("A guard on committing
+   * again"), which counts only a Submission of this bounty instance in state
+   * Committed:
+   * - When that Submission already holds this commitment, nothing is sent:
+   *   the solution is stored and the result says `alreadyCommitted`.
+   * - `replaces` is the commitment the solver confirmed replacing after the
+   *   repeat-commit warning, or null when they saw no Committed Submission.
+   *   When the Submission holds another commitment than both, nothing is
+   *   stored or sent, and the commit is refused with "submission-changed".
+   *   Absent, no confirmation is checked (simulated actors, tests).
+   * - A repeat commit that is sent replaces the commitment and takes a later
+   *   sequence number (5.3).
+   * - Refused with "commit-pending" while another commit from this signer on
+   *   this bounty is pending in any tab of this browser.
    */
   commit(
-    input: { readonly bounty: Address; readonly solution: Uint8Array },
+    input: {
+      readonly bounty: Address;
+      readonly solution: Uint8Array;
+      readonly replaces?: Uint8Array | null;
+    },
     options: ActionOptions,
   ): Promise<CommitResult>;
   /**
    * Sends `reveal`, with `claim_*` in the same transaction when seq < N
    * (5.4), once the finalized clock has passed the opening time (7.2). Uses
-   * the stored solution unless one is given; the early check compares the
-   * solution's hash with the commitment.
+   * the stored entry that matches the Submission's commitment and
+   * `bounty_created_slot` unless a solution is given; the early check
+   * compares the solution's hash with the commitment.
    */
   reveal(
     input: { readonly bounty: Address; readonly solution?: Uint8Array },
@@ -340,6 +376,10 @@ export interface ChainGateway {
     options: ActionOptions,
   ): Promise<ProveAndSubmitResult>;
 
-  /** Stops timers and listeners. */
+  /**
+   * Stops timers and listeners. Actions still running settle rather than
+   * hang: each rejects with "cancelled" before it sends or, on the
+   * simulation, lands another transaction.
+   */
   dispose(): void;
 }

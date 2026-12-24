@@ -87,8 +87,8 @@ function sentence(warning: AnyWarning): ReactNode {
     case "solution-stored-locally":
       return (
         <>
-          Your solution is stored only in this browser until you reveal it. Clearing this site's
-          data would lose it.
+          Your solution is stored only in this browser until you reveal it, and the browser may
+          remove it. Clearing this site's data would lose it.
         </>
       );
     case "solution-memory-only":
@@ -102,9 +102,11 @@ function sentence(warning: AnyWarning): ReactNode {
     case "solution-mismatch":
       return (
         <>
-          The solution stored in this browser is not the one your commitment holds, so it cannot be
-          revealed. Enter the solution you committed on the board, then reveal. While commits are
-          open you can also commit again, which takes a later place in the order.
+          No solution stored in this browser matches your commitment on-chain, so none can be
+          revealed from here. While commits are open, enter the solution you committed on the board
+          and press Commit again: the same solution sends nothing and stores it in this browser. A
+          different solution would replace your commitment and take a later place in the order. Once
+          reveals open, you can also reveal with the solution entered on the board.
         </>
       );
     case "solution-missing":

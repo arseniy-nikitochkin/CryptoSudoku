@@ -27,12 +27,15 @@ export function ProveAction({
   boxSide,
   state,
   onSubmit,
+  unavailable = null,
 }: {
   bounty: string;
   acceptedSchemes: readonly number[];
   boxSide: BoxSide;
   state: ActionState<ProveAndSubmitResult>;
   onSubmit: (scheme: number) => void;
+  /** Why actions cannot run on this network, or null (spec 8 "Devnet preview"). */
+  unavailable?: string | null;
 }) {
   const [scheme, setScheme] = useState<number | null>(null);
   const [prover, setProver] = useState<{ scheme: number; status: ProverStatus } | null>(null);
@@ -69,7 +72,7 @@ export function ProveAction({
         variant="primary"
         block
         loading={running || status === "loading"}
-        disabled={scheme === null || status === "failed"}
+        disabled={scheme === null || status === "failed" || unavailable !== null}
         onClick={() => {
           if (scheme === null) return;
           setSince(Date.now());
@@ -78,6 +81,11 @@ export function ProveAction({
       >
         {scheme === null ? "Choose a scheme to prove with" : "Prove and submit"}
       </Button>
+      {unavailable ? (
+        <p className="text-ink-muted text-xs" data-unavailable="">
+          {unavailable}
+        </p>
+      ) : null}
       {state.status === "failed" ? <ErrorNotice error={state.error} /> : null}
       {since !== null ? (
         <Suspense fallback={null}>

@@ -221,12 +221,17 @@ export interface SolverStatusInput {
   /** The payout of this solver on this bounty instance, where known. */
   readonly paid: SolverStatus["paid"];
   /**
-   * The solution this browser stores for `(bounty, solver)`, if any: the hex
-   * of its commitment and where it is kept. It counts as stored only when the
-   * commitment equals the submission's.
+   * A solution this browser stores for `(bounty, solver)`, if any: the hex of
+   * its commitment, the bounty's `created_slot` it was committed under, and
+   * where it is kept. Pass the entry that matches the submission when there
+   * is one. It counts as stored only when the commitment equals the
+   * submission's and the slot equals the submission's `bounty_created_slot`;
+   * a slot that is null or absent (an entry stored by an earlier version of
+   * the app) matches any.
    */
   readonly storedSolution: {
     readonly commitment: string;
+    readonly bountyCreatedSlot?: number | null;
     readonly storage: SolutionStorageKind;
   } | null;
   readonly clock: ChainClock;
@@ -245,8 +250,12 @@ export function computeSolverStatus(input: SolverStatusInput): SolverStatus {
   const mode = bounty?.mode ?? 0;
   const live = bounty !== null && input.accountOpen;
   const stored = input.storedSolution;
+  const storedSlot = stored?.bountyCreatedSlot ?? null;
   const storedMatches =
-    stored !== null && sub !== null && stored.commitment.toLowerCase() === toHex(sub.commitment);
+    stored !== null &&
+    sub !== null &&
+    stored.commitment.toLowerCase() === toHex(sub.commitment) &&
+    (storedSlot === null || storedSlot === sub.bountyCreatedSlot);
   let solutionStored = false;
 
   if (bounty === null || mode === 0) {
@@ -272,7 +281,12 @@ export function computeSolverStatus(input: SolverStatusInput): SolverStatus {
       outcome = "pending";
       const opens = revealOpensAt(bounty);
       if (now < opens) {
-        next = { kind: "wait", waitsFor: "reveal", opensAt: opens };
+        next = {
+          kind: "wait",
+          waitsFor: "reveal",
+          opensAt: opens,
+          commitAgainUntil: now < bounty.commitDeadline ? bounty.commitDeadline : null,
+        };
       } else if (now < bounty.revealDeadline && !bounty.refunded) {
         if (canStillWin(bounty, sub.seq)) {
           next = {
@@ -311,7 +325,12 @@ export function computeSolverStatus(input: SolverStatusInput): SolverStatus {
           next = { kind: "claim", reason: "reveal-deadline-passed" };
         } else {
           outcome = "pending";
-          next = { kind: "wait", waitsFor: "claim", opensAt: bounty.revealDeadline };
+          next = {
+            kind: "wait",
+            waitsFor: "claim",
+            opensAt: bounty.revealDeadline,
+            commitAgainUntil: null,
+          };
         }
       } else {
         outcome = "not-a-winner";

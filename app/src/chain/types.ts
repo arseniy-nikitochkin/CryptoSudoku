@@ -201,7 +201,7 @@ export interface Signer {
 
 /** The chain's clock as the chain sees it (spec 7.2 "Chain time, not local time"). */
 export interface ChainClock {
-  /** Latest processed slot. */
+  /** Latest slot the gateway reads: processed on the simulation, confirmed in the devnet preview. */
   readonly slot: number;
   /** `Clock.unix_timestamp` at that slot, in seconds. */
   readonly unixTimestamp: number;
@@ -447,7 +447,17 @@ export type SolverNextAction =
       readonly closesAt: number;
       readonly acceptedSchemes: readonly number[];
     }
-  | { readonly kind: "wait"; readonly waitsFor: "reveal" | "claim"; readonly opensAt: number }
+  | {
+      readonly kind: "wait";
+      readonly waitsFor: "reveal" | "claim";
+      readonly opensAt: number;
+      /**
+       * While the commit phase lasts, a solver whose Submission on this bounty
+       * instance is Committed may commit again, through the guard of spec 8
+       * ("A guard on committing again"): the commit deadline. Null otherwise.
+       */
+      readonly commitAgainUntil: number | null;
+    }
   | {
       readonly kind: "nothing";
       readonly reason:
@@ -473,8 +483,9 @@ export type SolverWarning =
    */
   | { readonly kind: "solution-memory-only" }
   /**
-   * The solution stored here does not hash to the commitment on chain, so it
-   * cannot reveal. Shown while commits are open, when committing again fixes it.
+   * No solution stored here gives the commitment on chain, so none can reveal.
+   * Shown while commits are open, when committing the solution that was
+   * committed stores it again without sending anything (spec 8).
    */
   | { readonly kind: "solution-mismatch" }
   /** The reveal needs the solution, and this browser has none that matches the commitment. */
@@ -500,8 +511,9 @@ export interface SolverStatus {
   readonly nextAction: SolverNextAction;
   /**
    * True when this browser holds the solution for the reveal that is due: a
-   * stored entry whose commitment equals the commitment of the solver's
-   * Committed submission. An entry that does not match counts as not stored.
+   * stored entry whose commitment and bounty `created_slot` equal those of
+   * the solver's Committed submission (spec 8 "Stored solutions"). An entry
+   * that does not match counts as not stored.
    */
   readonly solutionStored: boolean;
   /** Where that solution is kept; null when `solutionStored` is false. */

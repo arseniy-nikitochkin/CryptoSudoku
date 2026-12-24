@@ -153,6 +153,20 @@ export function describeError(error: unknown): PlainError {
       };
     case "cancelled":
       return { summary: "Cancelled.", name: null, quiet: true };
+    case "commit-pending":
+      return {
+        summary:
+          "A commit from this account on this bounty is still pending, in this tab or another one. Nothing was sent. Wait until it is confirmed or has failed, then try again if you still need to.",
+        name: null,
+        quiet: false,
+      };
+    case "submission-changed":
+      return {
+        summary:
+          "Your commitment on-chain changed after you confirmed the warning, for example through another tab or browser. Nothing was sent. Read the warning again before committing.",
+        name: null,
+        quiet: false,
+      };
     case "not-wired":
       return {
         summary:

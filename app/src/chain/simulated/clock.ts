@@ -5,6 +5,7 @@
  * 32 slots behind; reveals wait for it (spec 6 row 3, 7.2).
  */
 
+import { ChainError } from "../errors.ts";
 import type { ChainClock } from "../types.ts";
 import type { WorldState } from "./world.ts";
 
@@ -16,6 +17,7 @@ export const FINALITY_SLOTS = 32;
 interface Waiter {
   readonly slot: number;
   readonly resolve: () => void;
+  readonly reject: (error: Error) => void;
 }
 
 /** Drives `state.slot` and `state.unixMs`. */
@@ -25,6 +27,7 @@ export class SimClock {
   private paused = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private waiters: Waiter[] = [];
+  private disposed = false;
   private readonly listeners = new Set<(clock: ChainClock) => void>();
   /** Recent (slot, unixMs) pairs, to read the clock at the finalized slot. */
   private history: [number, number][] = [];
@@ -69,7 +72,7 @@ export class SimClock {
   }
 
   start(): void {
-    if (this.timer) return;
+    if (this.timer || this.disposed) return;
     const step = () => {
       this.timer = setTimeout(step, this.msPerSlot());
       if (!this.paused) this.tick();
@@ -80,6 +83,19 @@ export class SimClock {
   stop(): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
+  }
+
+  /**
+   * Stops the clock for good. Every wait for a slot not yet reached rejects
+   * with "cancelled", now and later, so that nothing waits on a clock that
+   * will not move again.
+   */
+  dispose(): void {
+    this.stop();
+    this.disposed = true;
+    const waiting = this.waiters;
+    this.waiters = [];
+    for (const w of waiting) w.reject(new ChainError({ kind: "cancelled" }));
   }
 
   private tick(): void {
@@ -131,8 +147,9 @@ export class SimClock {
   /** Resolves once the processed slot reaches `slot`. */
   waitUntilSlot(slot: number): Promise<void> {
     if (this.state.slot >= slot) return Promise.resolve();
-    return new Promise((resolve) => {
-      this.waiters.push({ slot, resolve });
+    if (this.disposed) return Promise.reject(new ChainError({ kind: "cancelled" }));
+    return new Promise((resolve, reject) => {
+      this.waiters.push({ slot, resolve, reject });
     });
   }
 

@@ -142,6 +142,8 @@ export type StepKind =
   | "check-phase"
   | "derive-addresses"
   | "compute-commitment"
+  /** The guard on committing again (spec 8): finishes with `earlier` "none", "same" or "replaced". */
+  | "check-earlier-commit"
   | "store-solution"
   | "load-solution"
   | "delete-solution"
@@ -183,7 +185,9 @@ export interface StepFinished extends EventBase {
   readonly ok: boolean;
   /**
    * Step results. Keys used: `commitment` (hex), `storage` ("local-storage" or
-   * "memory"), `bounty`, `submission`, `vault`, `bytes`, `error` (a 5.7 name).
+   * "memory"), `created` and `alreadyCommitted` (store-solution), `earlier`
+   * (check-earlier-commit), `bounty`, `submission`, `vault`, `bytes`, `error`
+   * (a 5.7 name, or a `ChainErrorDetail` kind).
    */
   readonly detail: EventParams;
   readonly durationMs: number;

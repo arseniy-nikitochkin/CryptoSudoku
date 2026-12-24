@@ -4,8 +4,11 @@ import { useChainAction } from "./useChainAction.ts";
 
 /** The solver's actions on one bounty, each with its own state. */
 export function useSolverActions(bounty: Address) {
-  const commit = useChainAction(({ gateway, options }, solution: Uint8Array) =>
-    gateway.commit({ bounty, solution }, options),
+  // `replaces`: the commitment the solver confirmed replacing after the repeat-commit warning, or
+  // null when they saw no Committed submission (spec 8, "A guard on committing again").
+  const commit = useChainAction(
+    ({ gateway, options }, solution: Uint8Array, replaces: Uint8Array | null) =>
+      gateway.commit({ bounty, solution, replaces }, options),
   );
   // A solver who has no stored solution reveals with the board they typed: the commitment has no
   // salt (spec 5.5), and the gateway checks the board against it before anything is sent.

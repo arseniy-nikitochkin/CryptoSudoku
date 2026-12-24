@@ -99,9 +99,22 @@ export async function fundTokens(
   amount: bigint,
   onApplied?: (transaction: AppliedTransaction) => void,
 ): Promise<void> {
+  const account = await findAssociatedTokenAddress(owner, tokenProgramOf(mint), mint.address);
+  fundTokensTo(world, clock, owner, mint, account, amount, onApplied);
+}
+
+/** As `fundTokens`, with the owner's associated token account already derived: synchronous. */
+export function fundTokensTo(
+  world: WorldState,
+  clock: SimClock,
+  owner: Address,
+  mint: SimMint,
+  account: Address,
+  amount: bigint,
+  onApplied?: (transaction: AppliedTransaction) => void,
+): void {
   const { issuer } = seedHandles(world);
   const program = tokenProgramOf(mint);
-  const account = await findAssociatedTokenAddress(owner, program, mint.address);
   runImmediately(
     world,
     clock,
@@ -120,7 +133,6 @@ export async function fundTokens(
   );
 }
 
-/** Airdrops lamports immediately, no events. */
 export function fundLamports(
   world: WorldState,
   clock: SimClock,

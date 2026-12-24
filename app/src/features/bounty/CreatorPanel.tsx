@@ -3,13 +3,15 @@ import { shortenAddress } from "../../lib/format.ts";
 import { Button } from "../../ui/Button.tsx";
 import { Countdown } from "../../ui/Countdown.tsx";
 import { type PayWinnersResult, useCreatorActions } from "./actions.ts";
+import { useActionsUnavailable } from "./availability.ts";
 import { ErrorNotice } from "./ErrorNotice.tsx";
 import { amountText } from "./present.tsx";
 
 /**
  * What the creator can do now, from `BountyStatus.creatorAction` (spec 5.3
  * `close_bounty_*`, 8 "Creator mode"): close and refund, pay the unpaid winners,
- * or wait. `compact` leaves out the explanations, for a row of a list.
+ * or wait. `compact` leaves out the explanations, for a row of a list. On a
+ * network where actions cannot run, the controls are disabled with the reason.
  */
 export function CreatorAction({
   view,
@@ -21,10 +23,18 @@ export function CreatorAction({
   compact?: boolean;
 }) {
   const { close, pay } = useCreatorActions(view);
+  const unavailable = useActionsUnavailable();
   const asset = view.asset;
   return (
     <div className="flex flex-col gap-3">
-      <CreatorStep view={view} now={now} compact={compact} close={close} pay={pay} />
+      <CreatorStep
+        view={view}
+        now={now}
+        compact={compact}
+        close={close}
+        pay={pay}
+        unavailable={unavailable}
+      />
       {/* Kept after the status moves on: closing changes the next action, and the note must stay. */}
       <div role="status" className="flex flex-col gap-1" data-notices="">
         {close.state.status === "done" ? (
@@ -72,15 +82,22 @@ function CreatorStep({
   compact,
   close,
   pay,
+  unavailable,
 }: {
   view: BountyView;
   now: number;
   compact: boolean;
   close: CreatorActions["close"];
   pay: CreatorActions["pay"];
+  unavailable: string | null;
 }) {
   const action = view.status.creatorAction;
   const asset = view.asset;
+  const reason = unavailable ? (
+    <p className="text-ink-muted text-xs" data-unavailable="">
+      {unavailable}
+    </p>
+  ) : null;
   switch (action.kind) {
     case "close":
       return (
@@ -90,12 +107,14 @@ function CreatorStep({
             block={!compact}
             size={compact ? "sm" : "md"}
             loading={close.running}
+            disabled={unavailable !== null}
             onClick={() => void close.run()}
           >
             {action.refund > 0n
               ? `Close and refund ${amountText(action.refund, asset, 4)}`
               : "Close bounty"}
           </Button>
+          {reason}
           {compact ? null : (
             <p className="text-ink-muted text-xs">
               {action.closesAccounts
@@ -114,10 +133,12 @@ function CreatorStep({
             block={!compact}
             size={compact ? "sm" : "md"}
             loading={pay.running}
+            disabled={unavailable !== null}
             onClick={() => void pay.run()}
           >
             Pay {action.unpaid} unpaid winner{action.unpaid === 1 ? "" : "s"}
           </Button>
+          {reason}
           {compact ? null : (
             <p className="text-ink-muted text-xs">
               The refund is done. Paying the winners lets the bounty close.

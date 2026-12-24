@@ -51,13 +51,22 @@ export const RESEND_FEE_FACTOR = 1.5;
 /** Cap on the priority fee in lamports (7.2 "capped at a fraction of the prize"): 1% of a SOL prize, at most 0.001 SOL. Provisional. */
 export const PRIORITY_FEE_CAP_LAMPORTS = 1_000_000n;
 
-/** A transaction that ran against the world, kept so that it can be applied again to another tab's world. */
+/** A transaction that ran against the world (success, or failure with the fee paid). */
 export interface AppliedTransaction {
   readonly signature: string;
   readonly request: ExecRequest;
   readonly slot: number;
   readonly now: number;
 }
+
+/**
+ * The step in which a transaction lands: it runs against the world and says
+ * whether it was applied (so that the host records it) and what to return.
+ */
+export type LandingStep<T> = () => {
+  readonly applied: AppliedTransaction | null;
+  readonly value: T;
+};
 
 /** What the pipeline needs from the simulation. */
 export interface PipelineHost {
@@ -67,10 +76,14 @@ export interface PipelineHost {
   faults(): FaultSettings;
   /** True once, for the next transaction sent after "drop next" was set. */
   takeDropNext(): boolean;
-  /** Adopts a newer world another tab saved; called before the preflight and before landing. */
+  /** Adopts a newer world another tab saved; called before the preflight. */
   sync(): void;
-  /** Called right after a transaction landed (success or failure), before anything else runs: record and persist. */
-  landed(transaction: AppliedTransaction): void;
+  /**
+   * Runs `step` on the latest saved world and records and saves its result in
+   * the same step, under the lock the tabs share (spec 8), before anything
+   * else runs on the world.
+   */
+  land<T>(step: LandingStep<T>): Promise<T>;
 }
 
 /** One transaction to send. */
@@ -452,11 +465,18 @@ export async function sendTransaction(host: PipelineHost, request: TxRequest): P
       continue;
     }
 
-    host.sync();
-    const landedSlot = clock.slot;
-    const landedNow = clock.unixTimestamp;
     const landedRequest = execRequest(signature);
-    const outcome = executeTransaction(host.world, landedRequest, landedSlot, landedNow);
+    const { outcome, landedSlot } = await host.land(() => {
+      const landedSlot = clock.slot;
+      const landedNow = clock.unixTimestamp;
+      const outcome = executeTransaction(host.world, landedRequest, landedSlot, landedNow);
+      // A transaction the fee payer cannot pay for is not applied at all.
+      const applied =
+        outcome.ok || outcome.reason !== "fee"
+          ? { signature, request: landedRequest, slot: landedSlot, now: landedNow }
+          : null;
+      return { applied, value: { outcome, landedSlot } };
+    });
     if (!outcome.ok && outcome.reason === "fee") {
       fail(
         failureDetail(outcome, request.txId, signature, false, null),
@@ -467,7 +487,6 @@ export async function sendTransaction(host: PipelineHost, request: TxRequest): P
         0n,
       );
     }
-    host.landed({ signature, request: landedRequest, slot: landedSlot, now: landedNow });
     if (!outcome.ok) {
       // Unreachable for "fee", handled above.
       const failed = outcome as Extract<ExecOutcome, { ok: false; reason: "instruction" }>;
@@ -492,11 +511,16 @@ export async function sendTransaction(host: PipelineHost, request: TxRequest): P
       feeLamports: fee,
     });
     request.onProcessed?.(signature, landedSlot);
-    await clock.waitUntilSlot(landedSlot + confirmDelaySlots(congestion));
+    await clock.waitUntilSlot(landedSlot + confirmDelaySlots(congestion)).catch(() => {
+      // A disposed simulation stops its clock. The transaction landed and the world holding it
+      // was saved, so it counts as confirmed rather than cancelled.
+    });
     host.emit({ type: "tx.confirmed", ...base, signature, landedSlot });
     const finalized = clock.waitUntilSlot(landedSlot + FINALITY_SLOTS).then(() => {
       host.emit({ type: "tx.finalized", ...base, signature, landedSlot });
     });
+    // A disposed simulation never finalizes it; nobody need wait for that.
+    finalized.catch(() => {});
     return {
       txId: request.txId,
       signature,

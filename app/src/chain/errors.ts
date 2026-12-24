@@ -65,8 +65,31 @@ export type ChainErrorDetail =
       readonly what: "bounty" | "submission" | "mint" | "winner-record";
       readonly address: Address;
     }
-  /** The action was cancelled through its `AbortSignal` before it sent anything. */
+  /**
+   * The action was cancelled before it sent its next transaction or, on the
+   * simulation, before that transaction landed: through its `AbortSignal`, or
+   * because the gateway was disposed, as when the selected network changes.
+   * A transaction that landed earlier in the same action stays landed.
+   */
   | { readonly kind: "cancelled" }
+  /**
+   * A commit from this signer on this bounty is still pending, in this tab or
+   * another tab of this browser (spec 8, "A guard on committing again"). Another
+   * commit is refused, never queued, and nothing was sent.
+   */
+  | { readonly kind: "commit-pending"; readonly bounty: Address; readonly solver: Address }
+  /**
+   * The repeat-commit guard (spec 8): the solver confirmed a commit against one
+   * state of their submission, and the chain holds another now. Nothing was
+   * sent; the guard asks again.
+   */
+  | {
+      readonly kind: "submission-changed";
+      readonly bounty: Address;
+      readonly solver: Address;
+      /** Hex of the commitment of the Committed submission on this bounty instance now, or null for none. */
+      readonly commitment: string | null;
+    }
   /** The devnet gateway: waits for the TypeScript SDK (M7) and the devnet deployment (M8). */
   | {
       readonly kind: "not-wired";
@@ -157,6 +180,10 @@ function describe(detail: ChainErrorDetail): string {
       return `${detail.what} ${detail.address} not found`;
     case "cancelled":
       return "cancelled";
+    case "commit-pending":
+      return `a commit from ${detail.solver} on bounty ${detail.bounty} is still pending`;
+    case "submission-changed":
+      return `the submission of ${detail.solver} on bounty ${detail.bounty} changed since the commit was confirmed`;
     case "not-wired":
       return `${detail.action} on devnet waits for the TypeScript SDK (M7) and the devnet deployment (M8)`;
     case "unavailable":

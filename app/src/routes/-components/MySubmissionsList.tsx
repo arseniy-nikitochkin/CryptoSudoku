@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import type { SolverStatus } from "../../chain/types.ts";
 import { useSolverActions } from "../../features/bounty/actions.ts";
+import { useActionsUnavailable } from "../../features/bounty/availability.ts";
 import { ErrorNotice } from "../../features/bounty/ErrorNotice.tsx";
 import { ErrorState } from "../../features/bounty/ErrorState.tsx";
 import { type SubmissionRow, useMySubmissions } from "../../features/bounty/hooks.ts";
@@ -33,6 +34,8 @@ const OUTCOME: Record<SolverStatus["outcome"], { label: string; tone: BadgeTone 
 
 function Next({ status, now }: { status: SolverStatus; now: number }) {
   const actions = useSolverActions(status.bounty);
+  // Spec 8, devnet preview: every chain action is disabled with its reason.
+  const unavailable = useActionsUnavailable();
   const next = status.nextAction;
   switch (next.kind) {
     case "reveal":
@@ -45,6 +48,8 @@ function Next({ status, now }: { status: SolverStatus; now: number }) {
               variant="primary"
               loading={actions.reveal.running}
               onClick={() => void actions.reveal.run()}
+              disabled={unavailable !== null}
+              title={unavailable ?? undefined}
             >
               {next.alsoClaims ? "Reveal and claim" : "Reveal"}
             </Button>
@@ -74,6 +79,8 @@ function Next({ status, now }: { status: SolverStatus; now: number }) {
             variant="primary"
             loading={actions.claim.running}
             onClick={() => void actions.claim.run()}
+            disabled={unavailable !== null}
+            title={unavailable ?? undefined}
           >
             Claim prize
           </Button>
@@ -90,6 +97,8 @@ function Next({ status, now }: { status: SolverStatus; now: number }) {
             variant="quiet"
             loading={actions.closeSubmission.running}
             onClick={() => void actions.closeSubmission.run()}
+            disabled={unavailable !== null}
+            title={unavailable ?? undefined}
           >
             Recover rent
           </Button>

@@ -147,7 +147,12 @@ class EngineClient implements SudokuEngine {
   }
 
   generate(options: GenerateOptions, call: EngineCallOptions = {}): Promise<GeneratedPuzzle> {
-    return this.withSignal(this.start({ kind: "generate", options }), call.signal);
+    return this.withSignal(this.start({ kind: "generate", options }), call.signal).then(
+      (puzzle) => {
+        rememberSolution(puzzle.boxSide, puzzle.givens, puzzle.solution);
+        return puzzle;
+      },
+    );
   }
 
   solve(
@@ -161,7 +166,10 @@ class EngineClient implements SudokuEngine {
       givens,
       options: { seed: options.seed ?? null, timeLimitMs: options.timeLimitMs ?? null },
     };
-    return this.withSignal(this.start(body), options.signal);
+    return this.withSignal(this.start(body), options.signal).then((result) => {
+      if (result.status === "solved") rememberSolution(boxSide, givens, result.solution);
+      return result;
+    });
   }
 
   countSolutions(
@@ -298,6 +306,32 @@ class EngineClient implements SudokuEngine {
       this.pump();
     }
   }
+}
+
+/** Boards the engine generated or solved in this page, newest last, with a solution of each. */
+const solved: { boxSide: BoxSide; givens: Uint8Array; solution: Uint8Array }[] = [];
+const SOLVED_KEPT = 16;
+
+function rememberSolution(boxSide: BoxSide, givens: Uint8Array, solution: Uint8Array): void {
+  const index = solved.findIndex((s) => s.boxSide === boxSide && sameBytes(s.givens, givens));
+  if (index >= 0) solved.splice(index, 1);
+  solved.push({ boxSide, givens: givens.slice(), solution: solution.slice() });
+  if (solved.length > SOLVED_KEPT) solved.splice(0, solved.length - SOLVED_KEPT);
+}
+
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  return a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+/**
+ * A solution of these givens that the engine already found in this page, by
+ * generating the puzzle or by solving it, or null. A board the create form
+ * generated and the creator did not edit is solved this way without asking
+ * the solver again (spec 8, the check when Create is pressed).
+ */
+export function knownSolution(boxSide: BoxSide, givens: Uint8Array): Uint8Array | null {
+  const found = solved.find((s) => s.boxSide === boxSide && sameBytes(s.givens, givens));
+  return found ? found.solution.slice() : null;
 }
 
 /** A new engine. Most callers use `getSudokuEngine()`. */
