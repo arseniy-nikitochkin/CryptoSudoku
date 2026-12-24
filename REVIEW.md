@@ -80,6 +80,7 @@ Each item needs a test that makes it fail, asserting the specific error (9, "Cov
 - Phase and countdowns come from the chain's clock, not the local one. A reveal is sent only after the chain's clock, read at finalized commitment, has passed the opening time (threat row 3).
 - The SDK warns about a mint with a freeze authority, and detects a source token account with `CpiGuard` enabled before sending.
 - A bounty whose `mode` the client does not know is left out of listings and refused with a typed error.
+- The web app's devnet demo key is non-extractable, offered only on devnet, and never leaves the browser; stored solutions follow spec 8 (Stored solutions).
 
 ## 9. Hygiene
 
