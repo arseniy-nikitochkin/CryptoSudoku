@@ -88,34 +88,15 @@ export type HowFrameProps = {
  */
 export function HowFrame({ state, onStart, intent }: HowFrameProps) {
   const first = COMMIT_REVEAL_STEPS[0];
+  const loading = state === "loading";
   return (
     <WalkLayout
-      toolbar={
-        <div
-          aria-hidden="true"
-          className="flex flex-col gap-4 rounded-lg border border-line bg-sunken/60 p-4"
-        >
-          <div className="flex flex-col gap-4 @3xl/walk:flex-row @3xl/walk:items-start @3xl/walk:justify-between">
-            <span className="flex w-full flex-col gap-2 @3xl/walk:max-w-md">
-              <Skeleton className="h-9 w-full rounded-md pointer-coarse:h-11" />
-              <SkeletonText lines={2} className="text-xs leading-relaxed" />
-            </span>
-            <Skeleton className="h-9 w-64 max-w-full rounded-md pointer-coarse:h-11" />
-          </div>
-          <div className="flex flex-col gap-3 border-line border-t pt-4">
-            <Skeleton className="h-3 w-14" />
-            <div className="grid gap-3 @2xl/walk:grid-cols-2 @2xl/walk:gap-6">
-              <SkeletonText lines={2} className="text-sm" />
-              <SkeletonText lines={2} className="text-sm" />
-            </div>
-          </div>
-        </div>
-      }
+      toolbar={loading ? <LoadingToolbar /> : <IdleToolbar />}
       rail={<StaticRail steps={COMMIT_REVEAL_STEPS} />}
       stage={
         <section
           aria-label="Walkthrough"
-          aria-busy={state === "loading"}
+          aria-busy={loading}
           className="flex min-h-[28rem] flex-col gap-6 rounded-lg border border-line bg-surface p-5 @3xl/walk:p-8"
         >
           <header className="flex items-start gap-5">
@@ -134,7 +115,7 @@ export function HowFrame({ state, onStart, intent }: HowFrameProps) {
             <Button
               variant="primary"
               {...(intent ?? {})}
-              loading={state === "loading"}
+              loading={loading}
               onClick={onStart}
               icon={<IconPlay size={15} />}
             >
@@ -145,11 +126,15 @@ export function HowFrame({ state, onStart, intent }: HowFrameProps) {
               is not touched.
             </span>
           </div>
-          <div className="grid flex-1 gap-4 @3xl/walk:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
-            <SkeletonText lines={4} className="pt-2" />
-            <Skeleton className="h-48 w-full rounded-lg" />
-          </div>
-          {state === "loading" ? (
+          {loading ? (
+            <div className="grid flex-1 gap-4 @3xl/walk:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+              <SkeletonText lines={4} className="pt-2" />
+              <Skeleton className="h-48 w-full rounded-lg" />
+            </div>
+          ) : (
+            <IdleStagePreview />
+          )}
+          {loading ? (
             <span role="status" className="sr-only">
               Loading the walkthrough
             </span>
@@ -157,11 +142,114 @@ export function HowFrame({ state, onStart, intent }: HowFrameProps) {
         </section>
       }
       aside={
-        <div className="flex flex-col gap-3">
-          <Skeleton className="aspect-square w-full max-w-48 rounded-md" />
-          <SkeletonText lines={2} className="max-w-48" />
-        </div>
+        loading ? (
+          <div className="flex flex-col gap-3">
+            <Skeleton className="aspect-square w-full max-w-48 rounded-md" />
+            <SkeletonText lines={2} className="max-w-48" />
+          </div>
+        ) : (
+          <figure className="flex flex-col gap-2">
+            <div className="grid aspect-square w-full max-w-48 place-items-center rounded-md border border-line border-dashed text-ink-faint text-xs">
+              No puzzle yet
+            </div>
+            <figcaption className="text-ink-muted text-xs">
+              Creating the bounty generates a 4x4 puzzle.
+            </figcaption>
+          </figure>
+        )
       }
     />
+  );
+}
+
+/** The transaction stages the walkthrough shows for every transaction (spec 8). */
+const STAGES = ["Signed", "Sent", "Processed", "Confirmed", "Finalized"] as const;
+
+/** The "What if" choices of the running walkthrough, shown before it starts. */
+const WHAT_IF = [
+  {
+    label: "A transaction is dropped",
+    description: "The next transaction is lost; its blockhash expires and it is resent.",
+  },
+  {
+    label: "The solution is wrong",
+    description:
+      "One cell repeats a value. The app's own early check is skipped, so the program's check decides.",
+  },
+] as const;
+
+/**
+ * The toolbar before the walkthrough starts: nothing loads yet, so it shows
+ * what the controls will be, quietly and without the shimmer of a load.
+ */
+function IdleToolbar() {
+  return (
+    <div className="flex flex-col gap-4 rounded-lg border border-line border-dashed p-4">
+      <div className="flex flex-col gap-1 @3xl/walk:flex-row @3xl/walk:items-baseline @3xl/walk:justify-between @3xl/walk:gap-6">
+        <p className="text-ink text-sm">Commit–reveal or a zero-knowledge proof</p>
+        <p className="text-ink-faint text-xs">
+          The mode, the speed and these choices unlock when it starts.
+        </p>
+      </div>
+      <div className="flex flex-col gap-3 border-line border-t pt-4">
+        <p className="eyebrow">What if</p>
+        <ul className="grid gap-3 @2xl/walk:grid-cols-2 @2xl/walk:gap-6">
+          {WHAT_IF.map((item) => (
+            <li key={item.label} className="flex flex-col gap-1">
+              <span className="text-ink-muted text-sm">{item.label}</span>
+              <span className="text-ink-faint text-xs leading-relaxed">{item.description}</span>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </div>
+  );
+}
+
+/** Where the transactions will appear, before any is sent. */
+function IdleStagePreview() {
+  return (
+    <div className="flex flex-1 flex-col justify-center gap-4 rounded-lg border border-line border-dashed p-5">
+      <ol aria-label="Stages of a transaction" className="flex flex-wrap items-center gap-2">
+        {STAGES.map((stage, i) => (
+          <li key={stage} className="flex items-center gap-2">
+            {i > 0 ? <span aria-hidden="true" className="h-px w-4 bg-line" /> : null}
+            <span className="rounded-full border border-line px-2.5 py-0.5 text-ink-faint text-xs">
+              {stage}
+            </span>
+          </li>
+        ))}
+      </ol>
+      <p className="measure text-ink-muted text-sm">
+        Each step sends real transactions to the private chain. You see every transaction move
+        through these stages, the program's checks it passes or fails, and a narrator saying what
+        happens.
+      </p>
+    </div>
+  );
+}
+
+/** The toolbar while the walkthrough's code loads. */
+function LoadingToolbar() {
+  return (
+    <div
+      aria-hidden="true"
+      className="flex flex-col gap-4 rounded-lg border border-line bg-sunken/60 p-4"
+    >
+      <div className="flex flex-col gap-4 @3xl/walk:flex-row @3xl/walk:items-start @3xl/walk:justify-between">
+        <span className="flex w-full flex-col gap-2 @3xl/walk:max-w-md">
+          <Skeleton className="h-9 w-full rounded-md pointer-coarse:h-11" />
+          <SkeletonText lines={2} className="text-xs leading-relaxed" />
+        </span>
+        <Skeleton className="h-9 w-64 max-w-full rounded-md pointer-coarse:h-11" />
+      </div>
+      <div className="flex flex-col gap-3 border-line border-t pt-4">
+        <Skeleton className="h-3 w-14" />
+        <div className="grid gap-3 @2xl/walk:grid-cols-2 @2xl/walk:gap-6">
+          <SkeletonText lines={2} className="text-sm" />
+          <SkeletonText lines={2} className="text-sm" />
+        </div>
+      </div>
+    </div>
   );
 }
