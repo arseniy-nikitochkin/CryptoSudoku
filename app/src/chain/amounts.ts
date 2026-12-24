@@ -24,9 +24,16 @@ export function formatAmount(
   return `${negative ? "-" : ""}${wholeText}${fraction ? `.${fraction}` : ""}`;
 }
 
-/** A decimal string to base units, or null if it is not a non-negative number with at most `decimals` decimals. */
+/**
+ * A decimal string to base units, or null if it is not a non-negative number with at most `decimals` decimals.
+ * Spaces and `_` are dropped. A single `,` with no `.` is the decimal point (a phone's keypad in a
+ * comma-decimal locale types it); a `,` beside a `.`, or more than one `,`, is ambiguous and gives null.
+ */
 export function parseAmount(text: string, decimals: number): bigint | null {
-  const trimmed = text.trim().replace(/[_,\s]/g, "");
+  let trimmed = text.replace(/[_\s]/g, "");
+  const commas = trimmed.split(",").length - 1;
+  if (commas > 1 || (commas === 1 && trimmed.includes("."))) return null;
+  if (commas === 1) trimmed = trimmed.replace(",", ".");
   const match = /^(\d*)(?:\.(\d*))?$/.exec(trimmed);
   if (!match || trimmed === "" || trimmed === ".") return null;
   const whole = match[1] ?? "";

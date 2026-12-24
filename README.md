@@ -68,25 +68,14 @@ pnpm --filter @sudoku-bounty/app run test
 pnpm --filter @sudoku-bounty/app run build
 ```
 
-CI runs lint, type check, tests and build on every push to `main` and `web-app` and on pull requests to `main`. When the `rust` and `app` jobs both pass on a push to `main` or `web-app`, CI deploys the app to its Worker (`sudoku`, at https://sudoku.chainworks.workers.dev) with Wrangler. The deploy changes nothing on-chain. Until the secrets below exist, the deploy job is skipped and says so in its summary.
+CI runs lint, type check, tests and build on every push to `main` and `web-app` and on pull requests to `main`. When the `rust` and `app` jobs both pass on a push to `main` or `web-app`, CI deploys the app to its Worker (`sudoku`, at https://sudoku.chainworks.workers.dev) with Wrangler. The deploy changes nothing on-chain. The deploy job fails if the secrets below are missing.
 
 Secrets of the GitHub environment `workers-dev`, whose deployment branches are limited to `main` and `web-app`:
 
 - `CLOUDFLARE_API_TOKEN`: an account API token created from the "Edit Cloudflare Workers" template, with its account resources scoped to the one account that hosts the Worker.
 - `CLOUDFLARE_ACCOUNT_ID`: the id of that account.
 
-Local deploy, by the developer only (agents never deploy, spec 10): put both values in a `.env` file at the repository root (git-ignored):
-
-```
-CLOUDFLARE_API_TOKEN=...
-CLOUDFLARE_ACCOUNT_ID=...
-```
-
-Wrangler 4 reads `.env` only from its working directory (here `app/`), not from parent directories, so pass the root file explicitly:
-
-```sh
-pnpm --filter @sudoku-bounty/app run build && pnpm --filter @sudoku-bounty/app exec wrangler deploy --env-file ../.env
-```
+There is no local deploy: only CI deploys (spec 10). The deploy job ships the build output that the `app` job tested, and skips with a notice when a newer commit has reached the branch. It fails if the secrets are missing.
 
 ## Layout
 

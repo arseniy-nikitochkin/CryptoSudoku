@@ -11,6 +11,20 @@ export function amountText(amount: bigint, asset: Asset, maxFractionDigits?: num
   return `${text} ${asset.symbol}`;
 }
 
+/** A small mark beside an amount in a token that is not on the app's list of well-known tokens (spec 8, warning 1). */
+export function NotWellKnownMark({ asset }: { asset: Asset }) {
+  if (asset.kind === "sol" || asset.wellKnown) return null;
+  return (
+    <Badge
+      appearance="outline"
+      data-not-well-known=""
+      title="This token is not on the app's list of well-known tokens."
+    >
+      not well-known
+    </Badge>
+  );
+}
+
 const PROOF_PHASES: Record<"open" | "full" | "expired", { label: string; tone: BadgeTone }> = {
   open: { label: "Open", tone: "commit" },
   full: { label: "Full", tone: "settlement" },

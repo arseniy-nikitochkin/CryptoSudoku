@@ -7,8 +7,12 @@
   Cross-Origin-Resource-Policy: same-origin
 
 # Vite names these files by content hash, so they never change.
+# The engine's Web Worker script is served from here, and a worker takes its content
+# security policy from its own response: it may load its own chunks and nothing else,
+# and cannot connect anywhere.
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
+  Content-Security-Policy: default-src 'none'; script-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'
 
 /favicon.svg
   Cache-Control: public, max-age=86400

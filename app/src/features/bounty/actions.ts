@@ -1,3 +1,4 @@
+import { ChainError } from "../../chain/errors.ts";
 import type { Address, BountyView } from "../../chain/types.ts";
 import { useChainAction } from "./useChainAction.ts";
 
@@ -6,7 +7,11 @@ export function useSolverActions(bounty: Address) {
   const commit = useChainAction(({ gateway, options }, solution: Uint8Array) =>
     gateway.commit({ bounty, solution }, options),
   );
-  const reveal = useChainAction(({ gateway, options }) => gateway.reveal({ bounty }, options));
+  // A solver who has no stored solution reveals with the board they typed: the commitment has no
+  // salt (spec 5.5), and the gateway checks the board against it before anything is sent.
+  const reveal = useChainAction(({ gateway, options }, solution?: Uint8Array) =>
+    gateway.reveal(solution ? { bounty, solution } : { bounty }, options),
+  );
   const claim = useChainAction(({ gateway, options }) => gateway.claim({ bounty }, options));
   const closeSubmission = useChainAction(({ gateway, options }) =>
     gateway.closeSubmission({ bounty }, options),
@@ -17,25 +22,50 @@ export function useSolverActions(bounty: Address) {
   return { commit, reveal, claim, closeSubmission, prove };
 }
 
+/** The outcome of "Pay the unpaid winners": every claim on its own, and the close that may follow. */
+export type PayWinnersResult = {
+  readonly paid: readonly Address[];
+  readonly failed: readonly { readonly solver: Address; readonly error: unknown }[];
+  readonly closed: boolean;
+  /** Why the closing step failed, when it did. */
+  readonly closeError: unknown;
+};
+
 /** The creator's actions on one bounty: close and refund, and pay the unpaid winners. */
 export function useCreatorActions(view: Pick<BountyView, "account">) {
   const bounty = view.account.address;
   const close = useChainAction(({ gateway, options }) => gateway.closeBounty({ bounty }, options));
-  // Claims every winner that can be paid now, then closes the bounty if that left nothing unpaid.
-  const pay = useChainAction(async ({ gateway, options }) => {
+  // Claims every winner that can be paid now, each on its own: one failure does not stop the
+  // others. Closes the bounty if that left nothing unpaid.
+  const pay = useChainAction(async ({ gateway, options }): Promise<PayWinnersResult> => {
     const current = await gateway.getBounty(bounty);
-    let paid = 0;
+    const paid: Address[] = [];
+    const failed: { solver: Address; error: unknown }[] = [];
+    let cancelled = false;
     for (const winner of current?.winners ?? []) {
       if (winner.paid || !winner.solver || !winner.claimableNow) continue;
-      await gateway.claim({ bounty, solver: winner.solver }, options);
-      paid += 1;
+      try {
+        await gateway.claim({ bounty, solver: winner.solver }, options);
+        paid.push(winner.solver);
+      } catch (error) {
+        failed.push({ solver: winner.solver, error });
+        // A refused signature is the person's answer for the rest as well.
+        if (error instanceof ChainError && error.detail.kind === "cancelled") {
+          cancelled = true;
+          break;
+        }
+      }
     }
-    const after = await gateway.getBounty(bounty);
-    const closed =
-      after?.status.accountOpen === true && after.status.unpaidWinners === 0
-        ? (await gateway.closeBounty({ bounty }, options)).closed
-        : false;
-    return { paid, closed };
+    let closed = false;
+    let closeError: unknown = null;
+    try {
+      const after = cancelled ? null : await gateway.getBounty(bounty);
+      if (after?.status.accountOpen === true && after.status.unpaidWinners === 0)
+        closed = (await gateway.closeBounty({ bounty }, options)).closed;
+    } catch (error) {
+      closeError = error;
+    }
+    return { paid, failed, closed, closeError };
   });
   return { close, pay };
 }

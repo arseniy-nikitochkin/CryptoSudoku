@@ -7,7 +7,13 @@ import { IconGrid } from "../../ui/icons.tsx";
 import { Surface } from "../../ui/Surface.tsx";
 import { useChainNow } from "../wallet/chainClock.ts";
 import { warmGateway } from "../wallet/gateway.ts";
-import { amountText, PhaseBadge, PreviewMark, submissionDeadline } from "./present.tsx";
+import {
+  amountText,
+  NotWellKnownMark,
+  PhaseBadge,
+  PreviewMark,
+  submissionDeadline,
+} from "./present.tsx";
 
 /**
  * One bounty in the solver's list: board size, phase, prize per winner, winners,
@@ -42,8 +48,11 @@ export function BountyCard({ view }: { view: BountyView }) {
         </span>
         <span className="flex flex-col gap-2 px-5 pt-6 pb-5">
           <span className="eyebrow">Prize per winner</span>
-          <span className="tabular font-light font-mono text-3xl text-ink leading-8 tracking-tight">
-            {amountText(account.prizePerWinner, view.asset)}
+          <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="tabular font-light font-mono text-3xl text-ink leading-8 tracking-tight">
+              {amountText(account.prizePerWinner, view.asset)}
+            </span>
+            <NotWellKnownMark asset={view.asset} />
           </span>
         </span>
         <dl className="mt-auto grid grid-cols-3 border-line border-t">

@@ -19,7 +19,7 @@ jobs:
   rust:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install Rust toolchain
         run: |
@@ -27,7 +27,7 @@ jobs:
           rustup default "$RUST_TOOLCHAIN"
 
       - name: Cache cargo and Solana tools
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry
@@ -61,12 +61,12 @@ jobs:
   app:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       # The pnpm version comes from "packageManager" in the root package.json.
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24
           cache: pnpm
@@ -86,9 +86,21 @@ jobs:
       - name: Build
         run: pnpm --filter @sudoku-bounty/app run build
 
-  # Deploys the web app to its Cloudflare Worker on workers.dev. This changes
-  # nothing on-chain. The secrets belong to the workers-dev environment, which
-  # only the deploying branches can use (spec 10). Skipped quietly until they exist.
+      # The deploy job ships this exact output, so what was tested is what is deployed.
+      # include-hidden-files: dist/client/.assetsignore is a dotfile.
+      - name: Upload build output
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: app-dist
+          path: app/dist
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
+  # Deploys the build output of the app job to its Cloudflare Worker on workers.dev.
+  # This changes nothing on-chain. The secrets belong to the workers-dev
+  # environment, which only the deploying branches can use (spec 10). They are
+  # given to the steps that need them and to no others (spec 14, row 29).
   deploy:
     needs: [rust, app]
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/web-app')
@@ -101,58 +113,67 @@ jobs:
     environment:
       name: workers-dev
       url: ${{ steps.deploy.outputs.deployment-url }}
-    env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
     steps:
+      # The job runs only on a push to main or web-app, where the secrets must exist.
       - name: Check Cloudflare secrets
-        id: secrets
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          if [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ]; then
-            echo "present=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "present=false" >> "$GITHUB_OUTPUT"
-            {
-              echo "### Deploy skipped"
-              echo
-              echo "Add \`CLOUDFLARE_API_TOKEN\` and \`CLOUDFLARE_ACCOUNT_ID\` as secrets of the \`workers-dev\` environment (Settings, Environments) to enable the deploy to workers.dev."
-            } >> "$GITHUB_STEP_SUMMARY"
-            echo "::notice title=Deploy skipped::Add CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID as secrets of the workers-dev environment to enable the deploy."
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::error title=Deploy failed::CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID must be secrets of the workers-dev environment."
+            exit 1
           fi
 
-      - if: steps.secrets.outputs.present == 'true'
-        uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - if: steps.secrets.outputs.present == 'true'
-        uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
 
-      - if: steps.secrets.outputs.present == 'true'
-        uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24
           cache: pnpm
 
+      # Installs the pinned Wrangler. No secret is in this job's environment here.
       - name: Install dependencies
-        if: steps.secrets.outputs.present == 'true'
         run: pnpm install --frozen-lockfile
 
-      - name: Build
-        if: steps.secrets.outputs.present == 'true'
-        run: pnpm --filter @sudoku-bounty/app run build
+      - name: Download build output
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: app-dist
+          path: app/dist
 
+      # A newer push to the same branch deploys itself; an older run must not overwrite it.
+      - name: Check that this commit is the head of its branch
+        id: head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          head_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BRANCH" --jq .object.sha)
+          if [ "$head_sha" = "$GITHUB_SHA" ]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "current=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Deploy skipped::$GITHUB_SHA is no longer the head of $BRANCH ($head_sha). The newer commit deploys itself."
+            echo "### Deploy skipped: $GITHUB_SHA is no longer the head of $BRANCH" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # Wrangler deploys the generated config, which the build wrote next to the build output.
       - name: Deploy to Cloudflare Workers
         id: deploy
-        if: steps.secrets.outputs.present == 'true'
-        uses: cloudflare/wrangler-action@v4
+        if: steps.head.outputs.current == 'true'
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           workingDirectory: app
           packageManager: pnpm
-          command: deploy
+          command: deploy --config dist/server/wrangler.json
 
       - name: Summary
-        if: steps.secrets.outputs.present == 'true'
+        if: steps.head.outputs.current == 'true'
         env:
           DEPLOYMENT_URL: ${{ steps.deploy.outputs.deployment-url }}
         run: echo "Deployed to $DEPLOYMENT_URL" >> "$GITHUB_STEP_SUMMARY"

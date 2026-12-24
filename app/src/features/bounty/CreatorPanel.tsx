@@ -1,7 +1,8 @@
 import type { BountyView } from "../../chain/types.ts";
+import { shortenAddress } from "../../lib/format.ts";
 import { Button } from "../../ui/Button.tsx";
 import { Countdown } from "../../ui/Countdown.tsx";
-import { useCreatorActions } from "./actions.ts";
+import { type PayWinnersResult, useCreatorActions } from "./actions.ts";
 import { ErrorNotice } from "./ErrorNotice.tsx";
 import { amountText } from "./present.tsx";
 
@@ -34,12 +35,31 @@ export function CreatorAction({
             {close.state.result.closed ? "The bounty is closed." : "Unpaid winners remain."}
           </p>
         ) : null}
-        {pay.state.status === "done" ? (
-          <p className="text-ink-muted text-sm">
-            Paid {pay.state.result.paid}. {pay.state.result.closed ? "The bounty is closed." : ""}
-          </p>
-        ) : null}
+        {pay.state.status === "done" ? <PayResult result={pay.state.result} /> : null}
       </div>
+    </div>
+  );
+}
+
+/** Every claim's result: who was paid, and who failed with what. */
+function PayResult({ result }: { result: PayWinnersResult }) {
+  return (
+    <div className="flex flex-col gap-1" data-pay-result="">
+      <p className="text-ink-muted text-sm">
+        {result.paid.length === 0
+          ? "Nobody was paid."
+          : `Paid ${result.paid.length} winner${result.paid.length === 1 ? "" : "s"}: ${result.paid.map((s) => shortenAddress(s, 4)).join(", ")}.`}{" "}
+        {result.closed ? "The bounty is closed." : ""}
+      </p>
+      {result.failed.map((f) => (
+        <div key={f.solver} className="flex flex-col gap-0.5" data-pay-failed={f.solver}>
+          <p className="text-ink-muted text-xs">
+            Not paid: <span className="font-mono">{shortenAddress(f.solver, 4)}</span>
+          </p>
+          <ErrorNotice error={f.error} />
+        </div>
+      ))}
+      {result.closeError ? <ErrorNotice error={result.closeError} /> : null}
     </div>
   );
 }
@@ -109,7 +129,7 @@ function CreatorStep({
     case "wait":
       return (
         <p className="text-ink-muted text-sm" data-creator="wait">
-          {compact ? "Closes in " : "You can close this bounty in "}
+          {compact ? "You can close in " : "You can close this bounty in "}
           <Countdown deadline={action.until} now={now} className="text-ink" />.
         </p>
       );

@@ -1,10 +1,11 @@
+import { isAddress } from "@solana/kit";
 import { useNavigate } from "@tanstack/react-router";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { formatAmount, parseAmount } from "../../chain/amounts.ts";
 import type { CreateBountyInput, ScheduleInput } from "../../chain/gateway.ts";
 import { SCHEMES } from "../../chain/schemes.ts";
 import { assetWarnings } from "../../chain/status.ts";
-import { type Asset, SOL } from "../../chain/types.ts";
+import { type Address, type Asset, SOL, type TokenAsset } from "../../chain/types.ts";
 import { Section } from "../../layout/Page.tsx";
 import { cn } from "../../lib/cn.ts";
 import { intentHandlers } from "../../lib/preload.ts";
@@ -14,7 +15,7 @@ import { Field, Input, Select } from "../../ui/Field.tsx";
 import type { BoxSide } from "../board/index.ts";
 import { ModeSwitch } from "../proof/ModeSwitch.tsx";
 import { SchemePicker } from "../proof/SchemePicker.tsx";
-import { warmGateway } from "../wallet/gateway.ts";
+import { loadGateway, warmGateway } from "../wallet/gateway.ts";
 import { useSigner } from "../wallet/signer.ts";
 import { ErrorNotice } from "./ErrorNotice.tsx";
 import { describeError, errorNameOf } from "./errors.ts";
@@ -36,6 +37,21 @@ const COMMIT_FOR = { "10m": 600, "1h": 3_600, "1d": 86_400, "7d": 604_800 } as c
 const REVEAL_FOR = { "1h": 3_600, "1d": 86_400, "7d": 604_800 } as const;
 type CommitPreset = keyof typeof COMMIT_FOR;
 type RevealPreset = keyof typeof REVEAL_FOR;
+
+/** The select's value for "a token that is not in the list": its mint address is typed in. */
+const CUSTOM_ASSET = "custom";
+
+/** What reading a typed mint address found. */
+type MintLookup =
+  | { readonly status: "idle" }
+  | { readonly status: "reading"; readonly mint: string }
+  | { readonly status: "found"; readonly mint: string; readonly asset: TokenAsset }
+  | { readonly status: "missing"; readonly mint: string }
+  | { readonly status: "failed"; readonly mint: string; readonly message: string };
+
+function sameCells(a: Uint8Array, b: Uint8Array): boolean {
+  return a.length === b.length && a.every((v, i) => v === b[i]);
+}
 
 /** The u64 limit of spec 5.1 amounts. */
 const U64_MAX = 2n ** 64n - 1n;
@@ -96,31 +112,65 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
   const [revealPreset, setRevealPreset] = useState<RevealPreset>("1d");
   const [expiryPreset, setExpiryPreset] = useState<RevealPreset>("1d");
   const [checked, setChecked] = useState(false);
+  const [mintText, setMintText] = useState("");
+  const [lookup, setLookup] = useState<MintLookup>({ status: "idle" });
+  const lookupId = useRef(0);
+  // The refusal the person has since answered by editing the form, and the board it was for.
+  const [dismissed, setDismissed] = useState<unknown>(null);
+  const [sent, setSent] = useState<{ boxSide: BoxSide; cells: Uint8Array } | null>(null);
 
   const create = useChainAction(({ gateway, options }, input: CreateBountyInput) =>
     gateway.createBounty(input, options),
   );
 
   const list: readonly Asset[] = assets.data ?? [SOL];
-  const asset: Asset = list.find((a) => (a.kind === "sol" ? "sol" : a.mint) === assetKey) ?? SOL;
+  const mint = mintText.trim();
+  // The asset the form deposits: a listed one, or the token read from a typed mint address.
+  const asset: Asset | null =
+    assetKey === CUSTOM_ASSET
+      ? lookup.status === "found" && lookup.mint === mint
+        ? lookup.asset
+        : null
+      : (list.find((a) => (a.kind === "sol" ? "sol" : a.mint) === assetKey) ?? null);
   // A ticked scheme that the board's size does not offer is not sent.
   const schemeIds = SCHEMES.filter(
     (s) => chosenSchemes.includes(s.id) && s.boxSides.includes(boxSide),
   ).map((s) => s.id);
 
-  const perWinner = parseAmount(prizeText, asset.decimals);
+  const perWinner = asset ? parseAmount(prizeText, asset.decimals) : null;
   const winners = Number(winnersText);
+
+  /** Why there is no asset yet, in a sentence; null when there is one. */
+  const assetIssue = (): { text: string; always: boolean } | null => {
+    if (asset) return null;
+    if (assetKey !== CUSTOM_ASSET)
+      return {
+        text: "This token is no longer in the list. Choose the asset again.",
+        always: false,
+      };
+    if (mint === "") return { text: "Enter the token's mint address.", always: false };
+    if (!isAddress(mint))
+      return { text: "That is not a valid address.", always: mint.length >= 32 };
+    if (lookup.status === "missing")
+      return { text: "No token mint was found at this address.", always: true };
+    if (lookup.status === "failed")
+      return { text: `The token could not be read: ${lookup.message}`, always: true };
+    return { text: "The token is still being read.", always: false };
+  };
 
   const validate = (): Problems => {
     const problems: Problems = {};
     const board = givensProblem(boxSide, cells);
     if (board) problems.board = board;
-    if (perWinner === null)
+    const noAsset = assetIssue();
+    if (noAsset) problems.asset = noAsset.text;
+    if (asset && perWinner === null)
       problems.prize =
         asset.decimals === 0
           ? "Enter a whole number."
           : `Enter an amount with at most ${asset.decimals} decimals.`;
-    else if (perWinner <= 0n) problems.prize = "The prize must be more than zero.";
+    else if (perWinner !== null && perWinner <= 0n)
+      problems.prize = "The prize must be more than zero.";
     if (!Number.isInteger(winners) || winners < 1 || winners > 32)
       problems.winners = "Winners must be a whole number from 1 to 32.";
     if (
@@ -137,11 +187,50 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
 
   const problems = checked ? validate() : {};
   // A refusal by the gateway's early checks lands on its field when the form has not changed since.
-  const refusal = create.state.status === "failed" ? create.state.error : null;
+  const failure = create.state.status === "failed" ? create.state.error : null;
+  const refusal =
+    failure !== null &&
+    failure !== dismissed &&
+    sent !== null &&
+    sent.boxSide === boxSide &&
+    sameCells(sent.cells, cells)
+      ? failure
+      : null;
   const refusedField = fieldOf(errorNameOf(refusal));
   const refusalText = refusal && refusedField ? describeError(refusal).summary : undefined;
+  const liveAsset = assetIssue();
   const fieldError = (field: FormField): string | undefined =>
-    problems[field] ?? (refusedField === field ? refusalText : undefined);
+    problems[field] ??
+    (field === "asset" && liveAsset?.always ? liveAsset.text : undefined) ??
+    (refusedField === field ? refusalText : undefined);
+  // Any edit answers the refusal that is showing.
+  const edited = () => setDismissed(failure);
+
+  const lookUp = (text: string) => {
+    const wanted = text.trim();
+    const id = ++lookupId.current;
+    if (!isAddress(wanted)) {
+      setLookup({ status: "idle" });
+      return;
+    }
+    setLookup({ status: "reading", mint: wanted });
+    void loadGateway()
+      .then((gateway) => gateway.getAsset(wanted as Address))
+      .then(
+        (found) => {
+          if (id !== lookupId.current) return;
+          setLookup(
+            found
+              ? { status: "found", mint: wanted, asset: found }
+              : { status: "missing", mint: wanted },
+          );
+        },
+        (error: unknown) => {
+          if (id !== lookupId.current) return;
+          setLookup({ status: "failed", mint: wanted, message: describeError(error).summary });
+        },
+      );
+  };
 
   const deposit =
     perWinner !== null && perWinner > 0n && Number.isInteger(winners) && winners >= 1
@@ -150,7 +239,7 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
 
   const submit = async () => {
     setChecked(true);
-    if (Object.keys(validate()).length > 0 || perWinner === null) return;
+    if (Object.keys(validate()).length > 0 || perWinner === null || asset === null) return;
     const schedule: ScheduleInput =
       mode === "proof"
         ? { expiresIn: REVEAL_FOR[expiryPreset] }
@@ -164,6 +253,8 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
       mode,
       ...(mode === "proof" ? { schemes: schemeIds } : {}),
     };
+    setSent({ boxSide, cells: cells.slice() });
+    setDismissed(null);
     const result = await create.run(input);
     if (result) await navigate({ to: "/bounties/$bountyId", params: { bountyId: result.bounty } });
   };
@@ -176,16 +267,36 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
   return (
     <>
       <Section title="Admission">
-        <ModeSwitch value={mode} onChange={setMode} block />
+        <ModeSwitch
+          value={mode}
+          onChange={(next) => {
+            setMode(next);
+            edited();
+          }}
+          block
+        />
         {mode === "proof" ? (
-          <SchemePicker value={schemeIds} onChange={setChosenSchemes} boxSide={boxSide} />
+          <SchemePicker
+            value={schemeIds}
+            onChange={(next) => {
+              setChosenSchemes(next);
+              edited();
+            }}
+            boxSide={boxSide}
+          />
         ) : null}
       </Section>
 
       <Section title="Prize">
         <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)] gap-3">
-          <Field label="Asset" error={fieldError("asset")}>
-            <Select value={assetKey} onChange={(event) => setAssetKey(event.target.value)}>
+          <Field label="Asset" error={assetKey === CUSTOM_ASSET ? undefined : fieldError("asset")}>
+            <Select
+              value={assetKey}
+              onChange={(event) => {
+                setAssetKey(event.target.value);
+                edited();
+              }}
+            >
               {list.map((a) => (
                 <option
                   key={a.kind === "sol" ? "sol" : a.mint}
@@ -195,6 +306,7 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
                   {a.kind !== "sol" && a.simulated ? " (test)" : ""}
                 </option>
               ))}
+              <option value={CUSTOM_ASSET}>Another token (mint address)</option>
             </Select>
           </Field>
           <Field label="Per winner" error={fieldError("prize")}>
@@ -202,18 +314,47 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
               mono
               inputMode="decimal"
               placeholder="0.5"
-              suffix={asset.symbol}
+              suffix={asset?.symbol ?? ""}
               value={prizeText}
-              onChange={(event) => setPrizeText(event.target.value)}
+              onChange={(event) => {
+                setPrizeText(event.target.value);
+                edited();
+              }}
             />
           </Field>
         </div>
-        {asset.kind !== "sol" ? <WarningList warnings={assetWarnings(asset)} /> : null}
+        {assetKey === CUSTOM_ASSET ? (
+          <Field
+            label="Mint address"
+            error={fieldError("asset")}
+            hint={
+              lookup.status === "reading"
+                ? "Reading the token."
+                : lookup.status === "found" && asset
+                  ? `${asset.symbol}${asset.name ? `, ${asset.name}` : ""}, ${asset.decimals} decimals.`
+                  : "The address of a token mint, read from the chain."
+            }
+          >
+            <Input
+              mono
+              spellCheck={false}
+              autoComplete="off"
+              placeholder="Token mint address"
+              value={mintText}
+              onChange={(event) => {
+                setMintText(event.target.value);
+                lookUp(event.target.value);
+                edited();
+              }}
+            />
+          </Field>
+        ) : null}
+        {asset && asset.kind !== "sol" ? <WarningList warnings={assetWarnings(asset)} /> : null}
         <Field
           label="Winners"
           error={fieldError("winners")}
           hint={
-            deposit !== null
+            deposit !== null && asset
               ? `1 to 32. The deposit is ${formatAmount(deposit, asset.decimals)} ${asset.symbol}.`
               : "1 to 32. The deposit is the prize times the winners."
           }
@@ -224,7 +365,10 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
             min={1}
             max={32}
             value={winnersText}
-            onChange={(event) => setWinnersText(event.target.value)}
+            onChange={(event) => {
+              setWinnersText(event.target.value);
+              edited();
+            }}
           />
         </Field>
       </Section>
@@ -235,7 +379,10 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
             <Field label="Commits close" error={fieldError("schedule")}>
               <Select
                 value={commitPreset}
-                onChange={(event) => setCommitPreset(event.target.value as CommitPreset)}
+                onChange={(event) => {
+                  setCommitPreset(event.target.value as CommitPreset);
+                  edited();
+                }}
               >
                 <option value="10m">in 10 minutes</option>
                 <option value="1h">in 1 hour</option>
@@ -246,7 +393,10 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
             <Field label="Reveals close">
               <Select
                 value={revealPreset}
-                onChange={(event) => setRevealPreset(event.target.value as RevealPreset)}
+                onChange={(event) => {
+                  setRevealPreset(event.target.value as RevealPreset);
+                  edited();
+                }}
               >
                 <option value="1h">1 hour later</option>
                 <option value="1d">1 day later</option>
@@ -258,7 +408,10 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
           <Field label="Expires" error={fieldError("schedule")}>
             <Select
               value={expiryPreset}
-              onChange={(event) => setExpiryPreset(event.target.value as RevealPreset)}
+              onChange={(event) => {
+                setExpiryPreset(event.target.value as RevealPreset);
+                edited();
+              }}
             >
               <option value="1h">in 1 hour</option>
               <option value="1d">in 1 day</option>
@@ -278,6 +431,11 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
             {text}
           </p>
         ))}
+        <p className="tabular font-mono text-ink text-sm" data-deposit="">
+          {deposit !== null && asset && perWinner !== null
+            ? `Total deposit: ${formatAmount(deposit, asset.decimals)} ${asset.symbol} (${formatAmount(perWinner, asset.decimals)} × ${winners})`
+            : "Total deposit: enter a prize and winners"}
+        </p>
         <Button
           variant="primary"
           block

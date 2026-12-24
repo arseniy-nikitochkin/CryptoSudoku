@@ -28,7 +28,7 @@ const CLOSE_SUBMISSION: Record<
   "missed-reveal":
     "The reveal window passed without your reveal. Closing the submission returns its rent.",
   "cannot-win":
-    "Enough lower-numbered commits exist that yours can no longer win. Closing the submission returns its rent.",
+    "The winners list is already full of verified solutions committed before yours, so yours can no longer win. Closing the submission returns its rent.",
   "not-a-winner":
     "Your reveal was valid, but you are not among the winners. Closing the submission returns its rent.",
   stale: "The bounty is gone or was replaced. Closing the submission returns its rent.",
@@ -49,6 +49,7 @@ export function SolverAction({
   now,
   actions,
   onCommit,
+  onReveal,
   proof,
   boardProblem,
 }: {
@@ -57,6 +58,8 @@ export function SolverAction({
   actions: Actions;
   /** Checks the board, then commits. */
   onCommit: () => void;
+  /** Reveals with the stored solution, or checks the board and reveals with it when none is stored. */
+  onReveal: () => void;
   /** The proof-mode control, for a "prove" action: `ProveAction`. */
   proof: ReactNode;
   boardProblem: string | null;
@@ -66,6 +69,7 @@ export function SolverAction({
     case "commit":
       return (
         <div className="flex flex-col gap-3" data-next="commit">
+          <Note>The solution will be kept in this browser until you reveal it.</Note>
           <Button variant="primary" block loading={actions.commit.running} onClick={onCommit}>
             Commit solution
           </Button>
@@ -87,14 +91,20 @@ export function SolverAction({
     case "reveal":
       return (
         <div className="flex flex-col gap-3" data-next="reveal">
-          <Button
-            variant="primary"
-            block
-            loading={actions.reveal.running}
-            onClick={() => void actions.reveal.run()}
-          >
+          <Button variant="primary" block loading={actions.reveal.running} onClick={onReveal}>
             {next.alsoClaims ? "Reveal and claim" : "Reveal solution"}
           </Button>
+          {status.solutionStored ? null : boardProblem ? (
+            <p role="alert" className="text-danger text-sm" data-board-problem="">
+              {boardProblem}
+            </p>
+          ) : (
+            <Note>
+              This browser has no stored solution. Fill in the board above, with Auto-fill or Paste,
+              and reveal with it: the board is checked against your commitment before anything is
+              sent.
+            </Note>
+          )}
           <Note>
             Reveals close in <Countdown deadline={next.closesAt} now={now} className="text-ink" />.{" "}
             {next.alsoClaims
@@ -153,7 +163,9 @@ export function SolverAction({
           </p>
           <Note>
             {next.waitsFor === "reveal"
-              ? "You committed. Come back when reveals open: this browser keeps your solution."
+              ? status.solutionStored
+                ? "You committed. Come back when reveals open: this browser keeps your solution."
+                : "You committed. Come back when reveals open. This browser has no stored solution, so have it ready to type or paste."
               : "You hold a winner slot, but it can still be displaced until reveals end."}
           </Note>
         </div>

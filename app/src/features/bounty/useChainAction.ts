@@ -39,7 +39,14 @@ export function useChainAction<A extends unknown[], R>(
   body: (context: ActionContext, ...args: A) => Promise<R>,
 ): ChainAction<A, R> {
   const signer = useSigner();
-  const [state, setState] = useState<ActionState<R>>({ status: "idle" });
+  const owner = signer?.address ?? null;
+  // The outcome belongs to the signer that started it: a new signer sees an idle runner.
+  const [kept, setKept] = useState<{ owner: string | null; state: ActionState<R> }>({
+    owner,
+    state: { status: "idle" },
+  });
+  const state: ActionState<R> = kept.owner === owner ? kept.state : { status: "idle" };
+  const setState = (next: ActionState<R>) => setKept({ owner, state: next });
   const busy = useRef(false);
 
   const run = async (...args: A): Promise<R | undefined> => {

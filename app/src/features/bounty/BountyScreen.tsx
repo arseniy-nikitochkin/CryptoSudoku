@@ -67,7 +67,10 @@ export function BountyScreen({ view }: { view: BountyView }) {
   // A solver who has already submitted, or a bounty past its first phase, has nothing to type.
   const next = solver.data?.nextAction;
   const editable = next
-    ? next.kind === "commit" || next.kind === "prove"
+    ? next.kind === "commit" ||
+      next.kind === "prove" ||
+      // No stored solution: the board is typed in, and the commitment has no salt (spec 5.5).
+      (next.kind === "reveal" && !solver.data?.solutionStored)
     : status.phase === "commit" || status.phase === "open";
 
   // Runs in the engine's worker; it reports "no solution" and "gave up" apart (spec 8).
@@ -129,6 +132,14 @@ export function BountyScreen({ view }: { view: BountyView }) {
   const commit = async () => {
     const solution = boardCheck.check();
     if (solution) await actions.commit.run(solution);
+  };
+  const reveal = async () => {
+    if (solver.data?.solutionStored) {
+      await actions.reveal.run();
+      return;
+    }
+    const solution = boardCheck.check();
+    if (solution) await actions.reveal.run(solution);
   };
   const submitProof = async (scheme: number) => {
     const solution = boardCheck.check();
@@ -230,6 +241,7 @@ export function BountyScreen({ view }: { view: BountyView }) {
                   now={now}
                   actions={actions}
                   onCommit={() => void commit()}
+                  onReveal={() => void reveal()}
                   boardProblem={boardCheck.problem?.message ?? null}
                   proof={
                     <ProveAction

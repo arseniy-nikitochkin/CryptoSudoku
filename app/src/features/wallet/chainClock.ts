@@ -62,6 +62,8 @@ function release() {
   window.clearTimeout(timer);
   timer = undefined;
   pendingNow = null;
+  // A later mount must not show this time, which stops being current once nothing listens.
+  now = null;
 }
 
 function subscribe(listener: () => void) {

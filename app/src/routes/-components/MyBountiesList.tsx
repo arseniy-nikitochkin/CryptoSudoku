@@ -3,7 +3,12 @@ import type { BountyView } from "../../chain/types.ts";
 import { CreatorAction } from "../../features/bounty/CreatorPanel.tsx";
 import { ErrorState } from "../../features/bounty/ErrorState.tsx";
 import { useMyBounties } from "../../features/bounty/hooks.ts";
-import { amountText, PhaseBadge, PreviewMark } from "../../features/bounty/present.tsx";
+import {
+  amountText,
+  NotWellKnownMark,
+  PhaseBadge,
+  PreviewMark,
+} from "../../features/bounty/present.tsx";
 import { SignerGate } from "../../features/bounty/SignerGate.tsx";
 import { useChainNow } from "../../features/wallet/chainClock.ts";
 import { useSignerState } from "../../features/wallet/signer.ts";
@@ -41,6 +46,9 @@ function Row({ view }: { view: BountyView }) {
           <span className="tabular truncate font-mono text-ink-muted text-xs">
             {formatBoardSize(account.boxSide)} · {amountText(account.prizePerWinner, view.asset, 4)}{" "}
             × {account.maxWinners}
+          </span>
+          <span className="empty:hidden">
+            <NotWellKnownMark asset={view.asset} />
           </span>
         </span>
       </Link>

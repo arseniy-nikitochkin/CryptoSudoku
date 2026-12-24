@@ -4,8 +4,9 @@ import { useSolverActions } from "../../features/bounty/actions.ts";
 import { ErrorNotice } from "../../features/bounty/ErrorNotice.tsx";
 import { ErrorState } from "../../features/bounty/ErrorState.tsx";
 import { type SubmissionRow, useMySubmissions } from "../../features/bounty/hooks.ts";
-import { amountText } from "../../features/bounty/present.tsx";
+import { amountText, NotWellKnownMark } from "../../features/bounty/present.tsx";
 import { SignerGate } from "../../features/bounty/SignerGate.tsx";
+import { WarningList } from "../../features/bounty/WarningList.tsx";
 import { useChainNow } from "../../features/wallet/chainClock.ts";
 import { useSignerState } from "../../features/wallet/signer.ts";
 import { formatBoardSize, shortenAddress } from "../../lib/format.ts";
@@ -33,16 +34,28 @@ function Next({ status, now }: { status: SolverStatus; now: number }) {
   const next = status.nextAction;
   switch (next.kind) {
     case "reveal":
+      // Without a stored solution the bounty page takes the board to reveal with (spec 5.5: no salt).
       return (
         <div className="flex flex-col items-start gap-2 @3xl/main:items-end">
-          <Button
-            size="sm"
-            variant="primary"
-            loading={actions.reveal.running}
-            onClick={() => void actions.reveal.run()}
-          >
-            {next.alsoClaims ? "Reveal and claim" : "Reveal"}
-          </Button>
+          {status.solutionStored ? (
+            <Button
+              size="sm"
+              variant="primary"
+              loading={actions.reveal.running}
+              onClick={() => void actions.reveal.run()}
+            >
+              {next.alsoClaims ? "Reveal and claim" : "Reveal"}
+            </Button>
+          ) : (
+            <ButtonLink
+              to="/bounties/$bountyId"
+              params={{ bountyId: status.bounty }}
+              size="sm"
+              variant="primary"
+            >
+              Reveal with your solution
+            </ButtonLink>
+          )}
           <span className="text-ink-muted text-xs">
             Closes in <Countdown deadline={next.closesAt} now={now} className="text-ink" />
           </span>
@@ -131,6 +144,7 @@ function Row({ row }: { row: SubmissionRow }) {
               {amountText(bounty.account.prizePerWinner, bounty.asset, 4)}
             </span>
           ) : null}
+          {bounty ? <NotWellKnownMark asset={bounty.asset} /> : null}
         </span>
       </Link>
       <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -142,6 +156,11 @@ function Row({ row }: { row: SubmissionRow }) {
       <div className="@3xl/main:justify-self-end">
         {now === null ? null : <Next status={status} now={now} />}
       </div>
+      {status.warnings.length > 0 ? (
+        <div className="@3xl/main:col-span-3">
+          <WarningList warnings={status.warnings} />
+        </div>
+      ) : null}
     </li>
   );
 }
