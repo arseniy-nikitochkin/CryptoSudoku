@@ -31,6 +31,22 @@
  * `tx.resent` and `tx.failed`. On a real network checks come from the
  * result: `inferred-pass` for every check of a landed transaction, and
  * `inferred-fail` for the checks the error maps to (`checksForError`).
+ *
+ * What an adapter emits. Each event type's doc says the same.
+ * - Required: `operation.started` and `operation.finished` (screens refetch
+ *   on the latter); per transaction `tx.signed`, `tx.sent`, `tx.processed`,
+ *   `tx.confirmed`, `tx.finalized`, `tx.resent` on each resend and
+ *   `tx.failed`, from the progress reports; `check` events, inferred from the
+ *   result (spec 8).
+ * - Optional: `tx.built` and `tx.awaiting-signature`, when the adapter knows
+ *   the transaction before the SDK sends it; `tx.expired`, since the SDK
+ *   reports a resend rather than each expiry; `step.*` for local work;
+ *   `balance` and `account`, which a real network gives only by comparing
+ *   accounts before and after.
+ * - Simulation only: `clock.moved`, and the proof-mode preview's
+ *   `proof.generated`, `chunk` and `verify.step`.
+ * Other actors' transactions produce no event on a real network: the adapter
+ * reports them through `ChainGateway.subscribeChanges`.
  */
 
 import type { Address } from "@solana/kit";
@@ -98,11 +114,13 @@ export interface OperationInfo {
   readonly params: EventParams;
 }
 
+/** Adapter: required. */
 export interface OperationStarted extends EventBase {
   readonly type: "operation.started";
   readonly operation: OperationInfo;
 }
 
+/** Adapter: required; screens refetch on it. */
 export interface OperationFinished extends EventBase {
   readonly type: "operation.finished";
   readonly kind: OperationKind;
@@ -135,6 +153,7 @@ export type StepKind =
   | "upload-proof"
   | "verify-proof";
 
+/** Adapter: optional, like every `step.*` event. */
 export interface StepStarted extends EventBase {
   readonly type: "step.started";
   /** Unique per step instance. */
@@ -205,6 +224,7 @@ export interface InstructionSummary {
   readonly provisional: boolean;
 }
 
+/** Adapter: optional. */
 export interface TxBuilt extends EventBase {
   readonly type: "tx.built";
   readonly txId: string;
@@ -225,6 +245,7 @@ export interface TxBuilt extends EventBase {
   readonly lastValidSlot: number;
 }
 
+/** Adapter: optional. */
 export interface TxAwaitingSignature extends EventBase {
   readonly type: "tx.awaiting-signature";
   readonly txId: string;
@@ -234,6 +255,7 @@ export interface TxAwaitingSignature extends EventBase {
   readonly signerKind: "demo" | "wallet" | "simulated";
 }
 
+/** Adapter: required (progress report "signed"). */
 export interface TxSigned extends EventBase {
   readonly type: "tx.signed";
   readonly txId: string;
@@ -241,6 +263,7 @@ export interface TxSigned extends EventBase {
   readonly signature: string;
 }
 
+/** Adapter: required (progress report "sent"). */
 export interface TxSent extends EventBase {
   readonly type: "tx.sent";
   readonly txId: string;
@@ -250,6 +273,7 @@ export interface TxSent extends EventBase {
   readonly preflight: "passed" | "skipped";
 }
 
+/** Adapter: required (progress report "processed"). */
 export interface TxProcessed extends EventBase {
   readonly type: "tx.processed";
   readonly txId: string;
@@ -260,6 +284,7 @@ export interface TxProcessed extends EventBase {
   readonly feeLamports: bigint;
 }
 
+/** Adapter: required (progress report "confirmed"). */
 export interface TxConfirmed extends EventBase {
   readonly type: "tx.confirmed";
   readonly txId: string;
@@ -267,6 +292,7 @@ export interface TxConfirmed extends EventBase {
   readonly landedSlot: number;
 }
 
+/** Adapter: required (progress report "finalized"). */
 export interface TxFinalized extends EventBase {
   readonly type: "tx.finalized";
   readonly txId: string;
@@ -274,6 +300,7 @@ export interface TxFinalized extends EventBase {
   readonly landedSlot: number;
 }
 
+/** Adapter: optional; the SDK reports the resend, not each expiry. */
 export interface TxExpired extends EventBase {
   readonly type: "tx.expired";
   readonly txId: string;
@@ -282,6 +309,7 @@ export interface TxExpired extends EventBase {
   readonly lastValidSlot: number;
 }
 
+/** Adapter: required on each resend (progress report). */
 export interface TxResent extends EventBase {
   readonly type: "tx.resent";
   readonly txId: string;
@@ -295,6 +323,7 @@ export interface TxResent extends EventBase {
   readonly reason: "expired";
 }
 
+/** Adapter: required (progress report of a failure). */
 export interface TxFailed extends EventBase {
   readonly type: "tx.failed";
   readonly txId: string;
@@ -346,7 +375,10 @@ export interface BoardCheckDetail {
 /** Extra facts about a failing check. */
 export type CheckDetail = BoardCheckDetail;
 
-/** One check of one instruction (`program.ts` catalogue). Checks after a failing one are not reported. */
+/**
+ * One check of one instruction (`program.ts` catalogue). Checks after a
+ * failing one are not reported. Adapter: required, inferred from the result.
+ */
 export interface CheckEvaluated extends EventBase {
   readonly type: "check";
   readonly txId: string;
@@ -395,7 +427,10 @@ export interface Party {
   readonly role: PartyRole;
 }
 
-/** Money moved from one party to another; `from` or `to` is null when minted or burned (fees). */
+/**
+ * Money moved from one party to another; `from` or `to` is null when minted
+ * or burned (fees). Adapter: optional.
+ */
 export interface BalanceChanged extends EventBase {
   readonly type: "balance";
   readonly txId: string;
@@ -411,6 +446,7 @@ export interface BalanceChanged extends EventBase {
 export type AccountKind =
   "bounty" | "submission" | "vault" | "token-account" | "winner-record" | "proof-buffer";
 
+/** Adapter: optional. */
 export interface AccountChanged extends EventBase {
   readonly type: "account";
   readonly txId: string;
@@ -461,7 +497,7 @@ export interface VerifyStepProgress extends EventBase {
 
 // ---------------------------------------------------------------- clock
 
-/** The simulation's clock was moved forward by a tester (never backward). */
+/** The simulation's clock was moved forward by a tester (never backward). Simulation only. */
 export interface ClockMoved extends EventBase {
   readonly type: "clock.moved";
   readonly from: { readonly slot: number; readonly unixTimestamp: number };

@@ -9,6 +9,7 @@
 import { ChainError } from "./errors.ts";
 import type { ChainGateway } from "./gateway.ts";
 import type { SimulatedGatewayOptions } from "./simulated/simulated-gateway.ts";
+import type { NetworkName } from "./types.ts";
 
 export * from "./addresses.ts";
 export * from "./amounts.ts";
@@ -24,7 +25,7 @@ export * from "./status.ts";
 export * from "./types.ts";
 
 /** Which gateway: the in-browser simulation (default), or devnet, not wired until M7 and M8. */
-export type GatewayKind = "simulation" | "devnet";
+export type GatewayKind = NetworkName;
 
 /** True in a browser: a window with a document, and storage or WebCrypto reachable. */
 export function isBrowser(): boolean {

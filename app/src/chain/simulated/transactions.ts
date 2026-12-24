@@ -21,6 +21,7 @@ import {
   type ExecRequest,
   type ExecResults,
   executeTransaction,
+  prepareInstructions,
   type SimIx,
   simulateTransaction,
   type TraceEntry,
@@ -50,6 +51,14 @@ export const RESEND_FEE_FACTOR = 1.5;
 /** Cap on the priority fee in lamports (7.2 "capped at a fraction of the prize"): 1% of a SOL prize, at most 0.001 SOL. Provisional. */
 export const PRIORITY_FEE_CAP_LAMPORTS = 1_000_000n;
 
+/** A transaction that ran against the world, kept so that it can be applied again to another tab's world. */
+export interface AppliedTransaction {
+  readonly signature: string;
+  readonly request: ExecRequest;
+  readonly slot: number;
+  readonly now: number;
+}
+
 /** What the pipeline needs from the simulation. */
 export interface PipelineHost {
   readonly world: WorldState;
@@ -58,8 +67,10 @@ export interface PipelineHost {
   faults(): FaultSettings;
   /** True once, for the next transaction sent after "drop next" was set. */
   takeDropNext(): boolean;
-  /** Called after a transaction landed (success or failure): persist and notify. */
-  landed(): void;
+  /** Adopts a newer world another tab saved; called before the preflight and before landing. */
+  sync(): void;
+  /** Called right after a transaction landed (success or failure), before anything else runs: record and persist. */
+  landed(transaction: AppliedTransaction): void;
 }
 
 /** One transaction to send. */
@@ -75,7 +86,7 @@ export interface TxRequest {
   readonly computeBudget: boolean;
   /** A SOL prize, to cap the priority fee at 1% of it. */
   readonly solPrize: bigint | null;
-  /** Skip the RPC preflight (`ActionOptions.unchecked`). */
+  /** Skip the RPC preflight (`SimulatedActionOptions.unchecked`). */
   readonly skipPreflight: boolean;
   /** Pace check and effect events so the UI can tick them one by one. */
   readonly paced: boolean;
@@ -346,6 +357,9 @@ export async function sendTransaction(host: PipelineHost, request: TxRequest): P
     feeLamports: fee,
   });
 
+  // Asynchronous work of the program's own, such as the reveal's SHA-256, before anything runs.
+  await prepareInstructions(all);
+
   for (let attempt = 1; ; attempt++) {
     if (request.signal?.aborted) fail({ kind: "cancelled" }, "signature", null, null, null, 0n);
     host.emit({
@@ -363,6 +377,7 @@ export async function sendTransaction(host: PipelineHost, request: TxRequest): P
       fail({ kind: "cancelled" }, "signature", signature, null, null, 0n);
 
     if (!request.skipPreflight) {
+      host.sync();
       const preflight = simulateTransaction(
         host.world,
         execRequest(signature),
@@ -437,13 +452,11 @@ export async function sendTransaction(host: PipelineHost, request: TxRequest): P
       continue;
     }
 
+    host.sync();
     const landedSlot = clock.slot;
-    const outcome = executeTransaction(
-      host.world,
-      execRequest(signature),
-      landedSlot,
-      clock.unixTimestamp,
-    );
+    const landedNow = clock.unixTimestamp;
+    const landedRequest = execRequest(signature);
+    const outcome = executeTransaction(host.world, landedRequest, landedSlot, landedNow);
     if (!outcome.ok && outcome.reason === "fee") {
       fail(
         failureDetail(outcome, request.txId, signature, false, null),
@@ -454,7 +467,7 @@ export async function sendTransaction(host: PipelineHost, request: TxRequest): P
         0n,
       );
     }
-    host.landed();
+    host.landed({ signature, request: landedRequest, slot: landedSlot, now: landedNow });
     if (!outcome.ok) {
       // Unreachable for "fee", handled above.
       const failed = outcome as Extract<ExecOutcome, { ok: false; reason: "instruction" }>;
@@ -500,27 +513,29 @@ export async function sendTransaction(host: PipelineHost, request: TxRequest): P
 /**
  * Runs a transaction at once, with no events and no faults: for seeding the
  * world and for simulated actors' setup. Throws `ChainError` on failure.
+ * Instructions with a `prepare` step must have been prepared
+ * (`prepareInstructions`). `onApplied` hears of the transaction once it ran.
  */
 export function runImmediately(
   world: WorldState,
   clock: SimClock,
   feePayer: Address,
   instructions: readonly SimIx[],
+  onApplied?: (transaction: AppliedTransaction) => void,
 ): ExecResults {
   const all = [setComputeUnitLimitIx(), setComputeUnitPriceIx(), ...instructions];
   const fee =
     BASE_FEE_LAMPORTS +
     priorityFeeLamports(computeUnitLimitFor(instructions) + 300, PRIORITY_FEE_BY_CONGESTION.none);
   const signature = simulatedSignature();
-  const outcome = executeTransaction(
-    world,
-    { feePayer, signature, instructions: all, feeLamports: fee },
-    clock.slot,
-    clock.unixTimestamp,
-  );
+  const request: ExecRequest = { feePayer, signature, instructions: all, feeLamports: fee };
+  const slot = clock.slot;
+  const now = clock.unixTimestamp;
+  const outcome = executeTransaction(world, request, slot, now);
   if (!outcome.ok)
     throw new ChainError(
       failureDetail(outcome, "immediate", signature, outcome.reason !== "fee", clock.slot),
     );
+  onApplied?.({ signature, request, slot, now });
   return outcome.results;
 }

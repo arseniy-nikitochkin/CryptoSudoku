@@ -1,4 +1,4 @@
-import { createClient } from "@solana/kit";
+import { createClient, type TransactionSigner } from "@solana/kit";
 import {
   type ClientWithWallet,
   type WalletState,
@@ -9,9 +9,11 @@ import {
  * Wallet Standard discovery and connection through `@solana/kit-plugin-wallet`
  * (spec 8 "Wallet"). Browser only: this module is loaded on demand, never
  * during server rendering. The simulation acts for the connected account's
- * address and never asks the wallet to sign, so the plugin is used for
- * discovery and the account's address only. It stores nothing of its own: the
- * app persists the kind and the address (`signer.ts`).
+ * address and never asks the wallet to sign, so there the plugin is used for
+ * discovery and the account's address only. A gateway over the SDK signs with
+ * the connected account's signer (`connectedWalletSigner`). The plugin stores
+ * nothing of its own: the app persists the kind, the address and the network
+ * (`signer.ts`).
  */
 
 /** A wallet found through Wallet Standard. */
@@ -36,6 +38,14 @@ export async function connectDiscoveredWallet(wallet: DiscoveredWallet): Promise
   const address = namespace.getState().connected?.account.address ?? accounts[0]?.address;
   if (!address) throw new Error("The wallet authorized no account.");
   return address;
+}
+
+/**
+ * The connected account's Kit signer, for a gateway over the SDK to sign
+ * with; null when no wallet is connected or the wallet is read-only.
+ */
+export function connectedWalletSigner(): TransactionSigner | null {
+  return getWalletClient().wallet.getState().connected?.signer ?? null;
 }
 
 /** Disconnects the wallet if one is connected. A failure is not worth reporting. */

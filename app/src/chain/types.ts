@@ -7,7 +7,7 @@
  * counts and sequence numbers, which never do.
  */
 
-import type { Address } from "@solana/kit";
+import type { Address, TransactionSigner } from "@solana/kit";
 import type { BoxSide } from "../sudoku/board.ts";
 
 export type { Address };
@@ -32,7 +32,11 @@ export function assetKindOf(code: number): AssetKind | null {
   return code === 0 ? "sol" : code === 1 ? "spl-token" : code === 2 ? "token-2022" : null;
 }
 
-/** Token-2022 mint extensions a bounty accepts (spec 5.6 table, "Allowed"). */
+/**
+ * Token-2022 mint extensions a bounty accepts: the allowlist of spec 5.6
+ * (table, "Allowed"). The program rejects every other extension, whether the
+ * table names it or not, so this list alone decides.
+ */
 export const ALLOWED_MINT_EXTENSIONS = [
   "MintCloseAuthority",
   "InterestBearingConfig",
@@ -45,7 +49,11 @@ export const ALLOWED_MINT_EXTENSIONS = [
   "TokenGroupMember",
 ] as const;
 
-/** Token-2022 mint extensions a bounty rejects (spec 5.6 table, "Rejected"). */
+/**
+ * The extensions spec 5.6's table names as rejected. Nothing decides by this
+ * list: the program, and the client's early check, reject any extension
+ * outside `ALLOWED_MINT_EXTENSIONS`, these and unrecognised ones alike.
+ */
 export const REJECTED_MINT_EXTENSIONS = [
   "TransferFeeConfig",
   "TransferHook",
@@ -60,8 +68,33 @@ export const REJECTED_MINT_EXTENSIONS = [
 ] as const;
 
 /** A Token-2022 mint extension named in spec 5.6. */
-export type MintExtension =
+export type NamedMintExtension =
   (typeof ALLOWED_MINT_EXTENSIONS)[number] | (typeof REJECTED_MINT_EXTENSIONS)[number];
+
+/**
+ * A Token-2022 extension this client does not recognise, by its extension
+ * type number, such as one added to Token-2022 after this release. The
+ * program rejects it (spec 5.6), and so does the client.
+ */
+export type UnknownMintExtension = `unknown:${number}`;
+
+/** A mint extension as the SDK reads it: a named one, or an unrecognised type. */
+export type MintExtension = NamedMintExtension | UnknownMintExtension;
+
+/** The value for an extension type this client does not recognise. */
+export function unknownMintExtension(extensionType: number): UnknownMintExtension {
+  return `unknown:${extensionType}`;
+}
+
+/** Whether a mint extension is on the allowlist of spec 5.6. */
+export function isAllowedMintExtension(extension: MintExtension): boolean {
+  return (ALLOWED_MINT_EXTENSIONS as readonly string[]).includes(extension);
+}
+
+/** The extensions that make the program refuse a mint: every one outside the allowlist (5.6). */
+export function disallowedMintExtensions(extensions: readonly MintExtension[]): MintExtension[] {
+  return extensions.filter((extension) => !isAllowedMintExtension(extension));
+}
 
 /** Native SOL (spec 5.6). */
 export interface SolAsset {
@@ -104,7 +137,10 @@ export type AssetWarning =
   | { readonly kind: "freeze-authority"; readonly mint: Address; readonly authority: Address }
   | { readonly kind: "close-authority"; readonly mint: Address; readonly authority: Address }
   | { readonly kind: "not-well-known"; readonly mint: Address }
-  /** The mint carries an extension the program rejects; creation would fail with `UnsupportedMintExtension`. */
+  /**
+   * The mint carries extensions outside the allowlist of 5.6, named or
+   * unrecognised; creation would fail with `UnsupportedMintExtension`.
+   */
   | {
       readonly kind: "rejected-extensions";
       readonly mint: Address;
@@ -134,6 +170,9 @@ export function modeName(mode: number): ModeName | null {
 
 // ---------------------------------------------------------------- identities
 
+/** Where chain actions run: the in-browser simulation, or devnet once M7 and M8 land (spec 8). */
+export type NetworkName = "simulation" | "devnet";
+
 /**
  * Who acts (spec 8): a connected wallet, or a key made in the browser. The
  * simulation acts for either address without asking a wallet to sign.
@@ -142,6 +181,20 @@ export interface Signer {
   readonly address: Address;
   readonly kind: "demo" | "wallet";
   readonly label: string | null;
+  /**
+   * The network this signer was chosen on. A signer acts only there: a demo
+   * key exists only in the simulation, and the app drops a remembered signer
+   * whose network is not the selected one.
+   */
+  readonly network: NetworkName;
+  /**
+   * The connected wallet's Kit signer (Wallet Standard, through
+   * `@solana/kit-plugin-wallet`), which an adapter over the SDK signs and
+   * sends with. Absent for a demo key, and unused by the simulation, which
+   * never asks a wallet to sign (spec 8). An adapter refuses an action whose
+   * signer has none.
+   */
+  readonly transactionSigner?: TransactionSigner;
 }
 
 // ---------------------------------------------------------------- clock
@@ -284,7 +337,12 @@ export type BountyWarning =
       readonly commits: number;
       readonly maxWinners: number;
     }
-  /** Another bounty with the same board is still in its commit phase: revealing here publishes the solution there. */
+  /**
+   * Another bounty with the same board still takes commits, or, in the
+   * proof-mode preview, proofs: revealing here publishes the solution there
+   * (spec 8, 14.1). Raised only on commit-reveal bounties, the ones that have
+   * a reveal.
+   */
   | { readonly kind: "same-board-in-commit"; readonly bounties: readonly Address[] }
   /** A proof-mode bounty: a provisional preview the real program refuses (spec 8). */
   | { readonly kind: "proof-mode-preview" };
@@ -402,11 +460,24 @@ export type SolverNextAction =
         | "already-won";
     };
 
+/** Where this browser keeps a solver's solution between commit and reveal (spec 7.2 "Solution storage"). */
+export type SolutionStorageKind = "local-storage" | "memory";
+
 /** Why the app warns the solver (spec 8). */
 export type SolverWarning =
-  /** The solution is stored only in this browser until reveal. */
+  /** The solution is stored only in this browser until reveal. Shown while a reveal is still due. */
   | { readonly kind: "solution-stored-locally" }
-  /** The reveal needs the solution, and this browser does not have it. */
+  /**
+   * The browser refused storage, so the solution is held only in this tab's
+   * memory: closing or reloading the tab loses it, and with it the reveal.
+   */
+  | { readonly kind: "solution-memory-only" }
+  /**
+   * The solution stored here does not hash to the commitment on chain, so it
+   * cannot reveal. Shown while commits are open, when committing again fixes it.
+   */
+  | { readonly kind: "solution-mismatch" }
+  /** The reveal needs the solution, and this browser has none that matches the commitment. */
   | { readonly kind: "solution-missing" }
   | { readonly kind: "same-board-in-commit"; readonly bounties: readonly Address[] };
 
@@ -427,7 +498,14 @@ export interface SolverStatus {
   } | null;
   readonly outcome: SolverOutcome;
   readonly nextAction: SolverNextAction;
+  /**
+   * True when this browser holds the solution for the reveal that is due: a
+   * stored entry whose commitment equals the commitment of the solver's
+   * Committed submission. An entry that does not match counts as not stored.
+   */
   readonly solutionStored: boolean;
+  /** Where that solution is kept; null when `solutionStored` is false. */
+  readonly solutionStorage: SolutionStorageKind | null;
   readonly warnings: readonly SolverWarning[];
   readonly simulated: boolean;
 }

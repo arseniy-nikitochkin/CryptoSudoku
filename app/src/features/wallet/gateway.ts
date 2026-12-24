@@ -1,5 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react";
-import type { ChainGateway } from "../../chain/index.ts";
+import type { ChainGateway, NetworkName } from "../../chain/index.ts";
 import { preloadable } from "../../lib/preload.ts";
 
 /*
@@ -9,7 +9,32 @@ import { preloadable } from "../../lib/preload.ts";
  * loaders, and imports the gateway lazily. It must import nothing from
  * src/chain/ but types: the header loads it on every page, and the chain
  * modules (the program's check catalogue among them) belong in their own chunk.
+ *
+ * The selected network is a state the screens read (`useNetwork`). The
+ * gateway is the selected network's. Devnet cannot be selected until the
+ * TypeScript SDK (M7) and the devnet deployment (M8) exist (spec 8).
  */
+
+/** A network the app can run on, and whether it can be selected now. */
+export interface NetworkOption {
+  readonly network: NetworkName;
+  readonly available: boolean;
+  /** Why it cannot be selected, when it cannot. */
+  readonly reason: string | null;
+}
+
+/** The networks, in the order a switch shows them (spec 8 "A network switch shows devnet as not yet available"). */
+export const NETWORK_OPTIONS: readonly NetworkOption[] = [
+  { network: "simulation", available: true, reason: null },
+  {
+    network: "devnet",
+    available: false,
+    reason: "Devnet waits for the TypeScript SDK (M7) and the devnet deployment (M8).",
+  },
+];
+
+let network: NetworkName = "simulation";
+const networkListeners = new Set<() => void>();
 
 type GatewayState = { gateway: ChainGateway | null; error: unknown };
 
@@ -24,13 +49,55 @@ function set(next: GatewayState) {
   for (const listener of listeners) listener();
 }
 
-/** Creates the simulation once and publishes it; later calls share the same load. */
+/** The selected network. */
+export function getNetwork(): NetworkName {
+  return network;
+}
+
+/** Hears when the selected network changes. */
+export function subscribeNetwork(listener: () => void): () => void {
+  networkListeners.add(listener);
+  return () => {
+    networkListeners.delete(listener);
+  };
+}
+
+/**
+ * Selects the network the app runs on. Throws for a network that is not
+ * available. A change drops the previous network's gateway, so screens load
+ * the new one, and tells listeners (the signer store drops a signer of
+ * another network).
+ */
+export function selectNetwork(next: NetworkName): void {
+  const option = NETWORK_OPTIONS.find((o) => o.network === next);
+  if (!option?.available) throw new Error(option?.reason ?? `${next} is not available.`);
+  if (next === network) return;
+  const previous = network;
+  network = next;
+  loading = null;
+  loadedCallbacks.clear();
+  set({ gateway: null, error: null });
+  void import("../../chain/index.ts").then(({ releaseChainGateway }) =>
+    releaseChainGateway(previous),
+  );
+  for (const listener of [...networkListeners]) listener();
+}
+
+/** The selected network, for screens; "simulation" on the server. */
+export function useNetwork(): NetworkName {
+  return useSyncExternalStore(subscribeNetwork, getNetwork, () => "simulation");
+}
+
+/** Creates the selected network's gateway once and publishes it; later calls share the same load. */
 export function loadGateway(): Promise<ChainGateway> {
   if (state.gateway) return Promise.resolve(state.gateway);
+  const selected = network;
   loading ??= import("../../chain/index.ts")
-    .then(({ getChainGateway }) => getChainGateway("simulation"))
+    .then(({ getChainGateway }) => getChainGateway(selected))
     .then(
-      (gateway) => {
+      (gateway): ChainGateway | Promise<ChainGateway> => {
+        // The network changed while this loaded: load the selected one instead.
+        if (selected !== network) return loadGateway();
         set({ gateway, error: null });
         const callbacks = [...loadedCallbacks];
         loadedCallbacks.clear();
@@ -38,6 +105,7 @@ export function loadGateway(): Promise<ChainGateway> {
         return gateway;
       },
       (error: unknown) => {
+        if (selected !== network) return loadGateway();
         loading = null;
         set({ gateway: null, error });
         throw error;

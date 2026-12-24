@@ -1,7 +1,11 @@
 /**
  * Typed errors of every `ChainGateway` action (spec 7.2 "Typed errors").
  * Program failures carry the 5.7 name; the UI writes its own sentence from
- * `detail` and the error table in `program.ts`.
+ * `detail` and the error table in `program.ts`. A failure that maps to no
+ * name the app knows keeps the raw error (spec 8 "the raw error when it maps
+ * to none"): the kinds `unknown-program-error`, `token-program-error`,
+ * `network` and `client-check`. The simulation never raises those four; an
+ * adapter over the SDK on a real network does.
  */
 
 import type { Address } from "@solana/kit";
@@ -70,7 +74,70 @@ export type ChainErrorDetail =
       readonly action: string;
     }
   /** No gateway can run here: on the server, or without WebCrypto or storage. */
-  | { readonly kind: "unavailable"; readonly reason: "server" | "crypto" };
+  | { readonly kind: "unavailable"; readonly reason: "server" | "crypto" }
+  /**
+   * The bounty's `mode` is one this client does not know, so it neither shows
+   * nor acts on it (spec 7.2 "Mode-aware"; REVIEW 8). Phase 1 knows mode 0,
+   * and the simulation's preview also mode 1.
+   */
+  | { readonly kind: "unsupported-mode"; readonly bounty: Address; readonly mode: number }
+  /**
+   * This program failed with a custom code outside the 5.7 table, for example
+   * from a newer deployment than this client knows. `raw` is the error as the
+   * RPC returned it.
+   */
+  | {
+      readonly kind: "unknown-program-error";
+      readonly code: number | null;
+      readonly raw: string;
+      readonly instructionIndex: number | null;
+      readonly landed: boolean;
+      readonly txId: string;
+      readonly signature: string | null;
+      readonly slot: number | null;
+    }
+  /**
+   * A token program, called by this program or directly, failed with an error
+   * the app does not map to a 5.7 name, such as a frozen account (5.6, 14.1).
+   * `name` is the token program's own error name where the SDK knows it, such
+   * as "AccountFrozen".
+   */
+  | {
+      readonly kind: "token-program-error";
+      readonly tokenProgram: Address;
+      readonly code: number | null;
+      readonly name: string | null;
+      readonly raw: string;
+      readonly instructionIndex: number | null;
+      readonly landed: boolean;
+      readonly txId: string;
+      readonly signature: string | null;
+      readonly slot: number | null;
+    }
+  /**
+   * The RPC endpoint or the network failed: unreachable, rate-limited, an RPC
+   * error, or no answer in time. `mayHaveLanded` is true when a transaction
+   * was already sent: it may have landed even though no confirmation came, so
+   * nothing that depends on its outcome may be undone (see `ChainGateway`).
+   */
+  | {
+      readonly kind: "network";
+      readonly reason: "unreachable" | "rate-limited" | "rpc-error" | "timeout";
+      readonly raw: string;
+      readonly txId: string | null;
+      readonly mayHaveLanded: boolean;
+    }
+  /**
+   * An early check of the SDK that no 5.7 error describes (spec 7.2 "Early
+   * failure"), such as a source token account with `CpiGuard` enabled, or a
+   * destination that requires memos (6, row 28). Nothing was sent.
+   */
+  | {
+      readonly kind: "client-check";
+      readonly check: string;
+      readonly raw: string;
+      readonly instruction: InstructionName | null;
+    };
 
 function describe(detail: ChainErrorDetail): string {
   switch (detail.kind) {
@@ -96,6 +163,16 @@ function describe(detail: ChainErrorDetail): string {
       return detail.reason === "server"
         ? "the chain gateway runs only in the browser"
         : "WebCrypto is not available";
+    case "unsupported-mode":
+      return `bounty ${detail.bounty} has mode ${detail.mode}, which this client does not know`;
+    case "unknown-program-error":
+      return `the program failed with an error this client does not know: ${detail.raw}`;
+    case "token-program-error":
+      return `the token program failed: ${detail.name ?? detail.raw}`;
+    case "network":
+      return `network failure (${detail.reason}): ${detail.raw}`;
+    case "client-check":
+      return `${detail.check}: ${detail.raw}`;
   }
 }
 

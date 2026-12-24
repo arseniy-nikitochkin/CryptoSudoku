@@ -24,6 +24,7 @@ import { computeCommitment, toHex } from "../commitment.ts";
 import { REVEAL_GAP, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "../program.ts";
 import { maskOf, schemeByKey } from "../schemes.ts";
 import { type SimClock, SLOT_MS } from "./clock.ts";
+import { prepareInstructions, type SimIx } from "./execution.ts";
 import {
   airdropIx,
   claimIx,
@@ -36,7 +37,7 @@ import {
   type TokenIxAccounts,
 } from "./instructions.ts";
 import { randomBytes, stubProofTag } from "./stub-prover.ts";
-import { runImmediately } from "./transactions.ts";
+import { type AppliedTransaction, runImmediately } from "./transactions.ts";
 import { addressFromBytes, type SimIdentity, type SimMint, type WorldState } from "./world.ts";
 
 /** Names of the simulated actors. */
@@ -96,20 +97,27 @@ export async function fundTokens(
   owner: Address,
   mint: SimMint,
   amount: bigint,
+  onApplied?: (transaction: AppliedTransaction) => void,
 ): Promise<void> {
   const { issuer } = seedHandles(world);
   const program = tokenProgramOf(mint);
   const account = await findAssociatedTokenAddress(owner, program, mint.address);
-  runImmediately(world, clock, issuer, [
-    createIdempotentIx({
-      payer: issuer,
-      account,
-      owner,
-      mint: mint.address,
-      tokenProgram: program,
-    }),
-    mintToIx({ authority: issuer, mint: mint.address, account, amount }),
-  ]);
+  runImmediately(
+    world,
+    clock,
+    issuer,
+    [
+      createIdempotentIx({
+        payer: issuer,
+        account,
+        owner,
+        mint: mint.address,
+        tokenProgram: program,
+      }),
+      mintToIx({ authority: issuer, mint: mint.address, account, amount }),
+    ],
+    onApplied,
+  );
 }
 
 /** Airdrops lamports immediately, no events. */
@@ -118,9 +126,10 @@ export function fundLamports(
   clock: SimClock,
   owner: Address,
   lamports: bigint,
+  onApplied?: (transaction: AppliedTransaction) => void,
 ): void {
   const { faucet } = seedHandles(world);
-  runImmediately(world, clock, faucet, [airdropIx({ faucet, to: owner, lamports })]);
+  runImmediately(world, clock, faucet, [airdropIx({ faucet, to: owner, lamports })], onApplied);
 }
 
 interface Timeline {
@@ -229,17 +238,10 @@ async function seedReveal(
   seq: number,
 ): Promise<void> {
   const { address } = await findSubmissionAddress(bounty.address, solver);
-  const solutionCommitment = await computeCommitment(bounty.address, solver, bounty.solution);
   const boxSide = Math.round(Math.sqrt(Math.sqrt(bounty.solution.length)));
-  const ixs = [
+  const ixs: SimIx[] = [
     revealIx(
-      {
-        solver,
-        bounty: bounty.address,
-        submission: address,
-        solution: bounty.solution,
-        solutionCommitment,
-      },
+      { solver, bounty: bounty.address, submission: address, solution: bounty.solution },
       boxSide,
     ),
   ];
@@ -270,6 +272,7 @@ async function seedReveal(
       claimIx({ solver, bounty: bounty.address, submission: address, token: tokenAccounts }),
     );
   }
+  await prepareInstructions(ixs);
   runImmediately(world, clock, solver, ixs);
   if (seq < bounty.maxWinners) world.botSolutions.delete(`${bounty.address}/${solver}`);
 }

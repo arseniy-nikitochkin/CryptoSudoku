@@ -22,6 +22,7 @@ import {
   type SimulationControls,
   type Unsubscribe,
 } from "../../chain/index.ts";
+import type { SimulatedGateway } from "../../chain/simulated/simulated-gateway.ts";
 import {
   type BoxSide,
   checkSolution,
@@ -225,7 +226,8 @@ export class Walkthrough {
     balances: { creator: null, solver: null },
   };
   private readonly listeners = new Set<() => void>();
-  private gateway: ChainGateway | null = null;
+  /** The private simulation; `unchecked`, which the "wrong solution" choice uses, exists only there. */
+  private gateway: SimulatedGateway | null = null;
   private sim: SimulationControls | null = null;
   private disposed = false;
   private offEvents: Unsubscribe | null = null;
@@ -475,7 +477,7 @@ export class Walkthrough {
     return submitted;
   }
 
-  private async commit(gateway: ChainGateway, solver: Signer): Promise<void> {
+  private async commit(gateway: SimulatedGateway, solver: Signer): Promise<void> {
     const bounty = this.requireBounty();
     const solution = this.submission();
     // A wrong solution skips the app's own early check (7.2), so the program's check decides.
@@ -488,7 +490,7 @@ export class Walkthrough {
     );
   }
 
-  private async reveal(gateway: ChainGateway, solver: Signer, index: number): Promise<void> {
+  private async reveal(gateway: SimulatedGateway, solver: Signer, index: number): Promise<void> {
     const bounty = this.requireBounty();
     const sim = this.requireSim();
     const opens = bounty.commitDeadline + REVEAL_GAP;

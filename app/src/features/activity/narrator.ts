@@ -534,7 +534,7 @@ export function failureText(error: ChainErrorDetail): string {
     case "wallet-rejected":
       return "The wallet declined to sign.";
     case "solution-missing":
-      return "The solution for this bounty is not stored in this browser, so it cannot be revealed from here.";
+      return "The solution for this bounty is not stored in this browser. Enter the committed solution on the board, or fill it in, then reveal.";
     case "not-found":
       return `No ${error.what.replace("-", " ")} at ${shortenAddress(error.address)}.`;
     case "cancelled":
@@ -543,6 +543,18 @@ export function failureText(error: ChainErrorDetail): string {
       return "Devnet waits for the TypeScript SDK (M7) and the devnet deployment (M8).";
     case "unavailable":
       return "The chain runs only in the browser.";
+    case "unsupported-mode":
+      return `The bounty uses admission mode ${error.mode}, which this client does not know.`;
+    case "unknown-program-error":
+      return `The program failed with an error this client does not know: ${error.raw}.${error.landed ? " The fee is paid; every other effect is rolled back." : " No fee was paid."}`;
+    case "token-program-error":
+      return `The token program failed${error.name === "AccountFrozen" ? ": a token account is frozen" : ` (${error.name ?? error.raw})`}.${error.landed ? " The fee is paid; every other effect is rolled back." : " No fee was paid."}`;
+    case "network":
+      return error.mayHaveLanded
+        ? `The network failed (${error.reason}) after the transaction was sent; it may still land.`
+        : `The network failed (${error.reason}); nothing was sent.`;
+    case "client-check":
+      return `The app's own check stops it before sending: ${error.raw}`;
   }
 }
 

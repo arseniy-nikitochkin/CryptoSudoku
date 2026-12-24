@@ -19,6 +19,7 @@ import type {
   CommitResult,
   CreateBountyInput,
   CreateBountyResult,
+  ExternalChange,
   ProveAndSubmitResult,
   RevealResult,
 } from "../gateway.ts";
@@ -50,6 +51,15 @@ export class DevnetGateway implements ChainGateway {
 
   subscribe(listener: (event: ChainEvent) => void): Unsubscribe {
     return this.emitter.subscribe(listener);
+  }
+
+  /**
+   * Nothing to report before M7 and M8. The adapter that replaces this must
+   * report other actors' account changes here, from an account subscription
+   * or by polling (`ChainGateway.subscribeChanges`).
+   */
+  subscribeChanges(_listener: (change: ExternalChange) => void): Unsubscribe {
+    return () => {};
   }
 
   recentEvents(): readonly ChainEvent[] {

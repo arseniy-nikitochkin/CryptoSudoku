@@ -88,7 +88,12 @@ export interface SchemeInfo {
   /** Step of 15.4 in which it is tried. */
   readonly step: 1 | 2 | 3;
   readonly delivery: ProofDelivery;
-  /** Board sizes the preview offers it for. Provisional: plan 3.2 starts each scheme at 4x4. */
+  /**
+   * Board sizes the preview offers it for: every size, so the preview can be
+   * tried on any board. This is not the build order: spec 15.2 and plan 3.2
+   * start each real scheme with the 4x4 board, and the program's own table
+   * says which sizes a scheme supports.
+   */
   readonly boxSides: readonly BoxSide[];
   readonly setup: "per-circuit" | "universal" | "none";
   readonly postQuantum: "no" | "believed";
@@ -125,6 +130,7 @@ const NO_BROWSER_TIME = unknown(
   "seconds",
   "The spec gives no browser proving time; M11 measures it.",
 );
+/** Every board size: the preview offers each scheme on all of them (see `boxSides`). */
 const ALL_SIZES: readonly BoxSide[] = [2, 3, 4];
 const GROTH16_SIZE = range(128, 256, "bytes", "spec 15.4", false);
 const GROTH16_COMPUTE = range(

@@ -141,7 +141,7 @@ export function describeError(error: unknown): PlainError {
     case "solution-missing":
       return {
         summary:
-          "This browser has no stored solution for this commitment, so it cannot reveal. The solution is kept only in the browser that committed it, and clearing site data removes it.",
+          "This browser has no stored solution for this commitment. The solution is kept only in the browser that committed it, and clearing site data removes it. To reveal, enter the solution you committed on the board, or fill it in, then reveal.",
         name: null,
         quiet: false,
       };
@@ -167,6 +167,52 @@ export function describeError(error: unknown): PlainError {
             ? "Chain actions run only in the browser."
             : "This browser has no WebCrypto, which the simulation needs.",
         name: null,
+        quiet: false,
+      };
+    case "unsupported-mode":
+      return {
+        summary: `This bounty uses admission mode ${d.mode}, which this version of the app does not know, so it neither shows nor acts on it.`,
+        name: "UnsupportedMode",
+        quiet: false,
+      };
+    case "unknown-program-error": {
+      const fee = d.landed
+        ? "The transaction landed, so the fee was paid, but nothing changed."
+        : "It was stopped before landing, so no fee was paid.";
+      return {
+        summary: `The program refused the action with an error this version of the app does not know (${d.raw}). ${fee}`,
+        name: d.code !== null ? `Custom(${d.code})` : null,
+        quiet: false,
+      };
+    }
+    case "token-program-error": {
+      const fee = d.landed
+        ? "The transaction landed, so the fee was paid, but nothing changed."
+        : "It was stopped before landing, so no fee was paid.";
+      const lead =
+        d.name === "AccountFrozen"
+          ? "The token program refused the transfer because a token account is frozen by the token's issuer."
+          : `The token program refused the transfer (${d.name ?? d.raw}).`;
+      return { summary: `${lead} ${fee}`, name: d.name, quiet: false };
+    }
+    case "network": {
+      const lead =
+        d.reason === "rate-limited"
+          ? "The network endpoint is limiting requests."
+          : d.reason === "timeout"
+            ? "The network did not answer in time."
+            : d.reason === "unreachable"
+              ? "The network endpoint could not be reached."
+              : `The network endpoint returned an error (${d.raw}).`;
+      const outcome = d.mayHaveLanded
+        ? "The transaction was sent and may still have landed: check before you try again."
+        : "Nothing was sent. Try again.";
+      return { summary: `${lead} ${outcome}`, name: null, quiet: false };
+    }
+    case "client-check":
+      return {
+        summary: `The app refused to send this: ${d.raw.replace(/\.?$/, ".")} Nothing was sent.`,
+        name: d.check,
         quiet: false,
       };
   }

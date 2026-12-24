@@ -6,8 +6,9 @@
  *
  * Each factory takes what the client derived (addresses, bumps) and returns
  * a `SimIx`. Anything asynchronous, such as the reveal's SHA-256, is
- * computed when the instruction is built, from the instruction's own data
- * and accounts, so running it stays synchronous and atomic.
+ * computed by the runtime in the instruction's `prepare` step, from the
+ * instruction's own data and accounts, never taken from the client, so
+ * running it stays synchronous and atomic.
  */
 
 import type { Address } from "@solana/kit";
@@ -19,7 +20,7 @@ import {
   type InvalidSolutionFailure,
 } from "../../sudoku/rules.ts";
 import { rentExemptMinimum } from "../amounts.ts";
-import { bytesEqual, toHex } from "../commitment.ts";
+import { bytesEqual, computeCommitment, knownCommitment, toHex } from "../commitment.ts";
 import type { BoardCheckDetail } from "../events.ts";
 import {
   ASSOCIATED_TOKEN_PROGRAM_ID,
@@ -42,7 +43,7 @@ import {
 } from "../program.ts";
 import { schemeById, schemesInMask, unknownSchemeBits } from "../schemes.ts";
 import { canStillWin, insertWinner, isWinner, winnersFinal } from "../status.ts";
-import { ALLOWED_MINT_EXTENSIONS, type AssetCode, type BountyAccount } from "../types.ts";
+import { type AssetCode, type BountyAccount, isAllowedMintExtension } from "../types.ts";
 import {
   Checker,
   type ExecContext,
@@ -458,11 +459,8 @@ export function createBountyIx(a: CreateBountyArgs): SimIx {
       let mint: SimMint | null = null;
       if (a.token) {
         mint = mustGetMint(world, a.token.mint);
-        const allowed = ALLOWED_MINT_EXTENSIONS as readonly string[];
-        c.require(
-          "mint-extensions",
-          mint.extensions.every((e) => allowed.includes(e)),
-        );
+        // The allowlist decides: an extension the program does not recognise is rejected too (5.6).
+        c.require("mint-extensions", mint.extensions.every(isAllowedMintExtension));
       }
 
       const rent = rentExemptMinimum(BOUNTY_ACCOUNT_SIZE) - lamportsOf(world, a.bounty);
@@ -623,12 +621,23 @@ export interface RevealArgs {
   readonly bounty: Address;
   readonly submission: Address;
   readonly solution: Uint8Array;
-  /** SHA-256 of `domain || bounty || solver || solution` (5.5), computed when built from these same inputs. */
-  readonly solutionCommitment: Uint8Array;
+  /**
+   * Ignored. The program computes the commitment from the revealed solution,
+   * the bounty and the signer (5.4, 5.5), and so does the simulation. Kept
+   * optional so that callers written against the earlier shape still build;
+   * it can be removed once none passes it.
+   */
+  readonly solutionCommitment?: Uint8Array;
 }
 
-/** `reveal` (5.3): verifies and inserts the submission's number into the sorted winners list. */
+/**
+ * `reveal` (5.3): verifies and inserts the submission's number into the sorted
+ * winners list. The commitment is hashed from this instruction's own
+ * solution, bounty and signer: `prepare` computes the SHA-256 before the
+ * transaction runs, because WebCrypto is asynchronous and the checks are not.
+ */
 export function revealIx(a: RevealArgs, boxSide: number): SimIx {
+  let prepared: Uint8Array | null = null;
   return {
     program: "sudoku-bounty",
     programId: PROGRAM_ID,
@@ -637,6 +646,9 @@ export function revealIx(a: RevealArgs, boxSide: number): SimIx {
     dataBytes: instructionDataSize("reveal", a.solution.length),
     computeUnits: measured("reveal", boxSide),
     provisional: false,
+    async prepare() {
+      prepared = await computeCommitment(a.bounty, a.solver, a.solution);
+    },
     execute(ctx) {
       const c = new Checker("reveal", ctx);
       const world = ctx.world;
@@ -653,7 +665,9 @@ export function revealIx(a: RevealArgs, boxSide: number): SimIx {
       c.require("same-instance", sub.bountyCreatedSlot === b.createdSlot);
       c.require("can-win", canStillWin(b, sub.seq));
       c.require("length", a.solution.length === b.boxSide * b.boxSide * b.boxSide * b.boxSide);
-      c.require("commitment", bytesEqual(a.solutionCommitment, sub.commitment));
+      const hash = prepared ?? knownCommitment(a.bounty, a.solver, a.solution);
+      if (!hash) throw new Error("simulation bug: reveal ran before its commitment was computed");
+      c.require("commitment", bytesEqual(hash, sub.commitment));
       const verdict = checkSolution(b.boxSide, b.cells, a.solution);
       c.verdict(
         "solution",

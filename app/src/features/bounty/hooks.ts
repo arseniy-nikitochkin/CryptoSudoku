@@ -122,11 +122,14 @@ export function useChainQuery<T>(
       );
       if (crossed) schedule();
     });
+    // Accounts changed by other actors: another tab, the bots, or other people on a real network.
+    const offChanges = gateway.subscribeChanges(() => schedule());
     return () => {
       alive = false;
       window.clearTimeout(timer);
       offEvents();
       offClock();
+      offChanges();
     };
   }, [gateway, key, attempt]);
 

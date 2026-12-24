@@ -1,19 +1,26 @@
 import { useEffect, useSyncExternalStore } from "react";
 import type { ChainGateway } from "../../chain/gateway.ts";
-import type { Address, Signer } from "../../chain/types.ts";
-import { loadGateway, whenGatewayLoaded } from "./gateway.ts";
+import type { Address, NetworkName, Signer } from "../../chain/types.ts";
+import { getNetwork, loadGateway, subscribeNetwork, whenGatewayLoaded } from "./gateway.ts";
 import type { DiscoveredWallet } from "./walletClient.ts";
 
 /*
  * The account the app acts for (spec 8): a demo key made in the browser, or a
  * connected wallet's address. On the simulation the app never asks a wallet to
- * sign. Only the kind and the address are stored, in `localStorage`; no secret
- * is ever kept. Client only: the server renders "no signer".
+ * sign; on a network a gateway over the SDK signs with the connected wallet's
+ * signer, which the signer carries. Only the kind, the address and the network
+ * are stored, in `localStorage`; no secret is ever kept. A remembered signer of
+ * another network than the selected one is dropped, so a demo key never acts
+ * outside the simulation. Client only: the server renders "no signer".
  */
 
 const STORAGE_KEY = "sudoku-bounty:signer";
 
-type Stored = { readonly kind: "demo" | "wallet"; readonly address: string };
+type Stored = {
+  readonly kind: "demo" | "wallet";
+  readonly address: string;
+  readonly network: NetworkName;
+};
 
 /** What the store holds. `restored` turns true once storage has been read in the browser. */
 export type SignerState = { readonly signer: Signer | null; readonly restored: boolean };
@@ -41,7 +48,10 @@ function readStored(): Stored | null {
       (value.kind === "demo" || value.kind === "wallet") &&
       typeof value.address === "string"
     ) {
-      return { kind: value.kind, address: value.address };
+      // Entries written before the network was stored were all made on the simulation.
+      const network = "network" in value ? value.network : "simulation";
+      if (network !== "simulation" && network !== "devnet") return null;
+      return { kind: value.kind, address: value.address, network };
     }
   } catch {
     // Unreadable storage is the same as none.
@@ -52,7 +62,11 @@ function readStored(): Stored | null {
 function writeStored(signer: Signer | null) {
   try {
     if (signer) {
-      const value: Stored = { kind: signer.kind, address: signer.address };
+      const value: Stored = {
+        kind: signer.kind,
+        address: signer.address,
+        network: signer.network,
+      };
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(value));
     } else {
       window.localStorage.removeItem(STORAGE_KEY);
@@ -68,10 +82,21 @@ export function setActiveSigner(signer: Signer | null): void {
   set({ signer, restored: true });
 }
 
-/** After the gateway exists: a demo key that the world no longer knows is dropped; a wallet is adopted again. */
+/**
+ * After the gateway exists: a signer of another network is dropped; on the
+ * simulation a demo key that the world no longer knows is dropped and a wallet
+ * is adopted again. On a network a wallet signs once it is connected again.
+ */
 async function verify(stored: Stored, gateway: ChainGateway) {
+  if (stored.network !== gateway.network) {
+    if (state.signer?.address === stored.address) setActiveSigner(null);
+    return;
+  }
   const simulation = gateway.simulation;
-  if (!simulation) return;
+  if (!simulation) {
+    if (stored.kind === "demo" && state.signer?.address === stored.address) setActiveSigner(null);
+    return;
+  }
   const address = stored.address as Address;
   if (stored.kind === "demo") {
     const known = simulation.demoSigners().find((s) => s.address === address);
@@ -90,8 +115,11 @@ async function verify(stored: Stored, gateway: ChainGateway) {
 export function hydrateSigner(): void {
   if (hydrated || typeof window === "undefined") return;
   hydrated = true;
+  subscribeNetwork(() => {
+    if (state.signer && state.signer.network !== getNetwork()) setActiveSigner(null);
+  });
   const stored = readStored();
-  if (!stored) {
+  if (!stored || stored.network !== getNetwork()) {
     set({ signer: null, restored: true });
     return;
   }
@@ -100,6 +128,7 @@ export function hydrateSigner(): void {
       address: stored.address as Address,
       kind: stored.kind,
       label: stored.kind === "demo" ? "Demo key" : "Wallet",
+      network: stored.network,
     },
     restored: true,
   });
@@ -145,16 +174,32 @@ export async function chooseDemoKey(options: { readonly fresh?: boolean } = {}):
   return signer;
 }
 
-/** Connects a discovered wallet and acts for its account's address. The wallet is never asked to sign. */
+/**
+ * Connects a discovered wallet and acts for its account's address. On the
+ * simulation the wallet is never asked to sign; on a network the signer
+ * carries the wallet's Kit signer for the gateway to sign with.
+ */
 export async function chooseWallet(wallet: DiscoveredWallet): Promise<Signer> {
-  const [gateway, { connectDiscoveredWallet }] = await Promise.all([
+  const [gateway, { connectDiscoveredWallet, connectedWalletSigner }] = await Promise.all([
     loadGateway(),
     import("./walletClient.ts"),
   ]);
-  const simulation = gateway.simulation;
-  if (!simulation) throw new Error("Wallets are used on the simulation only for now.");
   const address = (await connectDiscoveredWallet(wallet)) as Address;
-  const signer = await simulation.adoptWallet(address, wallet.name);
+  const simulation = gateway.simulation;
+  let signer: Signer;
+  if (simulation) {
+    signer = await simulation.adoptWallet(address, wallet.name);
+  } else {
+    const transactionSigner = connectedWalletSigner();
+    if (!transactionSigner) throw new Error("This wallet cannot sign transactions.");
+    signer = {
+      address,
+      kind: "wallet",
+      label: wallet.name,
+      network: gateway.network,
+      transactionSigner,
+    };
+  }
   setActiveSigner(signer);
   return signer;
 }

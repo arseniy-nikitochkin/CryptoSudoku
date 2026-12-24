@@ -232,8 +232,19 @@ export interface SimIx {
   /** Compute units it consumes: measured (docs/compute.md) where known, else a placeholder. */
   readonly computeUnits: number;
   readonly provisional: boolean;
+  /**
+   * Asynchronous work the runtime does before the transaction runs, from the
+   * instruction's own data, such as the SHA-256 that `reveal` computes from
+   * the revealed solution (5.4, 5.5). Running stays synchronous and atomic.
+   */
+  prepare?(): Promise<void>;
   /** Runs against `ctx.world`; throws `InstructionFailure`. */
   execute(ctx: ExecContext): void;
+}
+
+/** Runs every instruction's `prepare`, in order. The pipeline calls it before preflight and execution. */
+export async function prepareInstructions(instructions: readonly SimIx[]): Promise<void> {
+  for (const ix of instructions) await ix.prepare?.();
 }
 
 // ---------------------------------------------------------------- ledger

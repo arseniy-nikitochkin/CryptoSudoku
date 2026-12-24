@@ -34,13 +34,44 @@ export async function sha256(bytes: Uint8Array): Promise<Uint8Array> {
   return new Uint8Array(await subtle.digest("SHA-256", copy));
 }
 
+/** Commitments computed in this page, by preimage: read by `knownCommitment`. */
+const recentCommitments = new Map<string, Uint8Array>();
+/** Entries kept; the oldest go first. */
+const RECENT_COMMITMENTS = 128;
+
 /** The 32-byte commitment of spec 5.5. */
-export function computeCommitment(
+export async function computeCommitment(
   bounty: Address,
   solver: Address,
   solution: Uint8Array,
 ): Promise<Uint8Array> {
-  return sha256(commitmentPreimage(bounty, solver, solution));
+  const preimage = commitmentPreimage(bounty, solver, solution);
+  const digest = await sha256(preimage);
+  const key = toHex(preimage);
+  recentCommitments.delete(key);
+  recentCommitments.set(key, digest);
+  if (recentCommitments.size > RECENT_COMMITMENTS) {
+    const oldest = recentCommitments.keys().next().value;
+    if (oldest !== undefined) recentCommitments.delete(oldest);
+  }
+  return new Uint8Array(digest);
+}
+
+/**
+ * The commitment of these inputs if this page has computed it, else null.
+ * Synchronous, for the simulated runtime, which runs instructions
+ * synchronously: it computes a reveal's commitment ahead with
+ * `computeCommitment`, from the instruction's own data, and reads it here.
+ * Each entry is the SHA-256 of its own preimage, so nothing here can be
+ * supplied by a caller.
+ */
+export function knownCommitment(
+  bounty: Address,
+  solver: Address,
+  solution: Uint8Array,
+): Uint8Array | null {
+  const digest = recentCommitments.get(toHex(commitmentPreimage(bounty, solver, solution)));
+  return digest ? new Uint8Array(digest) : null;
 }
 
 /** Lower-case hex of bytes. */

@@ -1,14 +1,12 @@
+import type { NetworkName } from "../chain/types.ts";
+import { NETWORK_OPTIONS, selectNetwork, useNetwork } from "../features/wallet/gateway.ts";
 import { cn } from "../lib/cn.ts";
 import { Dot } from "../ui/Badge.tsx";
 import { SegmentedControl } from "../ui/SegmentedControl.tsx";
 
-/** Where chain actions run. Only the simulation exists until M7 and M8 (spec 8). */
-export type Network = "simulated" | "devnet";
+const LABELS: Record<NetworkName, string> = { simulation: "Simulated chain", devnet: "Devnet" };
 
-const DEVNET_REASON =
-  "Coming. Devnet waits for the TypeScript SDK and the program's devnet deployment. Until then every action runs on a simulation in this browser.";
-
-/** The network switch: "Simulated chain" is live; devnet is shown as coming and cannot be chosen. */
+/** The network switch (spec 8). A network that cannot be selected yet shows "soon" and why. */
 export function NetworkSwitch({
   size = "sm",
   block = false,
@@ -18,34 +16,29 @@ export function NetworkSwitch({
   block?: boolean;
   className?: string;
 }) {
+  const network = useNetwork();
   return (
-    <SegmentedControl<Network>
+    <SegmentedControl<NetworkName>
       aria-label="Network"
       size={size}
       block={block}
       className={cn(className)}
-      value="simulated"
-      onChange={() => {
-        // Devnet is disabled until the SDK and the deployment exist.
-      }}
-      options={[
-        {
-          value: "simulated",
-          label: "Simulated chain",
-          leading: <Dot className="bg-accent" live />,
-        },
-        {
-          value: "devnet",
-          label: (
-            <span className="inline-flex items-baseline gap-1.5">
-              Devnet{" "}
-              <span className="text-[0.625rem] text-ink-faint uppercase tracking-wider">soon</span>
-            </span>
-          ),
-          disabled: true,
-          reason: DEVNET_REASON,
-        },
-      ]}
+      value={network}
+      onChange={selectNetwork}
+      options={NETWORK_OPTIONS.map((option) => ({
+        value: option.network,
+        label: option.available ? (
+          LABELS[option.network]
+        ) : (
+          <span className="inline-flex items-baseline gap-1.5">
+            {LABELS[option.network]}{" "}
+            <span className="text-[0.625rem] text-ink-faint uppercase tracking-wider">soon</span>
+          </span>
+        ),
+        leading: option.network === network ? <Dot className="bg-accent" live /> : undefined,
+        disabled: !option.available,
+        reason: option.reason ?? undefined,
+      }))}
     />
   );
 }

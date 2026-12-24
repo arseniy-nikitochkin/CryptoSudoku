@@ -103,6 +103,19 @@ export class SimClock {
     this.notify();
   }
 
+  /**
+   * Moves chain time forward to another tab's clock, if that one is ahead
+   * (never back); waiters and listeners hear of it as of any move.
+   */
+  catchUp(slot: number, unixMs: number): void {
+    if (slot <= this.state.slot && unixMs <= this.state.unixMs) return;
+    this.state.slot = Math.max(this.state.slot, slot);
+    this.state.unixMs = Math.max(this.state.unixMs, unixMs);
+    this.history = [];
+    this.release();
+    this.notify();
+  }
+
   /** Sets chain time directly, for seeding only. */
   setTime(slot: number, unixMs: number): void {
     this.state.slot = slot;

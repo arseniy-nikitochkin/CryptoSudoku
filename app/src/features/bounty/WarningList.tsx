@@ -1,27 +1,39 @@
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
-import type { BountyWarning, SolverWarning } from "../../chain/types.ts";
+import type { BountyWarning, MintExtension, SolverWarning } from "../../chain/types.ts";
 import { shortenAddress } from "../../lib/format.ts";
 import { IconAlert } from "../../ui/icons.tsx";
 
 type AnyWarning = BountyWarning | SolverWarning;
+
+/** An extension by name, or by type number when this client does not know it. */
+function extensionName(extension: MintExtension): string {
+  return extension.startsWith("unknown:")
+    ? `an unrecognised extension (type ${extension.slice("unknown:".length)})`
+    : extension;
+}
 
 function sentence(warning: AnyWarning): ReactNode {
   switch (warning.kind) {
     case "freeze-authority":
       return (
         <>
-          This token's issuer can freeze token accounts. If it freezes a winner's account, the prize
-          cannot be moved out of it. The authority is{" "}
-          <span className="font-mono">{shortenAddress(warning.authority, 4)}</span>.
+          This token's issuer,{" "}
+          <span className="font-mono">{shortenAddress(warning.authority, 4)}</span>, can freeze
+          token accounts. If it freezes the bounty's vault, no prize can be paid and nothing can be
+          refunded, to anyone. If it freezes a winner's token account, nobody else can pay that
+          winner, but the winner can still claim to another account they own.
         </>
       );
     case "close-authority":
       return (
         <>
-          This token's mint can be closed by{" "}
-          <span className="font-mono">{shortenAddress(warning.authority, 4)}</span>, which would end
-          the token.
+          This token's mint has a close authority,{" "}
+          <span className="font-mono">{shortenAddress(warning.authority, 4)}</span>. A mint can be
+          closed only when no tokens exist, so no prize or refund is at risk. But after the last
+          payout the issuer could close the mint and re-create it at the same address with a freeze
+          authority; the bounty's final close would then fail and its rent stay locked. Closing the
+          bounty promptly after the last payout avoids this.
         </>
       );
     case "not-well-known":
@@ -35,8 +47,8 @@ function sentence(warning: AnyWarning): ReactNode {
     case "rejected-extensions":
       return (
         <>
-          This token has extensions the program rejects ({warning.extensions.join(", ")}), so a
-          bounty cannot be paid in it.
+          This token has extensions the program does not accept (
+          {warning.extensions.map(extensionName).join(", ")}), so a bounty cannot be paid in it.
         </>
       );
     case "commits-at-least-winners":
@@ -49,7 +61,7 @@ function sentence(warning: AnyWarning): ReactNode {
     case "same-board-in-commit":
       return (
         <>
-          The same board is still taking commits in another bounty (
+          The same board is still taking commits, or proofs, in another bounty (
           {warning.bounties.map((address, index) => (
             <span key={address}>
               {index > 0 ? ", " : ""}
@@ -79,10 +91,27 @@ function sentence(warning: AnyWarning): ReactNode {
           data would lose it.
         </>
       );
+    case "solution-memory-only":
+      return (
+        <>
+          This browser would not let the app keep your solution in its storage, so it is held only
+          in this tab. Closing or reloading the tab loses it, and you can then reveal only by
+          entering the same solution again.
+        </>
+      );
+    case "solution-mismatch":
+      return (
+        <>
+          The solution stored in this browser is not the one your commitment holds, so it cannot be
+          revealed. Enter the solution you committed on the board, then reveal. While commits are
+          open you can also commit again, which takes a later place in the order.
+        </>
+      );
     case "solution-missing":
       return (
         <>
-          This browser has no stored solution for your commitment, so you cannot reveal from here.
+          This browser has no stored solution for your commitment. To reveal, enter the solution you
+          committed on the board, or fill it in, then reveal.
         </>
       );
   }

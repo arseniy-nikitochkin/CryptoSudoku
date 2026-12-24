@@ -10,6 +10,7 @@
  */
 
 import type { Address } from "@solana/kit";
+import { toHex } from "./commitment.ts";
 import { MAX_WINNERS, REVEAL_GAP } from "./program.ts";
 import { schemesInMask } from "./schemes.ts";
 import {
@@ -21,7 +22,8 @@ import {
   type BountyWarning,
   type ChainClock,
   type CreatorAction,
-  REJECTED_MINT_EXTENSIONS,
+  disallowedMintExtensions,
+  type SolutionStorageKind,
   type SolverNextAction,
   type SolverOutcome,
   type SolverStatus,
@@ -106,7 +108,7 @@ function nextPhaseOf(
   }
 }
 
-/** The mint warnings of spec 8 and 5.6. */
+/** The mint warnings of spec 8 and 5.6. Extensions are judged by the allowlist, as the program judges them. */
 export function assetWarnings(asset: Asset): AssetWarning[] {
   if (asset.kind === "sol") return [];
   const warnings: AssetWarning[] = [];
@@ -115,9 +117,7 @@ export function assetWarnings(asset: Asset): AssetWarning[] {
   if (asset.closeAuthority)
     warnings.push({ kind: "close-authority", mint: asset.mint, authority: asset.closeAuthority });
   if (!asset.wellKnown) warnings.push({ kind: "not-well-known", mint: asset.mint });
-  const rejected = asset.extensions.filter((e) =>
-    (REJECTED_MINT_EXTENSIONS as readonly string[]).includes(e),
-  );
+  const rejected = disallowedMintExtensions(asset.extensions);
   if (rejected.length > 0)
     warnings.push({ kind: "rejected-extensions", mint: asset.mint, extensions: rejected });
   return warnings;
@@ -130,7 +130,10 @@ export interface BountyStatusInput {
   readonly clock: ChainClock;
   /** False once the bounty was closed; `account` is then its last state. */
   readonly accountOpen: boolean;
-  /** Other bounties with the same box side and givens that are in their commit phase. */
+  /**
+   * Other bounties with the same box side and givens that still take commits,
+   * or proofs in the preview. Used only for a commit-reveal bounty.
+   */
   readonly sameBoardInCommit: readonly Address[];
   readonly simulated: boolean;
 }
@@ -166,7 +169,8 @@ export function computeBountyStatus(input: BountyStatusInput): BountyStatus {
       maxWinners: b.maxWinners,
     });
   }
-  if (input.sameBoardInCommit.length > 0)
+  // Only a commit-reveal bounty has a reveal that could publish the solution.
+  if (b.mode === 0 && input.sameBoardInCommit.length > 0)
     warnings.push({ kind: "same-board-in-commit", bounties: input.sameBoardInCommit });
   if (b.mode === 1) warnings.push({ kind: "proof-mode-preview" });
 
@@ -216,7 +220,15 @@ export interface SolverStatusInput {
   readonly winnerRecord: WinnerRecordAccount | null;
   /** The payout of this solver on this bounty instance, where known. */
   readonly paid: SolverStatus["paid"];
-  readonly solutionStored: boolean;
+  /**
+   * The solution this browser stores for `(bounty, solver)`, if any: the hex
+   * of its commitment and where it is kept. It counts as stored only when the
+   * commitment equals the submission's.
+   */
+  readonly storedSolution: {
+    readonly commitment: string;
+    readonly storage: SolutionStorageKind;
+  } | null;
   readonly clock: ChainClock;
   readonly sameBoardInCommit: readonly Address[];
   readonly simulated: boolean;
@@ -232,6 +244,10 @@ export function computeSolverStatus(input: SolverStatusInput): SolverStatus {
   let winner = false;
   const mode = bounty?.mode ?? 0;
   const live = bounty !== null && input.accountOpen;
+  const stored = input.storedSolution;
+  const storedMatches =
+    stored !== null && sub !== null && stored.commitment.toLowerCase() === toHex(sub.commitment);
+  let solutionStored = false;
 
   if (bounty === null || mode === 0) {
     const sameInstance =
@@ -272,8 +288,18 @@ export function computeSolverStatus(input: SolverStatusInput): SolverStatus {
         outcome = "missed";
         next = { kind: "close-submission", reason: "missed-reveal" };
       }
-      if (input.solutionStored) warnings.push({ kind: "solution-stored-locally" });
-      else if (outcome === "pending") warnings.push({ kind: "solution-missing" });
+      // The stored solution and its warnings matter only while a reveal is still due, which "pending" means here.
+      if (outcome === "pending") {
+        solutionStored = storedMatches;
+        if (solutionStored) {
+          warnings.push({ kind: "solution-stored-locally" });
+          if (stored?.storage === "memory") warnings.push({ kind: "solution-memory-only" });
+        } else if (stored !== null && now < bounty.commitDeadline) {
+          warnings.push({ kind: "solution-mismatch" });
+        } else {
+          warnings.push({ kind: "solution-missing" });
+        }
+      }
     } else if (bounty !== null) {
       if (isWinner(bounty, sub.seq)) {
         winner = true;
@@ -334,7 +360,8 @@ export function computeSolverStatus(input: SolverStatusInput): SolverStatus {
     paid: input.paid,
     outcome,
     nextAction: next,
-    solutionStored: input.solutionStored,
+    solutionStored,
+    solutionStorage: solutionStored && stored !== null ? stored.storage : null,
     warnings,
     simulated: input.simulated,
   };
