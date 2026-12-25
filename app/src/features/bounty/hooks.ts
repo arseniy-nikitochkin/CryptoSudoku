@@ -26,6 +26,8 @@ import { loadGateway, useGatewayState } from "../wallet/gateway.ts";
 /** Shortest time between two refetches of one query, in ms. */
 const THROTTLE_MS = 700;
 
+const EMPTY_QUERY = { key: null, data: undefined, error: null } as const;
+
 type QueryState<T> = {
   readonly key: string | null;
   readonly data: T | undefined;
@@ -44,6 +46,8 @@ export type Query<T> = {
 type QueryOptions<T> = {
   /** Unix seconds at which the data changes by itself: deadlines, openings. */
   readonly boundaries?: (data: T) => readonly number[];
+  /** False to wait for a gateway that something else loads, never asking for one. */
+  readonly loadGateway?: boolean;
 };
 
 /**
@@ -55,10 +59,12 @@ export function useChainQuery<T>(
   fetcher: (gateway: ChainGateway) => Promise<T>,
   options: QueryOptions<T> = {},
 ): Query<T> {
-  const { gateway, error: gatewayError } = useGatewayState();
+  const { gateway, error: gatewayError } = useGatewayState({
+    load: options.loadGateway ?? true,
+  });
   // While no gateway is there, as during a network change, no earlier data matches.
   const scoped = key === null ? null : `${gateway ? gateway.network : "none"}:${key}`;
-  const [state, setState] = useState<QueryState<T>>({ key: null, data: undefined, error: null });
+  const [state, setState] = useState<QueryState<T>>(EMPTY_QUERY);
   // Bumped by retry(), to run the reading effect again.
   const [attempt, setAttempt] = useState(0);
   const read = useEffectEvent(fetcher);
@@ -140,6 +146,11 @@ export function useChainQuery<T>(
     };
   }, [gateway, scoped, attempt]);
 
+  // A network change empties the gateway store before the next gateway loads,
+  // and a null key stops the query: forget the data then. The simulation's
+  // gateway is kept across networks, so after a round trip it comes back
+  // under the same key, and its old data must not show before it answers.
+  if ((gateway === null || scoped === null) && state.key !== null) setState(EMPTY_QUERY);
   const current = state.key === scoped ? state : null;
   const retry = () => {
     setState((previous) => ({ ...previous, error: null }));
@@ -260,10 +271,18 @@ export function useMySubmissions(solver: Address | null): Query<readonly Submiss
   );
 }
 
-/** An address's SOL and token balances. */
-export function useBalances(owner: Address | null): Query<Balances> {
-  return useChainQuery(owner ? `balances:${owner}` : null, (gateway) =>
-    gateway.getBalances(owner as Address),
+/**
+ * An address's SOL and token balances. With `loadGateway: false` it waits for
+ * a gateway that a screen loads, and never asks for one.
+ */
+export function useBalances(
+  owner: Address | null,
+  options: { readonly loadGateway?: boolean } = {},
+): Query<Balances> {
+  return useChainQuery(
+    owner ? `balances:${owner}` : null,
+    (gateway) => gateway.getBalances(owner as Address),
+    options,
   );
 }
 

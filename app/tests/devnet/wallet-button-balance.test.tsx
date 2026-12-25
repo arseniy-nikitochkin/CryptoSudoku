@@ -77,7 +77,12 @@ const hook = (button: HTMLElement | null = headerButton()) =>
 const shown = (button: HTMLElement | null = headerButton()) =>
   (balanceEl(button)?.textContent ?? "").replace(/\s+/g, " ").trim();
 const widths = (button: HTMLElement | null = headerButton()) =>
-  (button?.className ?? "").split(/\s+/).filter((c) => /^w-/.test(c));
+  (button?.className ?? "").split(/\s+/).filter((c) => /^(min-|max-)?w-/.test(c));
+/** Classes in the header button that cut or hide an overflow: the spec says nothing is truncated to fit. */
+const truncating = (button: HTMLElement | null = headerButton()) =>
+  [button, ...(button?.querySelectorAll<HTMLElement>("*") ?? [])]
+    .flatMap((el) => (el?.getAttribute("class") ?? "").split(/\s+/))
+    .filter((c) => /^(truncate|text-ellipsis|overflow-(hidden|clip)|max-w-|line-clamp-)/.test(c));
 const reads = () => rpc.callsOf("getBalance").length;
 const banner = () => document.querySelector<HTMLElement>("[data-funding]");
 /** Whether the banner's frame is open: a closed one is folding away and is about to leave the page. */
@@ -167,7 +172,7 @@ describe("the balance, once an account is chosen on devnet", () => {
     await until(() => expect(hook()).toBe("42000000"));
     expect(shown()).toMatch(/^0\.042 ?SOL$/);
     expect(headerButton()?.getAttribute("data-signer")).toBe(address);
-    expect(widths()).toEqual(["w-56"]);
+    expect(widths()).toEqual(["min-w-36"]);
   });
 
   it("reads at confirmed commitment, for the account, when it is connected", async () => {
@@ -213,7 +218,7 @@ describe("the balance, once an account is chosen on devnet", () => {
     expect(hook()).toBe("1000000000");
     expect(shown()).toMatch(/^1 ?SOL$/);
     expect(balanceEl()?.tagName).toBeDefined();
-    expect(widths()).toEqual(["w-56"]);
+    expect(widths()).toEqual(["min-w-36"]);
     rpc.failBalance = false;
     await tick(15_000);
     await until(() => expect(hook()).toBe("5000000000"));
@@ -259,7 +264,7 @@ describe("the placeholder", () => {
     await settle(60);
     expect(hook()).toBe("");
     expect(shown()).not.toMatch(/\d/);
-    expect(widths()).toEqual(["w-56"]);
+    expect(widths()).toEqual(["min-w-36"]);
     // Failed reads keep it.
     await tick(15_000);
     await tick(15_000);
@@ -419,7 +424,7 @@ describe("the warning colour", () => {
 });
 
 describe("its width", () => {
-  it("is one width on devnet with an account, in the placeholder, balance and warning states", async () => {
+  it("is the minimum width with no fixed or maximum width, in the placeholder, balance and warning states", async () => {
     await start({ balances: { [A]: 0n, [B]: ENOUGH + 1_000_000n } });
     const states: string[][] = [];
     // Placeholder.
@@ -437,21 +442,22 @@ describe("its width", () => {
     await connect(B);
     await until(() => expect(hook()).toBe((ENOUGH + 1_000_000n).toString()));
     states.push(widths());
-    expect(states).toEqual([["w-56"], ["w-56"], ["w-56"]]);
+    expect(states).toEqual([["min-w-36"], ["min-w-36"], ["min-w-36"]]);
+    expect(truncating()).toEqual([]);
   });
 
-  it("is the single narrower width in every other state, which is what the server renders", async () => {
+  it("is the same minimum width with no account, the one the server renders, and nothing is truncated to fit", async () => {
     await start();
     // Devnet, no account.
     expect(headerButton()?.textContent).toContain("Connect");
-    expect(widths()).toEqual(["w-36"]);
+    expect(widths()).toEqual(["min-w-36"]);
     await connect();
     await until(() => expect(hook()).not.toBeNull());
-    expect(widths()).toEqual(["w-56"]);
+    expect(widths()).toEqual(["min-w-36"]);
     const { setActiveSigner } = await import("../../src/features/wallet/signer.ts");
     await act(async () => setActiveSigner(null));
     await settle(60);
-    expect(widths()).toEqual(["w-36"]);
+    expect(widths()).toEqual(["min-w-36"]);
   });
 
   it("the button in the mobile menu is full width at every state, with no fixed width", async () => {
@@ -461,8 +467,7 @@ describe("its width", () => {
     await openMobileMenu();
     const button = menuButton();
     // Full width from the button's own block style: neither of the header's two fixed widths.
-    expect(widths(button)).not.toContain("w-36");
-    expect(widths(button)).not.toContain("w-56");
+    expect(widths(button)).not.toContain("min-w-36");
     // It shows the same balance, from the same reads.
     await until(() => expect(hook(button)).toBe((ENOUGH + 1_000_000n).toString()));
     expect(shown(button)).toBe(shown(headerButton()));
@@ -475,7 +480,7 @@ describe("no balance", () => {
     expect(headerButton()).not.toBeNull();
     expect(balanceEl()).toBeNull();
     expect(hook()).toBeNull();
-    expect(widths()).toEqual(["w-36"]);
+    expect(widths()).toEqual(["min-w-36"]);
     expect(warned()).toEqual({ dot: false, text: false });
   };
 
@@ -497,20 +502,6 @@ describe("no balance", () => {
     noBalance();
     expect(headerButton()?.textContent).toContain("Connect");
     expect(JSON.stringify(rpc.calls)).not.toContain(A);
-  });
-
-  it("off devnet, on the simulation, with an account", async () => {
-    window.localStorage.setItem(NETWORK_KEY, "simulation");
-    rpc = installMockRpc({ genesis: DEVNET_GENESIS });
-    await mountApp("/bounties");
-    const { chooseDemoKey } = await import("../../src/features/wallet/signer.ts");
-    await act(async () => {
-      await chooseDemoKey();
-    });
-    await tick(30_000);
-    expect(headerButton()?.getAttribute("data-signer")).toBeTruthy();
-    noBalance();
-    expect(rpc.calls).toEqual([]);
   });
 
   it("while the genesis hash is unreadable, with an account", async () => {

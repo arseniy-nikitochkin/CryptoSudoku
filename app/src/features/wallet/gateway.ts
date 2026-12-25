@@ -192,17 +192,22 @@ const getServerSnapshot = () => SERVER_STATE;
 /**
  * The gateway, or null on the server and until it has loaded. Calling it asks
  * for the gateway to be created, and for the new network's after a network
- * change, so use it only on screens that show chain data.
+ * change, so use it only on screens that show chain data. With `load: false`
+ * it only follows the store and never asks for a gateway: for parts on every
+ * page, such as the header, that show chain data only once a screen has
+ * loaded it.
  */
-export function useGatewayState(): GatewayState {
+export function useGatewayState(options: { readonly load?: boolean } = {}): GatewayState {
+  const load = options.load ?? true;
   const current = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
   const selected = useNetwork();
   // biome-ignore lint/correctness/useExhaustiveDependencies: `selected` is not read; a change of it is a network change, after which the new network's gateway is loaded
   useEffect(() => {
+    if (!load) return;
     loadGateway().catch(() => {
       // The error is in the store.
     });
-  }, [selected]);
+  }, [selected, load]);
   return current;
 }
 
