@@ -24,7 +24,12 @@ for (const target of [window, document] as EventTarget[]) {
     original(type, listener, options);
   }) as typeof target.addEventListener;
 }
-afterEach(() => {
+afterEach(async () => {
+  // A world the app created keeps its clock and its periodic save running in the module graph
+  // that made it; the next test resets modules but cannot stop it, and its save would land in
+  // that test's storage. Dispose it here, in the graph the app used. A gateway is never created.
+  const { getLoadedGateway } = await import("../../src/features/wallet/gateway.ts");
+  getLoadedGateway()?.dispose();
   for (const { target, type, listener, options } of added.splice(0)) {
     // The wallet registry loads once per file and adds its listener once; it must stay.
     if (type === "wallet-standard:register-wallet" || type === "wallet-standard:app-ready")
