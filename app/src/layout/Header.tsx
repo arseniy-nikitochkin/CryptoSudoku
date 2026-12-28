@@ -3,6 +3,7 @@ import { useState } from "react";
 import { cn } from "../lib/cn.ts";
 import { IconButton } from "../ui/IconButton.tsx";
 import { IconActivity, IconFlow, IconGrid, IconMenu, IconPlus, IconUser } from "../ui/icons.tsx";
+import { IconLab } from "../ui/icons-extra.tsx";
 import { useActivityDock } from "./activityDock.ts";
 import { MobileMenu } from "./MobileMenu.tsx";
 import { NetworkSwitch } from "./NetworkSwitch.tsx";
@@ -22,6 +23,8 @@ export function NavIcon({ icon, size = 20 }: { icon: MainNavItem["icon"]; size?:
       return <IconUser size={size} />;
     case "flow":
       return <IconFlow size={size} />;
+    case "lab":
+      return <IconLab size={size} />;
   }
 }
 

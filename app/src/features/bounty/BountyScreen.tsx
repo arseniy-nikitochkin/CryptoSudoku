@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { Suspense, useEffect, useEffectEvent, useRef, useState } from "react";
 import type { BountyView } from "../../chain/types.ts";
 import { Section, Split } from "../../layout/Page.tsx";
 import { cn } from "../../lib/cn.ts";
@@ -21,6 +21,7 @@ import {
   TestingAid,
   useBoardEditor,
 } from "../board/index.ts";
+import type { LiveBoard } from "../hood/model.ts";
 import { useChainNow } from "../wallet/chainClock.ts";
 import { useSigner } from "../wallet/signer.ts";
 import { useSolverActions } from "./actions.ts";
@@ -30,7 +31,7 @@ import { CreatorAction } from "./CreatorPanel.tsx";
 import { ErrorNotice } from "./ErrorNotice.tsx";
 import { useSolverStatus } from "./hooks.ts";
 import { PhaseTimeline } from "./PhaseTimeline.tsx";
-import { ProveAction } from "./ProveAction.tsx";
+import { LiveProof, ProveAction } from "./ProveAction.tsx";
 import { amountText, keyDeadline, PhaseBadge, PreviewMark } from "./present.tsx";
 import { RepeatCommitWarning } from "./RepeatCommitWarning.tsx";
 import { SignerGate } from "./SignerGate.tsx";
@@ -76,6 +77,8 @@ export function BountyScreen({ view }: { view: BountyView }) {
   const [autofill, setAutofill] = useState<AutofillStatus>({ state: "idle" });
   usePreloadOnIdle(prewarmEngine);
   const [notice, setNotice] = useState<string | null>(null);
+  // The last proof run: when it was asked for, and the board it proves, drawn in its stages.
+  const [proofRun, setProofRun] = useState<{ since: number; board: LiveBoard } | null>(null);
   const noticeTimer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(noticeTimer.current), []);
 
@@ -205,7 +208,12 @@ export function BountyScreen({ view }: { view: BountyView }) {
   };
   const submitProof = async (scheme: number) => {
     const solution = boardCheck.check();
-    if (solution) await actions.prove.run(solution, scheme);
+    if (!solution) return;
+    setProofRun({
+      since: Date.now(),
+      board: { boxSide: account.boxSide, givens: account.cells, solution },
+    });
+    await actions.prove.run(solution, scheme);
   };
 
   const isCreator = signer !== null && signer.address === account.creator;
@@ -336,6 +344,13 @@ export function BountyScreen({ view }: { view: BountyView }) {
               <SolverNotices actions={actions} asset={view.asset} status={solver.data ?? null} />
             </div>
           </Surface>
+
+          {proofRun ? (
+            // Outside the action panel, so the run stays on screen once the next action changes.
+            <Suspense fallback={null}>
+              <LiveProof bounty={account.address} since={proofRun.since} board={proofRun.board} />
+            </Suspense>
+          ) : null}
 
           <Section title="Phases">
             <PhaseTimeline status={status} now={now} />

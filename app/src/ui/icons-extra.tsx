@@ -73,3 +73,13 @@ export function IconFlowArrow(props: IconProps) {
     </Icon>
   );
 }
+
+/** A flask: the Proof lab. */
+export function IconLab(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M9.5 3.5h5M10.25 3.5v5.25L5.6 17.2a2.2 2.2 0 0 0 1.95 3.3h8.9a2.2 2.2 0 0 0 1.95-3.3l-4.65-8.45V3.5" />
+      <path d="M7.4 14h9.2" />
+    </Icon>
+  );
+}

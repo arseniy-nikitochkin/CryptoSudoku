@@ -20,6 +20,7 @@ import {
 } from "../activity/model.ts";
 import { secondsText, stepText } from "../activity/narrator.ts";
 import { StageDots } from "../activity/StageTrack.tsx";
+import { LabLink } from "../hood/LabLink.tsx";
 import { verifyStepTopic } from "./figures.ts";
 
 /** The prover's local stages, in order (spec 8: placeholders of a stub). */
@@ -131,6 +132,7 @@ export function ProofPipeline({ op, className }: ProofPipelineProps) {
       {op.status === "running" && !finalTx && currentTx(op) === null && !proof.generated ? (
         <span className="sr-only">Proving</span>
       ) : null}
+      {scheme ? <LabLink system={scheme.system} /> : null}
     </section>
   );
 }

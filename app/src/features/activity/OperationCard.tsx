@@ -123,10 +123,13 @@ export function OperationBody({
   op,
   explainChecks = false,
   board = null,
+  pipeline = true,
 }: {
   op: OperationView;
   explainChecks?: boolean;
   board?: BoardValues | null;
+  /** Shows the compact proof pipeline; off where the stages under the hood show instead. */
+  pipeline?: boolean;
 }) {
   const txs = operationTxs(op);
   const userAddress = userAddressOf(op);
@@ -157,7 +160,7 @@ export function OperationBody({
   const explained = error !== null && txs.some((t) => t.failure !== null);
   return (
     <>
-      {op.proof ? <ProofPipeline op={op} /> : null}
+      {op.proof && pipeline ? <ProofPipeline op={op} /> : null}
       {items.map((item) =>
         item.kind === "tx" ? (
           <TxCard

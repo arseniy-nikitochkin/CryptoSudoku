@@ -1,16 +1,21 @@
-import { Suspense, useState } from "react";
+import { useState } from "react";
 import type { ProveAndSubmitResult } from "../../chain/gateway.ts";
 import { maskOf, schemeById } from "../../chain/schemes.ts";
-import { lazyWithPreload } from "../../lib/preload.ts";
+import { intentHandlers, lazyWithPreload, usePreloadOnIdle } from "../../lib/preload.ts";
 import { Badge } from "../../ui/Badge.tsx";
 import { Button } from "../../ui/Button.tsx";
 import type { BoxSide } from "../board/index.ts";
+import { LiveTheatre } from "../hood/lazy.ts";
 import { type ProverStatus, ProveWithMenu } from "../proof/ProveWithMenu.tsx";
 import { ErrorNotice } from "./ErrorNotice.tsx";
 import type { ActionState } from "./useChainAction.ts";
 
-/** The live pipeline, fetched when a scheme is chosen: only proof-mode bounties need it. */
-const LiveProof = lazyWithPreload(() => import("../proof/LiveProof.tsx"), {
+/**
+ * The live view of a proof run, fetched when a scheme is chosen: only
+ * proof-mode bounties need it. The bounty page renders it beside this
+ * control, so it stays after the run, when this control has gone.
+ */
+export const LiveProof = lazyWithPreload(() => import("../proof/LiveProof.tsx"), {
   prefetch: "on-demand",
 });
 
@@ -41,10 +46,10 @@ export function ProveAction({
   const [prover, setProver] = useState<{ scheme: number; status: ProverStatus } | null>(null);
   const status: ProverStatus = prover && prover.scheme === scheme ? prover.status : "idle";
   const running = state.status === "running";
-  // When "Prove and submit" was last pressed: the pipeline shows the operation started then.
-  const [since, setSince] = useState<number | null>(null);
+  // The stages under the hood hold no prover, so they are warmed while idle and on intent.
+  usePreloadOnIdle(LiveTheatre.preload);
   return (
-    <div className="flex flex-col gap-4" data-proof-action="">
+    <div className="flex flex-col gap-4" data-proof-action="" data-bounty={bounty}>
       {running && scheme !== null ? (
         // The choice is made: while the proof runs, the menu folds to one line.
         <p className="flex flex-wrap items-center gap-2 text-ink-muted text-sm animate-enter">
@@ -69,13 +74,13 @@ export function ProveAction({
         />
       )}
       <Button
+        {...intentHandlers(LiveTheatre.preload)}
         variant="primary"
         block
         loading={running || status === "loading"}
         disabled={scheme === null || status === "failed" || unavailable !== null}
         onClick={() => {
           if (scheme === null) return;
-          setSince(Date.now());
           onSubmit(scheme);
         }}
       >
@@ -87,11 +92,6 @@ export function ProveAction({
         </p>
       ) : null}
       {state.status === "failed" ? <ErrorNotice error={state.error} /> : null}
-      {since !== null ? (
-        <Suspense fallback={null}>
-          <LiveProof bounty={bounty} since={since} />
-        </Suspense>
-      ) : null}
     </div>
   );
 }
