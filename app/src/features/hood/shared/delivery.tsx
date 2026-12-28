@@ -140,7 +140,7 @@ function DeliveryDrawing({
       })}
       {/* Labels above: the overhead and the proof. */}
       <Label x={x0} y={barY - 12} size={11} className="fill-ink-faint" opacity={span(p, 0.1, 0.3)}>
-        signature, accounts, blockhash, instructions
+        Signature, accounts, blockhash, instructions
       </Label>
       <Label
         x={x0 + (size - proofBytes) * k}
@@ -149,7 +149,7 @@ function DeliveryDrawing({
         className="fill-ink-muted"
         opacity={span(p, 0.6, 0.8)}
       >
-        proof
+        Proof
       </Label>
       {/* The limit marker. */}
       <path
@@ -195,7 +195,7 @@ function DeliveryDrawing({
           className={tone.stroke}
         />
         <Label x={x0 + width} y={252} size={11} anchor="end" className="fill-ink-muted" minor>
-          sent to the program
+          Sent to the program
         </Label>
       </g>
     </HoodSvg>

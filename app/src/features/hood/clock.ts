@@ -1,6 +1,6 @@
 /**
  * The lab's clock (spec 8, "Proof lab"): play, pause, a step forward and back,
- * a jump to any stage, a restart and a speed. A pure reducer over a plan: the
+ * a jump to any stage, a restart, a speed, and a control of the current stage. A pure reducer over a plan: the
  * stages a run visits, in order, which one fails, and which are never reached.
  * The same clock steps through a live run once it has ended.
  */
@@ -9,10 +9,10 @@ import type { HoodFailure, HoodTrack, StageFrame, StageStatus } from "./model.ts
 import { stageIndex } from "./model.ts";
 
 /** The playback speeds the lab offers. */
-export type ClockSpeed = 0.5 | 1 | 2;
+export type ClockSpeed = 0.25 | 0.5 | 1 | 2;
 
 /** Every speed, slowest first. */
-export const CLOCK_SPEEDS: readonly ClockSpeed[] = [0.5, 1, 2];
+export const CLOCK_SPEEDS: readonly ClockSpeed[] = [0.25, 0.5, 1, 2];
 
 /** How long a finished stage rests before the next one starts, at 1×. */
 export const HOLD_MS = 1_100;
@@ -38,7 +38,12 @@ export interface ClockState {
   readonly pos: number;
   /** Milliseconds into the current position, at 1×, the rest included. */
   readonly elapsed: number;
+  /** Moving through the run: each stage plays, rests, and the next begins. */
   readonly playing: boolean;
+  /** The current stage plays to its end and stops there: after a step while paused, or a replay. */
+  readonly animating: boolean;
+  /** Reduced motion: a step, a jump or a replay shows the whole stage at once. */
+  readonly still: boolean;
   readonly speed: ClockSpeed;
   /** The last position has played to its end. */
   readonly ended: boolean;
@@ -55,6 +60,10 @@ export type ClockAction =
   | { readonly type: "jump"; readonly pos: number }
   | { readonly type: "restart" }
   | { readonly type: "speed"; readonly speed: ClockSpeed }
+  /** The current stage: pause it while it moves, resume it, or play it again once it has ended. */
+  | { readonly type: "stage" }
+  /** Reduced motion turned on or off. */
+  | { readonly type: "still"; readonly still: boolean }
   /** Real milliseconds since the last tick. */
   | { readonly type: "tick"; readonly ms: number }
   /** A new plan: a new system, variation or run. */
@@ -71,13 +80,19 @@ export type ClockAction =
 /** A new clock over `durations`, at the first position. */
 export function createClock(
   durations: readonly number[],
-  options: { readonly playing?: boolean; readonly speed?: ClockSpeed } = {},
+  options: {
+    readonly playing?: boolean;
+    readonly speed?: ClockSpeed;
+    readonly still?: boolean;
+  } = {},
 ): ClockState {
   return {
     durations,
     pos: 0,
     elapsed: 0,
     playing: options.playing ?? false,
+    animating: false,
+    still: options.still ?? false,
     speed: options.speed ?? 1,
     ended: durations.length === 0,
   };
@@ -86,16 +101,28 @@ export function createClock(
 const last = (s: ClockState) => Math.max(0, s.durations.length - 1);
 const duration = (s: ClockState, pos: number) => s.durations[pos] ?? 0;
 
-/** A position, at its start when playing and finished when paused, so a paused step shows the whole stage. */
-function land(s: ClockState, pos: number, playing: boolean): ClockState {
+/** A position, finished and at rest. */
+function whole(s: ClockState, pos: number): ClockState {
   const p = Math.min(Math.max(0, pos), last(s));
   return {
     ...s,
     pos: p,
-    elapsed: playing ? 0 : duration(s, p),
-    playing,
-    ended: !playing && p === last(s),
+    elapsed: duration(s, p),
+    playing: false,
+    animating: false,
+    ended: p === last(s),
   };
+}
+
+/**
+ * A step or a jump: the stage it lands on plays from its beginning, on through the
+ * run while playing, and to its own end while paused. With reduced motion a paused
+ * step shows the whole stage at once.
+ */
+function land(s: ClockState, pos: number, playing: boolean): ClockState {
+  if (!playing && s.still) return whole(s, pos);
+  const p = Math.min(Math.max(0, pos), last(s));
+  return { ...s, pos: p, elapsed: 0, playing, animating: !playing, ended: false };
 }
 
 /** The clock after an action. Pure. */
@@ -104,36 +131,58 @@ export function reduceClock(s: ClockState, action: ClockAction): ClockState {
     case "load": {
       const loaded: ClockState = { ...s, durations: action.durations };
       const pos = action.pos ?? 0;
-      if (action.finished) return land(loaded, pos, false);
-      return { ...land(loaded, pos, action.playing), elapsed: 0, ended: false };
+      if (action.finished) return whole(loaded, pos);
+      const p = Math.min(Math.max(0, pos), last(loaded));
+      return {
+        ...loaded,
+        pos: p,
+        elapsed: 0,
+        playing: action.playing,
+        animating: false,
+        ended: false,
+      };
     }
     case "play":
       if (s.ended || (s.pos === last(s) && s.elapsed >= duration(s, s.pos)))
-        return { ...s, pos: 0, elapsed: 0, playing: true, ended: false };
-      return { ...s, playing: true };
+        return { ...s, pos: 0, elapsed: 0, playing: true, animating: false, ended: false };
+      return { ...s, playing: true, animating: false };
     case "pause":
-      return { ...s, playing: false };
+      return { ...s, playing: false, animating: false };
     case "toggle":
       return reduceClock(s, { type: s.playing ? "pause" : "play" });
     case "forward":
-      if (s.pos >= last(s))
-        return { ...s, elapsed: duration(s, s.pos), playing: false, ended: true };
+      if (s.pos >= last(s)) return whole(s, s.pos);
       return land(s, s.pos + 1, s.playing);
     case "back":
       return land(s, s.pos - 1, s.playing);
     case "jump":
       return land(s, action.pos, s.playing);
     case "restart":
-      return { ...s, pos: 0, elapsed: 0, playing: true, ended: false };
+      return { ...s, pos: 0, elapsed: 0, playing: true, animating: false, ended: false };
     case "speed":
       return { ...s, speed: action.speed };
+    case "stage": {
+      if (s.playing || s.animating) return { ...s, playing: false, animating: false };
+      if (s.still) return whole(s, s.pos);
+      if (s.elapsed >= duration(s, s.pos))
+        return { ...s, elapsed: 0, animating: true, ended: false };
+      return { ...s, animating: true };
+    }
+    case "still":
+      return { ...s, still: action.still };
     case "tick": {
-      if (!s.playing || s.ended) return s;
+      if (s.ended) return s;
+      if (s.animating) {
+        const elapsed = s.elapsed + Math.max(0, action.ms) * s.speed;
+        if (elapsed < duration(s, s.pos)) return { ...s, elapsed };
+        return whole(s, s.pos);
+      }
+      if (!s.playing) return s;
       let pos = s.pos;
       let elapsed = s.elapsed + Math.max(0, action.ms) * s.speed;
       while (elapsed >= duration(s, pos) + HOLD_MS) {
         if (pos >= last(s)) {
-          return { ...s, pos, elapsed: duration(s, pos), playing: false, ended: true };
+          return whole(s, pos);
         }
         elapsed -= duration(s, pos) + HOLD_MS;
         pos += 1;
@@ -141,6 +190,12 @@ export function reduceClock(s: ClockState, action: ClockAction): ClockState {
       return { ...s, pos, elapsed };
     }
   }
+}
+
+/** How far the current stage's drawing has played, 0 to 1. */
+export function stageProgress(s: ClockState): number {
+  const d = duration(s, s.pos);
+  return d <= 0 ? 1 : Math.min(1, s.elapsed / d);
 }
 
 /** The plan of a lab variation: every stage, or the stages up to the failing one, then the verdict. */

@@ -22,9 +22,9 @@ import type { HoodInput } from "../../model.ts";
 import { base58Bytes } from "../../sample.ts";
 import { hashBytes, hashString, seeded, seededHex } from "../../seed.ts";
 
-/** The scalar field of BN254, over which Groth16 on Solana works. */
-export const BN254_R =
-  21888242871839275222246405745257275088548364400416034343698204186575808495617n;
+/** The scalar field of BLS12-381, over which the program verifies Groth16 (spec 15.4). */
+export const BLS12_381_R =
+  52435875175126190479447740508185965837690552500527637822603658699938581184513n;
 
 const SUB = ["₀", "₁", "₂", "₃", "₄", "₅", "₆", "₇", "₈", "₉"];
 
@@ -147,13 +147,13 @@ export interface Groth16Data {
   readonly drawn: Drawn;
 }
 
-/** The toy encoding of a wallet: its first 31 bytes, big-endian, which is below the field's size. */
+/** The toy encoding of a wallet: its first 31 bytes, big-endian, a number below both BLS12-381's and BN254's scalar fields. */
 export function walletElement(address: string): bigint {
   const bytes =
     base58Bytes(address) ?? new TextEncoder().encode(address.padEnd(32, "1")).slice(0, 32);
   let v = 0n;
   for (let i = 0; i < 31; i++) v = (v << 8n) | BigInt(bytes[i] ?? 0);
-  return v % BN254_R;
+  return v;
 }
 
 /** A field element as hex. */
@@ -344,7 +344,7 @@ export function buildR1cs(input: HoodInput): Omit<Groth16Data, "qap" | "drawn"> 
   });
 
   section("wallet", "wallet", () => {
-    const sq = (wallet * wallet) % BN254_R;
+    const sq = (wallet * wallet) % BLS12_381_R;
     const at = row({
       group: "wallet",
       unit: null,

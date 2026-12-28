@@ -91,7 +91,7 @@ function StatementDrawing({ ctx, frame }: DrawingProps<unknown>) {
           Solution
         </Label>
         <Label x={narrow ? 62 : 136} y={narrow ? 258 : 238} size={11} className="fill-ink-faint">
-          private, stays here
+          Private, stays here
         </Label>
       </g>
     </g>
@@ -129,14 +129,14 @@ function StatementDrawing({ ctx, frame }: DrawingProps<unknown>) {
           {shortenAddress(prover, 6)}
         </Chip>
         <Label x={292} y={232} size={11} className="fill-ink-faint" opacity={wallet}>
-          {narrow ? "the proof is made for it" : "Wallet: the proof is made for it"}
+          {narrow ? "The proof is made for it" : "Wallet: the proof is made for it"}
         </Label>
       </g>
       {narrow && travel > 0 ? (
         <g opacity={n2(travel)}>
           {token(lerp(270, 314, travel), 262)}
           <Label x={344} y={266} size={11} className="fill-ink-muted">
-            only the proof leaves
+            Only the proof leaves
           </Label>
         </g>
       ) : null}
@@ -164,7 +164,7 @@ function StatementDrawing({ ctx, frame }: DrawingProps<unknown>) {
         className="fill-ink-muted"
         opacity={span(p, 0.84, 1)}
       >
-        only the proof leaves
+        Only the proof leaves
       </Label>
     </HoodSvg>
   );

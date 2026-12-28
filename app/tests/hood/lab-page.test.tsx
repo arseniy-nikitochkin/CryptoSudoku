@@ -24,12 +24,15 @@ import {
   fakeFrames,
   honestyKinds,
   honestyTexts,
+  measureBar,
   railButton,
   railStatuses,
   setReducedMotion,
+  settle,
   shownStage,
   shownStatus,
   shownSvg,
+  unmeasureBar,
   waitFor,
 } from "./helpers.tsx";
 
@@ -47,6 +50,7 @@ beforeEach(() => {
   fakeFrames();
 });
 afterEach(() => {
+  unmeasureBar();
   vi.useRealTimers();
   cleanup();
   vi.unstubAllGlobals();
@@ -91,6 +95,7 @@ async function press(name: string) {
   await act(async () => {
     fireEvent.click(el);
   });
+  await settle();
 }
 
 async function jump(id: string) {
@@ -99,6 +104,7 @@ async function jump(id: string) {
   await act(async () => {
     fireEvent.click(b);
   });
+  await settle();
 }
 
 /** A paused lab, so a stage shows whole. */
@@ -116,7 +122,7 @@ async function switchTo(variation: string, id: string, ready: RegExp) {
   await waitFor(async () => {
     await pause();
     await jump(id);
-    if (!ready.test(summary()))
+    if (!ready.test(summary()) || shownStage() !== id || control("Pause"))
       throw new Error(`the ${variation} run has not replaced the one before`);
   });
   await pause();
@@ -257,6 +263,7 @@ describe("play, pause, step, speed, restart and the stage list", () => {
   });
 
   it("a speed of 2× halves the time a stage takes, and ½× doubles it", async () => {
+    measureBar(700);
     await openTheatre();
     await choose("Speed", "2×");
     await advance((ms("statement") + HOLD_MS) / 2 + 100);
@@ -271,11 +278,16 @@ describe("play, pause, step, speed, restart and the stage list", () => {
     expect(shownStage()).toBe("witness");
   });
 
-  it("the speed is a radio group named Speed with three speeds, one chosen", async () => {
+  it("the speed is a radio group named Speed with four speeds, ¼×, ½×, 1× and 2×, one chosen", async () => {
+    measureBar(700);
     await openTheatre();
     const group = screen.getByRole("radiogroup", { name: "Speed" });
     const speeds = within(group).getAllByRole("radio");
-    expect(speeds).toHaveLength(3);
+    expect(speeds).toHaveLength(4);
+    expect(speeds.map((r) => (r as HTMLInputElement).value)).toEqual(["0.25", "0.5", "1", "2"]);
+    expect(
+      speeds.map((r) => r.closest("label")?.textContent ?? r.getAttribute("aria-label")),
+    ).toEqual(["¼×", "½×", "1×", "2×"]);
     expect(speeds.filter((r) => (r as HTMLInputElement).checked)).toHaveLength(1);
     expect((radio("Speed", "1×") as HTMLInputElement).checked).toBe(true);
     await choose("Speed", "2×");
@@ -421,7 +433,7 @@ describe("every stage of Groth16, in the order of the spec", () => {
       id: "proof",
       title: /three curve points/i,
       words: [/three points/, /G1/, /G2/, /random values r and s/],
-      desc: [/G1/, /G2/, /A and C/, /B/, /r = 0x/, /s = 0x/, /128 bytes|256 bytes/],
+      desc: [/G1/, /G2/, /A and C/, /B/, /r = 0x/, /s = 0x/, /192 bytes|384 bytes/],
     },
     {
       id: "delivery",
@@ -431,7 +443,7 @@ describe("every stage of Groth16, in the order of the spec", () => {
     },
     {
       id: "public-inputs",
-      title: /public inputs into vk_x/i,
+      title: /point checks and vk_x/i,
       words: [/public inputs/, /vk_x/, /verifying key/],
       desc: [/public inputs/, /vk_x/],
     },
@@ -491,8 +503,10 @@ describe("every stage of Groth16, in the order of the spec", () => {
     await pause();
     await jump("proof");
     const desc = drawingText()?.desc ?? "";
-    expect(desc).toMatch(/A 64, B 128 and C 64, 256 bytes/);
-    expect(desc).toMatch(/32, 64 and 32 compressed, 128 bytes/);
+    expect(desc).toMatch(/A 96, B 192 and C 96, 384 bytes/);
+    expect(desc).toMatch(/48, 96 and 48 compressed, 192 bytes/);
+    expect(desc).toMatch(/BLS12-381/);
+    expect(desc).not.toMatch(/BN254/);
   });
 
   it("the delivery's sizes are the spec's: 1,232 bytes to a transaction", async () => {
@@ -713,9 +727,9 @@ describe("what the lab says about its values", () => {
     await openTheatre();
     await pause();
     const proof = await at_("proof");
-    expect(proof.texts).toContain("Spec 15.4: 128 to 256 bytes");
+    expect(proof.texts).toContain("Spec 15.4: 192 to 384 bytes");
     const pairing = await at_("pairing");
-    expect(pairing.texts).toContain("Spec 15.4: 78,000 to 109,000 compute units");
+    expect(pairing.texts).toContain("Spec 15.4: about 80,000 to 120,000 compute units");
     expect(pairing.kinds).toContain("estimate");
     const delivery = await at_("delivery");
     expect(delivery.kinds).toEqual(expect.arrayContaining(["placeholder", "estimate"]));
@@ -760,6 +774,7 @@ describe("the keyboard", () => {
   }
 
   it("reaches every control of the theatre: restart, previous, play, next, the speed group and each stage", async () => {
+    measureBar(700);
     await openTheatre();
     await pause();
     await press("Next stage");
@@ -802,6 +817,7 @@ describe("the keyboard", () => {
   });
 
   it("the controls are buttons and radios, which the keyboard operates natively, not clickable text", async () => {
+    measureBar(700);
     await openTheatre();
     const playback = screen.getByRole("group", { name: "Playback" });
     const buttons = within(playback).getAllByRole("button");
@@ -810,6 +826,7 @@ describe("the keyboard", () => {
       "Previous stage",
       "Pause",
       "Next stage",
+      "Pause stage",
     ]);
     for (const b of buttons) {
       expect(b.tagName).toBe("BUTTON");

@@ -74,9 +74,9 @@ describe("the STARK stub", () => {
 
 describe("the inline schemes", () => {
   const inline = SCHEMES.filter((s) => s.delivery === "inline");
-  it("are all the others, and there are five", () => {
+  it("are all the others, and there are four: three Groth16 and PLONK", () => {
     expect(inline).toHaveLength(SCHEMES.length - 1);
-    expect(inline).toHaveLength(5);
+    expect(inline).toHaveLength(4);
   });
   it.each(inline.map((s) => [s.key, s] as const))(
     "%s verifies in one transaction that fits its compute",

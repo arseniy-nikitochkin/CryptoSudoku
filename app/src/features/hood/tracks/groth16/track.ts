@@ -2,9 +2,9 @@
  * The Groth16 track (spec 8, "Under the hood"): the statement; the witness,
  * the rank-1 constraints and the polynomials with the quotient h, in the
  * browser; the proof's three curve points; inline delivery; on-chain, the
- * public inputs folded into vk_x and one pairing check of four pairs; the
- * verdict. These are the stages of plain Groth16 as groth16-solana checks
- * it (spec 15.5).
+ * points checked, the public inputs folded into vk_x, and one pairing check
+ * of four pairs; the verdict. These are the stages of plain Groth16 over
+ * BLS12-381 as the program's own verifier checks it (spec 15.4).
  */
 
 import { formatInteger } from "../../../../lib/format.ts";
@@ -30,21 +30,9 @@ function computed(ctx: Ctx): readonly HonestyLabel[] {
   return ctx.mode === "lab" ? [{ kind: "toy" }, { kind: "simplified" }] : [{ kind: "drawn" }];
 }
 
-const PLAIN = "These are the stages of plain Groth16 as groth16-solana checks it (spec 15.5).";
-
-/** Notes for the schemes whose check differs from plain Groth16 (spec 8). */
-function schemeNotes(ctx: Ctx, where: "proof" | "verifier"): string[] {
-  const key = ctx.scheme?.key;
-  if (key === "groth16-gnark")
-    return [
-      "With gnark's commitment extension, the proof also carries a commitment with a proof of knowledge, checked separately; it is not drawn here (spec 15.5).",
-    ];
-  if (key === "groth16-noir-sunspot" && where === "verifier")
-    return [
-      "With Sunspot, this check runs in Sunspot's own verifier program, not inside the bounty program (spec 15.5).",
-    ];
-  return where === "verifier" ? [PLAIN] : [];
-}
+/** Every Groth16 scheme is checked this way: none uses gnark's commitment extension (spec 8, 15.5). */
+const PLAIN =
+  "These are the stages of plain Groth16 over BLS12-381 as the program's own verifier checks it (spec 15.4).";
 
 const witness: HoodStage<Groth16Data> = {
   id: "witness",
@@ -119,15 +107,14 @@ const proof: HoodStage<Groth16Data> = {
   summary: summary.proof,
   describe: describe.proof,
   facts: () => [
-    { label: "A in G1", value: "32 or 64 B" },
-    { label: "B in G2", value: "64 or 128 B" },
-    { label: "C in G1", value: "32 or 64 B" },
-    { label: "Proof", value: "128 or 256 B" },
+    { label: "A in G1", value: "48 or 96 B" },
+    { label: "B in G2", value: "96 or 192 B" },
+    { label: "C in G1", value: "48 or 96 B" },
+    { label: "Proof", value: "192 or 384 B" },
   ],
-  notes: (ctx) => schemeNotes(ctx, "proof"),
   honesty: () => [
     { kind: "drawn" },
-    { kind: "estimate", source: "spec 15.4", text: "128 to 256 bytes" },
+    { kind: "estimate", source: "spec 15.4", text: "192 to 384 bytes" },
   ],
   labMs: 6_400,
   Drawing: ProofDrawing,
@@ -136,14 +123,15 @@ const proof: HoodStage<Groth16Data> = {
 const vkx: HoodStage<Groth16Data> = {
   id: "public-inputs",
   side: "verifier",
-  title: "Public inputs into vk_x",
+  title: "Point checks and vk_x",
   summary: summary.vkx,
   describe: describe.vkx,
   facts: (ctx) => [
+    { label: "Points checked", value: "A, B and C" },
     { label: "Public inputs", value: formatInteger(ctx.data.publicInputs.length) },
     { label: "IC vectors", value: formatInteger(ctx.data.publicInputs.length + 1) },
   ],
-  notes: (ctx) => schemeNotes(ctx, "verifier"),
+  notes: () => [PLAIN],
   honesty: (ctx) =>
     ctx.mode === "lab" ? [{ kind: "drawn" }, { kind: "toy" }] : [{ kind: "drawn" }],
   labMs: 5_400,
@@ -159,17 +147,16 @@ const pairing: HoodStage<Groth16Data> = {
   facts: (ctx) => {
     const out = [
       { label: "Pairings", value: "4, in one check" },
-      { label: "Compute, spec 15.4", value: "78,000 to 109,000 CU" },
+      { label: "Compute, spec 15.4", value: "About 80,000 to 120,000 CU" },
     ];
     if (ctx.live?.computeUnits)
       out.push({ label: "Stub's compute", value: `${formatInteger(ctx.live.computeUnits)} CU` });
     return out;
   },
-  notes: (ctx) => schemeNotes(ctx, "verifier").filter((n) => n !== PLAIN),
   honesty: (ctx) => {
     const out: HonestyLabel[] = [
       { kind: "drawn" },
-      { kind: "estimate", source: "spec 15.4", text: "78,000 to 109,000 compute units" },
+      { kind: "estimate", source: "spec 15.4", text: "about 80,000 to 120,000 compute units" },
     ];
     if (ctx.live?.computeUnits)
       out.push({ kind: "placeholder", text: "the stub verifier's compute" });
@@ -189,7 +176,7 @@ export const groth16Track: HoodTrack<Groth16Data> = {
     constraints,
     polynomials,
     proof,
-    inlineDeliveryStage<Groth16Data>(() => 256),
+    inlineDeliveryStage<Groth16Data>(() => 384),
     vkx,
     pairing,
     verdictStage<Groth16Data>(),

@@ -12,7 +12,7 @@
  * - A refusal by a check before the verifier marks the verifier's stages as
  *   not reached.
  * - Once the run ends, its stages can be stepped through.
- * - The notes for gnark's commitment extension and for Sunspot's own verifier.
+ * - No note mentions gnark's commitment extension or Sunspot (spec 8, 15.5).
  */
 
 import { cleanup, fireEvent, render } from "@testing-library/react";
@@ -23,6 +23,7 @@ import { act } from "../helpers/app.tsx";
 import {
   advance,
   control,
+  drawingText,
   fakeFrames,
   honestyKinds,
   honestyTexts,
@@ -32,6 +33,7 @@ import {
   railButton,
   railStatuses,
   setReducedMotion,
+  settle,
   shownStage,
   shownStatus,
   stepStarted,
@@ -50,18 +52,19 @@ let good: ProofRun;
 let expired: ProofRun;
 let wrong: ProofRun;
 let gnark: ProofRun;
-let sunspot: ProofRun;
 let circom: ProofRun;
 beforeAll(async () => {
   good = await proofRun("groth16-arkworks");
   expired = await proofRun("groth16-arkworks", { expire: true });
   wrong = await proofRun("groth16-arkworks", { wrong: true });
   gnark = await proofRun("groth16-gnark");
-  sunspot = await proofRun("groth16-noir-sunspot");
   circom = await proofRun("groth16-circom");
 }, 60_000);
 
-beforeEach(() => setReducedMotion(false));
+beforeEach(() => {
+  setReducedMotion(false);
+  fakeFrames();
+});
 afterEach(() => {
   vi.useRealTimers();
   cleanup();
@@ -84,6 +87,7 @@ const click = async (el: HTMLElement | null) => {
   await act(async () => {
     fireEvent.click(el);
   });
+  await settle();
 };
 const summary = () => document.querySelector("[data-hood-summary]")?.textContent ?? "";
 const view = () => document.querySelector("[data-hood-stage-view]")?.textContent ?? "";
@@ -135,7 +139,7 @@ describe("a live run is drawn, not computed", () => {
     await ready();
     await click(railButton("pairing"));
     const texts = honestyTexts();
-    expect(texts).toContain("Spec 15.4: 78,000 to 109,000 compute units");
+    expect(texts).toContain("Spec 15.4: about 80,000 to 120,000 compute units");
     expect(texts.some((t) => t === "Placeholder: the stub verifier's compute")).toBe(true);
     await click(railButton("delivery"));
     expect(honestyTexts().find((t) => t.startsWith("Placeholder:"))).toContain("stub's proof");
@@ -371,8 +375,25 @@ describe("with reduced motion", () => {
   it("with motion allowed the same step keeps the previous drawing for a crossfade", async () => {
     show(good);
     await ready();
-    await click(control("Previous stage"));
+    // Not settled: the crossfade is seen right after the step, before its drawing has played out.
+    await act(async () => {
+      fireEvent.click(control("Previous stage") as HTMLElement);
+    });
     expect(document.querySelector(".hood-out")).not.toBeNull();
+  });
+});
+
+describe("the first on-chain stage of a live Groth16 run", () => {
+  it("its plain-words line and text equivalent name the point check before the folding of the public inputs (spec 8)", async () => {
+    show(good);
+    await ready();
+    await click(railButton("public-inputs"));
+    for (const text of [summary(), drawingText()?.desc ?? ""]) {
+      const check = Math.max(text.search(/subgroup/), text.search(/curve/));
+      const fold = text.search(/public inputs/);
+      expect(text).toMatch(/subgroup/);
+      expect(fold).toBeGreaterThan(check);
+    }
   });
 });
 
@@ -395,30 +416,17 @@ describe("the notes for the schemes that differ from plain Groth16", () => {
     return out;
   }
 
-  it("gnark: the proof also carries a commitment with a proof of knowledge, checked separately", async () => {
-    const notes = await everything(gnark);
-    const hits = notes.filter((n) => /commitment extension/.test(n));
-    expect(hits.length).toBeGreaterThanOrEqual(1);
-    for (const h of hits)
-      expect(h).toMatch(/commitment with a proof of knowledge, checked separately/);
-    expect(notes.some((n) => /Sunspot/.test(n))).toBe(false);
-  });
-
-  it("Sunspot: the check runs in Sunspot's own verifier program", async () => {
-    const notes = await everything(sunspot);
-    const hits = notes.filter((n) => /Sunspot/.test(n));
-    expect(hits.length).toBeGreaterThanOrEqual(1);
-    for (const h of hits) {
-      expect(h).toMatch(/runs in Sunspot's own verifier program/);
-      expect(h).toMatch(/^(public-inputs|pairing):/);
-    }
-    expect(notes.some((n) => /commitment extension/.test(n))).toBe(false);
-  });
-
-  it("the other Groth16 schemes carry neither note", async () => {
-    for (const run of [good, circom]) {
+  it("no Groth16 scheme, gnark included, carries a note about a commitment extension or Sunspot, and each says what the stages are", {
+    timeout: 180_000,
+  }, async () => {
+    for (const run of [good, circom, gnark]) {
       const notes = await everything(run);
-      expect(notes.some((n) => /commitment extension|Sunspot/.test(n))).toBe(false);
+      expect(notes.some((n) => /commitment|extension|Sunspot|Noir/i.test(n))).toBe(false);
+      expect(notes.filter((n) => /plain Groth16 over BLS12-381/.test(n))).toHaveLength(1);
+      expect(notes.find((n) => /plain Groth16/.test(n))).toMatch(/^public-inputs: /);
+      expect(notes.find((n) => /plain Groth16/.test(n))).toContain(
+        "as the program's own verifier checks it (spec 15.4)",
+      );
     }
   });
 });

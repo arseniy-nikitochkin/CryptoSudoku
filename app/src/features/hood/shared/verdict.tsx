@@ -4,7 +4,7 @@
  */
 
 import { easeOut, n2, polar, span } from "../draw/geometry.ts";
-import { CheckMark, Chip, CrossMark, HoodSvg, Label, useHoodView } from "../draw/svg.tsx";
+import { CheckMark, CrossMark, HoodSvg, Label, StatusList } from "../draw/svg.tsx";
 import type { DrawingProps, HoodContext, HoodStage } from "../model.ts";
 
 type Kind = "accepted" | "no-proof" | "rejected" | "refused" | "waiting";
@@ -34,7 +34,6 @@ function isWaiting(ctx: HoodContext<unknown>, status: string): boolean {
 }
 
 function VerdictDrawing({ ctx, frame }: DrawingProps<unknown>) {
-  const { narrow } = useHoodView();
   const waiting = isWaiting(ctx, frame.status);
   const failed =
     frame.status === "failed" || (frame.status === "active" && ctx.outcome.failure !== null);
@@ -113,45 +112,19 @@ function VerdictDrawing({ ctx, frame }: DrawingProps<unknown>) {
       >
         {HEADLINE[kind]}
       </Label>
-      {ok && narrow ? (
-        <g opacity={n2(span(p, 0.65, 0.95))}>
-          <Chip
-            x={cx - 100}
-            y={232}
-            w={200}
-            h={24}
-            box="fill-surface stroke-success"
-            text="fill-ink"
-          >
-            winner record created
-          </Chip>
-          <Chip
-            x={cx - 100}
-            y={266}
-            w={200}
-            h={24}
-            box="fill-surface stroke-success"
-            text="fill-ink"
-          >
-            one prize paid
-          </Chip>
-        </g>
-      ) : ok ? (
-        <g opacity={n2(span(p, 0.65, 0.95))}>
-          <Chip
-            x={cx - 176}
-            y={238}
-            w={168}
-            h={26}
-            box="fill-surface stroke-success"
-            text="fill-ink"
-          >
-            winner record created
-          </Chip>
-          <Chip x={cx + 8} y={238} w={168} h={26} box="fill-surface stroke-success" text="fill-ink">
-            one prize paid
-          </Chip>
-        </g>
+      {ok ? (
+        <StatusList
+          x={cx}
+          y={244}
+          anchor="middle"
+          size={12}
+          t={span(p, 0.7, 1)}
+          opacity={span(p, 0.65, 0.95)}
+          items={[
+            { mark: "done", text: "Winner record created" },
+            { mark: "done", text: "One prize paid" },
+          ]}
+        />
       ) : waiting ? (
         <Label x={cx} y={246} size={12} anchor="middle" className="fill-ink-muted">
           The verdict follows the transaction's result.

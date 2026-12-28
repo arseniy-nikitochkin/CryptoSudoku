@@ -9,6 +9,16 @@ export function IconPause(props: IconProps) {
   );
 }
 
+/** A bar and a triangle pointing at it: back to the start. */
+export function IconSkipBack(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M6.5 6v12" />
+      <path d="M17.5 6.25v11.5L9 12l8.5-5.75Z" />
+    </Icon>
+  );
+}
+
 /** A triangle: play or resume. */
 export function IconPlay(props: IconProps) {
   return (

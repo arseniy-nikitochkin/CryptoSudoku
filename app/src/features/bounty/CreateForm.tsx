@@ -32,10 +32,9 @@ import { WarningList } from "./WarningList.tsx";
 
 type Mode = "commit-reveal" | "proof";
 
-/** The first scheme the preview offers for a board size: ticked when the form opens. */
-function defaultSchemes(boxSide: BoxSide): number[] {
-  const first = SCHEMES.find((s) => s.boxSides.includes(boxSide));
-  return first ? [first.id] : [];
+/** The first scheme the preview offers for a board size: chosen when the form opens. */
+function defaultScheme(boxSide: BoxSide): number | null {
+  return SCHEMES.find((s) => s.boxSides.includes(boxSide))?.id ?? null;
 }
 
 /** Schedule presets, in seconds. */
@@ -143,9 +142,7 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
   const signer = useSigner();
   const assets = useAssets();
   const [mode, setMode] = useState<Mode>("commit-reveal");
-  const [chosenSchemes, setChosenSchemes] = useState<readonly number[]>(() =>
-    defaultSchemes(boxSide),
-  );
+  const [chosenScheme, setChosenScheme] = useState<number | null>(() => defaultScheme(boxSide));
   const [assetKey, setAssetKey] = useState("sol");
   const [prizeText, setPrizeText] = useState("0.5");
   const [winnersText, setWinnersText] = useState("3");
@@ -191,9 +188,9 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
         ? lookup.asset
         : null
       : (list.find((a) => (a.kind === "sol" ? "sol" : a.mint) === assetKey) ?? null);
-  // A ticked scheme that the board's size does not offer is not sent.
+  // The one scheme (15.2), as the list the gateway takes; not sent if the board's size does not offer it.
   const schemeIds = SCHEMES.filter(
-    (s) => chosenSchemes.includes(s.id) && s.boxSides.includes(boxSide),
+    (s) => s.id === chosenScheme && s.boxSides.includes(boxSide),
   ).map((s) => s.id);
 
   const perWinner = asset ? parseAmount(prizeText, asset.decimals) : null;
@@ -240,7 +237,7 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
     )
       problems.prize = "The prize times the winners is too large to hold.";
     if (mode === "proof" && schemeIds.length === 0)
-      problems.schemes = "Accept at least one proof scheme for this board size.";
+      problems.schemes = "Choose a proof scheme for this board size.";
     return problems;
   };
 
@@ -423,9 +420,9 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
           )}
           {mode === "proof" && !unavailable ? (
             <SchemePicker
-              value={schemeIds}
+              value={schemeIds[0] ?? null}
               onChange={(next) => {
-                setChosenSchemes(next);
+                setChosenScheme(next);
                 edited();
               }}
               boxSide={boxSide}

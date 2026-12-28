@@ -68,13 +68,13 @@ describe("the How it works page", () => {
       { timeout: 15_000 },
     );
 
-  /** Ticks PLONK among the schemes the bounty accepts: Groth16 and the STARK are ticked from the start. */
+  /** The bounty accepts one scheme (spec 15.2): the creator chooses PLONK, before creating it. */
   async function acceptPlonk() {
     const box = await waitFor(() => {
       const el = document.querySelector(
         'section[data-step="create"] [data-scheme="plonk-circom"] input',
       );
-      if (!el) throw new Error("PLONK is not offered among the accepted schemes");
+      if (!el) throw new Error("PLONK is not offered to the creator");
       return el as HTMLInputElement;
     });
     if (!box.checked) fireEvent.click(box);

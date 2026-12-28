@@ -10,15 +10,27 @@ import { STARK_TITLES } from "../titles.ts";
 import type { StarkTraceView } from "../types.ts";
 import { MiniBoard } from "./board.tsx";
 import { easeOut, n2, span } from "./geometry.ts";
-import { Eyebrow, Label, STARK, StarkSvg, useNarrow, X0, X1 } from "./kit.tsx";
+import {
+  Eyebrow,
+  Label,
+  Para,
+  STARK,
+  StarkSvg,
+  textWidth,
+  useNarrow,
+  useText,
+  wrapText,
+  X0,
+  X1,
+} from "./kit.tsx";
 import { type StarkDrawingProps, type StarkStageStatus, shownProgress } from "./props.ts";
 
 const GROUPS: readonly { label: string; keys: readonly ConstraintKey[] }[] = [
-  { label: "range", keys: ["range"] },
-  { label: "given", keys: ["given"] },
-  { label: "row", keys: ["row-start", "row-step", "row-end"] },
-  { label: "col", keys: ["column-start", "column-step", "column-end"] },
-  { label: "box", keys: ["box-start", "box-step-right", "box-step-wrap", "box-end"] },
+  { label: "Range", keys: ["range"] },
+  { label: "Given", keys: ["given"] },
+  { label: "Row", keys: ["row-start", "row-step", "row-end"] },
+  { label: "Col", keys: ["column-start", "column-step", "column-end"] },
+  { label: "Box", keys: ["box-start", "box-step-right", "box-step-wrap", "box-end"] },
 ];
 const MARK_KEYS: readonly ConstraintKey[] = GROUPS.flatMap((g) => g.keys);
 
@@ -27,9 +39,57 @@ const PITCH = 13.4;
 const COL = { row: 150, v: 170, zRow: 200, zColumn: 230, zBox: 260 } as const;
 /** The rule between the trace columns and the constraint marks. */
 const RULE_X = 278;
-/** Centres of the twelve mark columns: range, given, then row, column and box groups. */
-const MARK_XS: readonly number[] = [294, 320, 344, 354, 364, 380, 390, 400, 416, 426, 436, 446];
-const markX = (k: number) => MARK_XS[k] ?? 0;
+/** Distance between the marks of one group, as drawn full size. */
+const MARK_STEP = 10;
+
+/** The sizes the trace's text renders at, measured once by the drawing. */
+interface TraceSizes {
+  /** The eyebrow. */
+  readonly eyebrow: number;
+  /** Captions over the columns and the marks' group labels. */
+  readonly caption: number;
+  /** Column headers and row indexes. */
+  readonly head: number;
+  readonly foot: number;
+  readonly note: number;
+}
+
+/**
+ * Centres of the twelve mark columns (range, given, then the row, column and
+ * box groups), laid out from the group labels' widths at the size they render,
+ * so that no two labels meet. Narrow, the row index takes the first place.
+ */
+function markLayout(sizes: TraceSizes, narrow: boolean): number[] {
+  const start = narrow ? RULE_X + 10 : RULE_X + 8;
+  const avail = X1 - start;
+  const groups = (step: number) =>
+    GROUPS.map((g) => {
+      const span = (g.keys.length - 1) * step;
+      return { span, width: Math.max(span + 6, textWidth(g.label, sizes.caption)) };
+    });
+  let step = MARK_STEP;
+  let laid = groups(step);
+  const sum = () => laid.reduce((a, g) => a + g.width, 0);
+  if (sum() + 4 * 2 > avail) {
+    step = 8;
+    laid = groups(step);
+  }
+  const gap = Math.max(2, Math.min(10, (avail - sum()) / (GROUPS.length - 1)));
+  const xs: number[] = [];
+  let x = start;
+  for (const g of laid) {
+    const first = x + g.width / 2 - g.span / 2;
+    for (let k = 0; k * step <= g.span; k++) xs.push(first + k * step);
+    x += g.width + gap;
+  }
+  return xs;
+}
+
+/** The marks' caption: the longest wording that fits between `left` and the right margin. */
+function marksCaption(size: number, left: number): string {
+  const words = ["Constraints checked on each row", "Constraints on each row", "Checks per row"];
+  return words.find((w) => X1 - 4 - textWidth(w, size) >= left) ?? (words[2] as string);
+}
 
 /** Cells of the unit a constraint checks, on the 4x4 board. */
 function unitCells(
@@ -73,6 +133,14 @@ const TABLE_BOX = [128, 30, 276, TOP + 15 * PITCH + 8] as const;
 const MARKS_BOX = [264, 30, 462, TOP + 15 * PITCH + 8] as const;
 const FOOT_Y = TOP + 16 * PITCH;
 
+/** What the drawing measured, for the parts it builds. */
+interface TraceLayout {
+  readonly sizes: TraceSizes;
+  readonly xs: readonly number[];
+  readonly eyebrow: string;
+  readonly eyebrowY: number;
+}
+
 interface TraceNodes {
   readonly board: ReactNode;
   readonly table: ReactNode;
@@ -89,9 +157,27 @@ export function TraceDrawing(props: StarkDrawingProps) {
   const p = shownProgress(props);
   const narrow = useNarrow();
   const t = run?.trace ?? null;
+  const sizes: TraceSizes = {
+    eyebrow: useText(9.5),
+    caption: useText(9),
+    head: useText(9.5),
+    foot: useText(10.5),
+    note: useText(9.5),
+  };
+  const cells = t ? 16 : ((props.live?.boxSide ?? 2) ** 2) ** 2;
+  const eyebrow = `Execution trace · ${cells} rows`;
+  // Wide, the eyebrow shares its band with the captions over the columns; when the
+  // two meet at the size they render, the eyebrow rises clear of the captions.
+  const eyebrowRight = X0 + textWidth(eyebrow, sizes.eyebrow, { upper: true, tracking: 0.08 }) + 8;
+  const captionLeft = COL.zColumn - textWidth("Running products z", sizes.caption) / 2;
+  const eyebrowY =
+    !narrow && eyebrowRight > captionLeft
+      ? Math.min(30, TOP - 29 - 0.75 * sizes.caption - 0.25 * sizes.eyebrow - 3)
+      : 30;
+  const layout = { sizes, xs: markLayout(sizes, narrow), eyebrow, eyebrowY };
   const nodes = t
-    ? computedTrace(t, p, narrow, run?.statement.changedCells ?? [])
-    : schematicTrace(p, (props.live?.boxSide ?? 2) ** 2, narrow, frame.status);
+    ? computedTrace(t, p, narrow, run?.statement.changedCells ?? [], layout)
+    : schematicTrace(p, (props.live?.boxSide ?? 2) ** 2, narrow, frame.status, layout);
   return (
     <StarkSvg
       stage="trace"
@@ -99,7 +185,7 @@ export function TraceDrawing(props: StarkDrawingProps) {
       title={STARK_TITLES.trace}
       desc={describeTrace(props)}
       mode={t ? "computed" : "drawn"}
-      height={312}
+      height={Math.ceil(Math.max(312, FOOT_Y + nodes.footHeight + 6))}
       panels={[
         {
           key: "board",
@@ -126,11 +212,11 @@ function TableHeader({ opacity }: { opacity: number }) {
     <g opacity={n2(opacity)}>
       {(
         [
-          ["row", COL.row, "end"],
+          ["Row", COL.row, "end"],
           ["v", COL.v, "middle"],
-          ["row", COL.zRow, "middle"],
-          ["col", COL.zColumn, "middle"],
-          ["box", COL.zBox, "middle"],
+          ["Row", COL.zRow, "middle"],
+          ["Col", COL.zColumn, "middle"],
+          ["Box", COL.zBox, "middle"],
         ] as const
       ).map(([w, x, a]) => (
         <Label key={x} x={x} y={TOP - 13} size={9.5} anchor={a} className="fill-ink-faint" mono>
@@ -138,7 +224,7 @@ function TableHeader({ opacity }: { opacity: number }) {
         </Label>
       ))}
       <Label x={COL.zColumn} y={TOP - 29} size={9} anchor="middle" className="fill-ink-faint">
-        running products z
+        Running products z
       </Label>
       <path
         d={`M${COL.zRow - 10} ${TOP - 24}H${COL.zBox + 10}`}
@@ -150,7 +236,21 @@ function TableHeader({ opacity }: { opacity: number }) {
 }
 
 /** The constraint marks' header: the rule, the caption and the five groups. */
-function MarksHeader({ opacity, narrow }: { opacity: number; narrow: boolean }) {
+function MarksHeader({
+  opacity,
+  narrow,
+  xs,
+  sizes,
+}: {
+  opacity: number;
+  narrow: boolean;
+  xs: readonly number[];
+  sizes: TraceSizes;
+}) {
+  const markX = (k: number) => xs[k] ?? 0;
+  const left = narrow
+    ? RULE_X - 10
+    : COL.zColumn + textWidth("Running products z", sizes.caption) / 2 + 10;
   return (
     <g opacity={n2(opacity)}>
       {narrow ? null : (
@@ -161,7 +261,7 @@ function MarksHeader({ opacity, narrow }: { opacity: number; narrow: boolean }) 
         />
       )}
       <Label x={X1 - 4} y={TOP - 29} size={9} anchor="end" className="fill-ink-faint">
-        constraints checked on each row
+        {marksCaption(sizes.caption, left)}
       </Label>
       {GROUPS.map((g) => {
         const first = MARK_KEYS.indexOf(g.keys[0] as ConstraintKey);
@@ -228,7 +328,10 @@ function computedTrace(
   p: number,
   narrow: boolean,
   changed: readonly number[],
+  layout: TraceLayout,
 ): TraceNodes {
+  const { sizes, xs } = layout;
+  const markX = (k: number) => xs[k] ?? 0;
   const fail = t.firstFailure;
   const reached = fail ? fail.row + 1 : 16;
   const fill = span(p, 0.05, 0.84) * reached;
@@ -253,8 +356,8 @@ function computedTrace(
 
   const board = (
     <g>
-      <Eyebrow x={X0} y={30}>
-        Execution trace · 16 rows
+      <Eyebrow x={X0} y={layout.eyebrowY}>
+        {layout.eyebrow}
       </Eyebrow>
       <MiniBoard
         x={X0}
@@ -287,7 +390,7 @@ function computedTrace(
           <g>
             <path d={`M${X0} ${TOP + 90}h8v8Z`} className="fill-danger" />
             <Label x={X0 + 13} y={TOP + 98} size={9.5} className="fill-ink-faint">
-              changed cell
+              Changed cell
             </Label>
           </g>
         ) : null}
@@ -297,16 +400,9 @@ function computedTrace(
         <Label x={X0} y={TOP + 127} size={10} className="fill-ink-muted" mono>
           {`T = ∏(γ−k) = ${t.permutation.target}`}
         </Label>
-        {[
-          "z multiplies (γ − v)",
-          "along each unit and",
-          "ends at T only if the",
-          "unit holds 1..4",
-        ].map((line, k) => (
-          <Label key={line} x={X0} y={TOP + 146 + k * 12.5} size={9.5} className="fill-ink-faint">
-            {line}
-          </Label>
-        ))}
+        <Para x={X0} y={TOP + 146} width={COL.row - 18 - X0 - 6} size={9.5} lineHeight={1.25}>
+          z multiplies (γ − v) along each unit and ends at T only if the unit holds 1..4
+        </Para>
       </g>
     </g>
   );
@@ -380,7 +476,7 @@ function computedTrace(
 
   const marks = (
     <g>
-      <MarksHeader opacity={span(p, 0, 0.06)} narrow={narrow} />
+      <MarksHeader opacity={span(p, 0, 0.06)} narrow={narrow} xs={xs} sizes={sizes} />
       {t.rows.map((r) => {
         const y = TOP + r.index * PITCH;
         const { shown, notReached, failing, moving } = rowState(r.index);
@@ -435,23 +531,28 @@ function computedTrace(
   let foot: ReactNode;
   let footHeight = 36;
   if (stopped && fail && failInfo) {
-    footHeight = narrow ? 54 : 36;
+    const formula = `${failInfo.formula} gives ${fail.residual}, not 0`;
+    const beside =
+      !narrow &&
+      X0 + textWidth(formula, sizes.foot, { mono: true }) + 16 <=
+        X1 - textWidth("No valid proof can exist", sizes.foot);
+    footHeight = beside ? 36 : 20 + 2 * sizes.foot * 1.5;
     foot = (
       <g>
         <Label x={X0} y={FOOT_Y + 14} size={11.5} className="fill-danger" weight="medium">
           {`Stops at trace row ${fail.row}: “${failInfo.label}” fails`}
         </Label>
         <Label x={X0} y={FOOT_Y + 30} size={10.5} className="fill-ink-muted" mono>
-          {`${failInfo.formula} gives ${fail.residual}, not 0`}
+          {formula}
         </Label>
         <Label
-          x={narrow ? X0 : X1}
-          y={FOOT_Y + (narrow ? 46 : 30)}
+          x={beside ? X1 : X0}
+          y={beside ? FOOT_Y + 30 : FOOT_Y + 30 + sizes.foot * 1.5}
           size={10.5}
-          anchor={narrow ? "start" : "end"}
+          anchor={beside ? "end" : "start"}
           className="fill-danger"
         >
-          no valid proof can exist
+          No valid proof can exist
         </Label>
       </g>
     );
@@ -476,7 +577,10 @@ function schematicTrace(
   side: number,
   narrow: boolean,
   status: StarkStageStatus,
+  layout: TraceLayout,
 ): TraceNodes {
+  const { sizes, xs } = layout;
+  const markX = (k: number) => xs[k] ?? 0;
   const cells = side * side;
   const visible = Math.min(16, cells);
   const elided = cells > 16;
@@ -487,12 +591,12 @@ function schematicTrace(
 
   const board = (
     <g>
-      <Eyebrow x={X0} y={30}>
-        {`Execution trace · ${cells} rows`}
+      <Eyebrow x={X0} y={layout.eyebrowY}>
+        {layout.eyebrow}
       </Eyebrow>
       <MiniBoard x={X0} y={TOP - 14} size={100} side={side} dots />
       <Label x={X0} y={TOP + 112} size={10} className="fill-ink-faint">
-        one row per cell
+        One row per cell
       </Label>
     </g>
   );
@@ -539,7 +643,7 @@ function schematicTrace(
 
   const marks = (
     <g>
-      <MarksHeader opacity={1} narrow={narrow} />
+      <MarksHeader opacity={1} narrow={narrow} xs={xs} sizes={sizes} />
       {Array.from({ length: visible }, (_, k) => {
         const y = TOP + k * PITCH;
         if (gap(k)) {
@@ -576,20 +680,20 @@ function schematicTrace(
     </g>
   );
 
-  const lines = failed
-    ? narrow
-      ? ["The prover stops at the first broken", "constraint: no valid proof can exist."]
-      : ["The prover stops at the first constraint the solution breaks: no valid proof can exist."]
-    : narrow
-      ? ["The stub builds no trace: the rows and", "marks are drawn, not computed."]
-      : ["The stub builds no trace: the rows and marks are drawn, not computed."];
+  const lines = wrapText(
+    failed
+      ? "The prover stops at the first constraint the solution breaks: no valid proof can exist."
+      : "The stub builds no trace: the rows and marks are drawn, not computed.",
+    sizes.foot,
+    (narrow ? 342 : X1) - X0,
+  );
   const foot = (
     <g>
       {lines.map((line, k) => (
         <Label
           key={line}
           x={X0}
-          y={FOOT_Y + 22 + k * 15}
+          y={FOOT_Y + 22 + k * sizes.foot * 1.4}
           size={10.5}
           className={failed ? "fill-danger" : "fill-ink-faint"}
         >
@@ -598,5 +702,12 @@ function schematicTrace(
       ))}
     </g>
   );
-  return { board, table, marks, foot, footHeight: 22 + lines.length * 15, boardBottom: TOP + 120 };
+  return {
+    board,
+    table,
+    marks,
+    foot,
+    footHeight: 22 + lines.length * sizes.foot * 1.4,
+    boardBottom: TOP + 120,
+  };
 }

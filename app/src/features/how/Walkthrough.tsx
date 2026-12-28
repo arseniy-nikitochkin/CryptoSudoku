@@ -328,9 +328,7 @@ function Stage({
     : null;
   const newest = ops[ops.length - 1] ?? null;
   const blocked =
-    step.id === "create" && proof && state.accepted.length === 0
-      ? "Tick at least one scheme first."
-      : null;
+    step.id === "create" && proof && state.accepted.length === 0 ? "Choose a scheme first." : null;
   return (
     <section
       aria-label={`Step ${index + 1}: ${step.title}`}
@@ -358,8 +356,8 @@ function Stage({
       {proof && step.id === "create" ? (
         run.status === "todo" ? (
           <SchemePicker
-            value={state.accepted}
-            onChange={(ids) => controller.setAccepted(ids)}
+            value={state.accepted[0] ?? null}
+            onChange={(id) => controller.setAccepted([id])}
             boxSide={2}
           />
         ) : (

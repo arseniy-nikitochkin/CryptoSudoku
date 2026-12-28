@@ -34,6 +34,7 @@ import {
   railButton,
   railStatuses,
   setReducedMotion,
+  settle,
   shownStage,
   shownStatus,
   shownSvg,
@@ -64,7 +65,10 @@ beforeAll(async () => {
   sample = (await starkTrack.prepare(labInput("valid"))) as StarkRun;
 }, 90_000);
 
-beforeEach(() => setReducedMotion(false));
+beforeEach(() => {
+  setReducedMotion(false);
+  fakeFrames();
+});
 afterEach(() => {
   vi.useRealTimers();
   cleanup();
@@ -85,6 +89,7 @@ const click = async (el: HTMLElement | null) => {
   await act(async () => {
     fireEvent.click(el);
   });
+  await settle();
 };
 const summary = () => document.querySelector("[data-hood-summary]")?.textContent ?? "";
 const view = () => document.querySelector("[data-hood-stage-view]")?.textContent ?? "";
@@ -445,7 +450,10 @@ describe("after the run", () => {
   it("with motion allowed the same step keeps the previous drawing for a crossfade", async () => {
     show(good);
     await ready();
-    await click(control("Previous stage"));
+    // Not settled: the crossfade is seen right after the step, before its drawing has played out.
+    await act(async () => {
+      fireEvent.click(control("Previous stage") as HTMLElement);
+    });
     expect(document.querySelector(".hood-out")).not.toBeNull();
   });
 });

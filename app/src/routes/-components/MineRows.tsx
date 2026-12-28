@@ -8,7 +8,7 @@ export const MINE_COLUMNS =
 
 const ROWS = ["a", "b", "c", "d"];
 
-/** The frame of a list on the "Mine" page: a header row of column names and the rows. */
+/** The frame of a list on the dashboard: a header row of column names and the rows. */
 export function MineTable({
   columns,
   children,

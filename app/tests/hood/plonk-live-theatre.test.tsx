@@ -31,6 +31,7 @@ import {
   railButton,
   railStatuses,
   setReducedMotion,
+  settle,
   shownStage,
   shownStatus,
   stepStarted,
@@ -57,7 +58,10 @@ beforeAll(async () => {
   big = await plonkRun({ boxSide: 3 });
 }, 90_000);
 
-beforeEach(() => setReducedMotion(false));
+beforeEach(() => {
+  setReducedMotion(false);
+  fakeFrames();
+});
 afterEach(() => {
   vi.useRealTimers();
   cleanup();
@@ -80,6 +84,7 @@ const click = async (el: HTMLElement | null) => {
   await act(async () => {
     fireEvent.click(el);
   });
+  await settle();
 };
 const summary = () => document.querySelector("[data-hood-summary]")?.textContent ?? "";
 const view = () => document.querySelector("[data-hood-stage-view]")?.textContent ?? "";

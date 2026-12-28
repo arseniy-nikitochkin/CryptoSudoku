@@ -10,6 +10,7 @@ import { cn } from "../../../lib/cn.ts";
 import { symbolOf } from "../../../sudoku/format.ts";
 import type { HoodSystem } from "../model.ts";
 import { clamp01, n2 } from "./geometry.ts";
+import { textWidth } from "./measure.ts";
 
 /** The width of every drawing's view box; heights vary. */
 export const VIEW_W = 480;
@@ -137,7 +138,9 @@ export function HoodSvg({ title, desc, height = 300, className, panels, children
     body = panels.map((panel) => {
       const [x0, y0, x1, y1] = panel.box;
       const w = Math.max(1, x1 - x0);
-      const k = Math.min(panel.maxScale ?? 1.6, (VIEW_W - 12) / w);
+      // Two decimals, rounded down, as the transform writes it: text scaled by
+      // more than it renders at could fall under the smallest size.
+      const k = Math.floor(Math.min(panel.maxScale ?? 1.6, (VIEW_W - 12) / w) * 100) / 100;
       const at = y;
       y += (y1 - y0) * k + PANEL_GAP;
       return (
@@ -521,6 +524,89 @@ export function CrossMark({
         className={className}
       />
     </>
+  );
+}
+
+/** How an item of a drawn list stands. */
+export type ListMark = "done" | "failed" | "not-reached";
+
+/** The mark's width and the gap after it, as shares of the font size. */
+const LIST_MARK = 0.8;
+const LIST_GAP = 0.55;
+
+/** Width of a list row whose text is set at `size`. */
+export function listRowWidth(text: string, size: number): number {
+  return size * (LIST_MARK + LIST_GAP) + textWidth(text, size);
+}
+
+/** Props of {@link StatusList}. */
+export type StatusListProps = {
+  /** Left edge, or centre of the widest row when `anchor` is "middle". */
+  x: number;
+  /** Baseline of the first row. */
+  y: number;
+  items: ReadonlyArray<{ readonly mark: ListMark; readonly text: string }>;
+  size?: number;
+  anchor?: "start" | "middle";
+  className?: string;
+  /** How far the marks have drawn in, from 0 to 1. */
+  t?: number;
+  opacity?: number;
+};
+
+/**
+ * Items drawn as a list: each row is a small status mark (a check for done, a
+ * cross for failed, a dash for not reached) and its text. No box and no
+ * outline: a list, not a control.
+ */
+export function StatusList({
+  x,
+  y,
+  items,
+  size = 11,
+  anchor = "start",
+  className = "fill-ink",
+  t = 1,
+  opacity = 1,
+}: StatusListProps) {
+  const fs = useTextSize(size);
+  if (opacity <= 0 || items.length === 0) return null;
+  const widest = Math.max(...items.map((i) => listRowWidth(i.text, fs)));
+  const left = anchor === "middle" ? x - widest / 2 : x;
+  const s = fs * LIST_MARK;
+  const pitch = fs * 1.6;
+  return (
+    <g opacity={opacity < 1 ? n2(opacity) : undefined}>
+      {items.map((item, k) => {
+        const base = y + k * pitch;
+        const cx = left + s / 2;
+        const cy = base - fs * 0.34;
+        return (
+          <g key={item.text}>
+            {item.mark === "done" ? (
+              <CheckMark x={cx} y={cy} s={s} t={t} className="stroke-success" />
+            ) : item.mark === "failed" ? (
+              <CrossMark x={cx} y={cy} s={s * 0.75} t={t} className="stroke-danger" />
+            ) : (
+              <path
+                d={`M${n2(cx - s * 0.35)} ${n2(cy)}H${n2(cx + s * 0.35)}`}
+                strokeWidth={1.5}
+                strokeLinecap="round"
+                className="stroke-ink-faint"
+              />
+            )}
+            <text
+              x={n2(left + s + fs * LIST_GAP)}
+              y={n2(base)}
+              fontSize={n2(fs)}
+              className={cn("font-sans", className)}
+            >
+              {item.text}
+            </text>
+          </g>
+        );
+      })}
+    </g>
   );
 }
 

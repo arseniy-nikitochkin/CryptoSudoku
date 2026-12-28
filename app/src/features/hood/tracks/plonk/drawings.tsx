@@ -24,6 +24,7 @@ import {
   span,
   stagger,
 } from "../../draw/geometry.ts";
+import { textWidth } from "../../draw/measure.ts";
 import {
   CheckMark,
   Chip,
@@ -36,6 +37,8 @@ import {
   shortHex,
   TONE,
   useHoodView,
+  useTextSize,
+  VIEW_W,
 } from "../../draw/svg.tsx";
 import type { DrawingProps, HoodContext } from "../../model.ts";
 import { hashString, seeded } from "../../seed.ts";
@@ -121,13 +124,25 @@ function TranscriptColumn({
   const tone = TONE[ctx.system];
   const c = challenges ?? ctx.data.prover;
   const last = TX.y0 + 26 + (ROWS.length - 1) * TX.row;
+  // The hash's name shares the heading's line when both fit, and goes under it when not.
+  const headSize = useTextSize(9.5);
+  const headRoom =
+    TX.x0 +
+    textWidth("Transcript", headSize, { upper: true, tracking: 0.08 }) +
+    8 +
+    textWidth("Toy SHA-256", headSize, { mono: true });
+  const hashY = headRoom <= TX.x0 + 148 ? TX.y0 : TX.y0 + headSize * 1.2;
+  // A row's commitments in full when they fit the drawing, else in short.
+  const rowSize = useTextSize(10);
+  const absorbFits = (text: string) =>
+    TX.x0 + 16 + textWidth(text, rowSize, { mono: true }) <= VIEW_W - 4;
   return (
     <g>
       <Eyebrow x={TX.x0} y={TX.y0}>
         Transcript
       </Eyebrow>
-      <Label x={TX.x0 + 148} y={TX.y0} size={9.5} anchor="end" className="fill-ink-faint" mono>
-        toy SHA-256
+      <Label x={TX.x0 + 148} y={hashY} size={9.5} anchor="end" className="fill-ink-faint" mono>
+        Toy SHA-256
       </Label>
       <path
         d={`M${TX.x0 + 5} ${TX.y0 + 14}V${last}`}
@@ -178,7 +193,7 @@ function TranscriptColumn({
               opacity={shown}
               mono
             >
-              {row.absorbs}
+              {absorbFits(row.absorbs) ? row.absorbs : row.short}
             </Label>
             {proverU ? (
               <Label
@@ -288,7 +303,7 @@ function TranscriptStrip({
           opacity={absorb}
           mono
         >
-          {`absorbs ${row.short}`}
+          {`Absorbs ${row.short}`}
         </Label>
       ) : null}
     </g>
@@ -1007,12 +1022,12 @@ export function Round2Drawing({ ctx, frame }: P) {
             className={`${tone.stroke} hood-pulse`}
           />
           <Label x={cx + 18} y={cy - r - 14} size={11} className={tone.fill}>
-            back to 1
+            Back to 1
           </Label>
         </g>
       ) : null}
       <Label x={cx} y={cy - 10} size={10.5} anchor="middle" className="fill-ink-faint" mono>
-        {home ? `after row ${steps}` : `row ${k}`}
+        {home ? `After row ${steps}` : `Row ${k}`}
       </Label>
       <Label x={cx} y={cy + 14} size={18} anchor="middle" className="fill-ink font-light" mono>
         {`z = ${value}`}
@@ -1062,7 +1077,7 @@ export function Round2Drawing({ ctx, frame }: P) {
 // ---------------------------------------------------------------- round 3
 
 const TERMS = [
-  { name: "gate checks", amp: 9, env: 0.8 },
+  { name: "Gate checks", amp: 9, env: 0.8 },
   { name: "α · permutation", amp: 7, env: 1.6 },
   { name: "α² · z starts at 1", amp: 5, env: 2.4 },
 ] as const;
@@ -1156,7 +1171,7 @@ export function Round3Drawing({ ctx, frame }: P) {
             />
           ))}
           <Label x={16} y={sumY - 2} size={10.5} className="fill-ink">
-            sum: zero on H
+            Sum: zero on H
           </Label>
         </g>
       ) : null}
@@ -1395,7 +1410,7 @@ export function Round4Drawing({ ctx, frame }: P) {
         {`ζ = ${ctx.data.prover.zeta}`}
       </Chip>
       <Label x={112} y={275} size={10} className="fill-ink-faint" opacity={span(p, 0.6, 0.7)}>
-        six numbers, toy field values
+        Six numbers, toy field values
       </Label>
     </g>
   );
@@ -1536,7 +1551,7 @@ export function Round5Drawing({ ctx, frame }: P) {
         </g>
       ))}
       <Label x={16} y={290} size={10.5} className="fill-ink-faint" opacity={span(p, 0.3, 0.45)}>
-        minus its value at a point, it divides by (X − point) exactly
+        f(X) − f(point) divides by (X − point) exactly
       </Label>
     </g>
   );
@@ -1752,7 +1767,7 @@ export function ProofDrawing({ ctx, frame }: P) {
         className="fill-ink-faint"
         opacity={span(p, 0.9, 1)}
       >
-        points drawn, not computed · spec 15.4: under 1 KB
+        Points drawn, not computed · spec 15.4: under 1 KB
       </Label>
     </g>
   );
@@ -1843,7 +1858,7 @@ export function TranscriptDrawing({ ctx, frame }: P) {
           className="fill-danger"
           opacity={span(p, 0.2, 0.3)}
         >
-          {live ? "not the proof's inputs" : "the signer is wallet B"}
+          {live ? "Not the proof's inputs" : "The signer is wallet B"}
         </Label>
       ) : null}
       <Eyebrow x={16} y={206} opacity={chipT(givens.length + 1)}>
@@ -1881,7 +1896,7 @@ export function TranscriptDrawing({ ctx, frame }: P) {
       </Eyebrow>
       {copied ? (
         <Label x={420} y={36} size={9.5} anchor="middle" className="fill-ink-faint">
-          {live ? "the proof's" : "made for A"}
+          {live ? "The proof's" : "Made for A"}
         </Label>
       ) : null}
       {CHALLENGE_NAMES.map((name, i) => {
@@ -1941,7 +1956,7 @@ export function TranscriptDrawing({ ctx, frame }: P) {
         </Label>
       ) : (
         <Label x={214} y={196} size={10} className="fill-ink-faint" opacity={rowT(5)}>
-          the same as the prover's
+          The same as the prover's
         </Label>
       )}
     </g>
@@ -1968,7 +1983,7 @@ export function TranscriptDrawing({ ctx, frame }: P) {
         {`PI(ζ) ${d.atZeta.verifier.pi}`}
       </Chip>
       <Label x={342} y={275} size={10} className={copied ? "fill-danger" : "fill-ink-faint"} mono>
-        {copied ? `${live ? "the proof's" : "for A"}: ${d.atZeta.prover.pi}` : "−Σ xᵢ·Lᵢ(ζ)"}
+        {copied ? `${live ? "The proof's" : "For A"}: ${d.atZeta.prover.pi}` : "−Σ xᵢ·Lᵢ(ζ)"}
       </Label>
     </g>
   );
@@ -2224,7 +2239,7 @@ export function CombineDrawing({ ctx, frame }: P) {
             className="fill-ink-muted"
             mono
           >
-            {ctx.mode === "live" ? "expected" : "for wallet A"}
+            {ctx.mode === "live" ? "Expected" : "For wallet A"}
           </Label>
         </g>
       ) : null}
@@ -2518,7 +2533,7 @@ export function PairingDrawing({ ctx, frame }: P) {
         {finished ? (fails ? "≠" : "=") : p >= 0.88 ? "…" : ""}
       </Label>
       <Label x={ocx - 50} y={ocy + 4} size={10.5} anchor="end" className="fill-ink-faint">
-        both sides, overlaid
+        Both sides, overlaid
       </Label>
     </g>
   );

@@ -30,7 +30,11 @@
 
 import type { HoodInput } from "../../model.ts";
 import { hashBytes, hashString, seeded, seededHex } from "../../seed.ts";
-import { BN254_R, sub, walletElement } from "../groth16/math.ts";
+import { sub, walletElement } from "../groth16/math.ts";
+
+/** The scalar field of BN254, over which snarkjs's PLONK and `mosaic-plonk` work (spec 15.4, 13.20). */
+export const BN254_R =
+  21888242871839275222246405745257275088548364400416034343698204186575808495617n;
 
 // ---------------------------------------------------------------- the toy field
 

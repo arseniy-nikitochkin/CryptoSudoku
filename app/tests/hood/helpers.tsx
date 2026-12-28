@@ -139,6 +139,47 @@ export async function advance(ms: number): Promise<void> {
   });
 }
 
+/**
+ * Lets a stage that a step or a jump started play to its end, on the fake frame clock (spec 8,
+ * "Proof lab": "A step or a jump starts the stage it lands on from its beginning ... While it is
+ * paused, the drawing plays to its end and stops"). Does nothing while the run plays, whose
+ * stages are meant to go on, or when no stage control is offered (reduced motion), where the
+ * stage is whole at once.
+ */
+export async function settle(): Promise<void> {
+  if (control("Pause")) return;
+  for (let i = 0; i < 600; i++) {
+    // A run that replaced this one meanwhile plays on its own: nothing to wait for.
+    if (control("Pause")) return;
+    const stage = document.querySelector<HTMLElement>("[data-hood-stage-control]");
+    if (stage?.dataset.hoodStageControl !== "moving") return;
+    await advance(500);
+  }
+  throw new Error("the stage did not reach its end");
+}
+
+/**
+ * Gives the bar of controls a width, where happy-dom measures none. The bar swaps the speed's
+ * radio buttons for one button that cycles when it is narrower than 488 px (spec 8 names the
+ * four speeds only), and an unmeasured bar counts as 0 px wide.
+ */
+export function measureBar(width: number): void {
+  const original = Element.prototype.getBoundingClientRect;
+  Element.prototype.getBoundingClientRect = function (this: Element) {
+    const rect = original.call(this);
+    if (!this.matches('fieldset[aria-label="Playback"]')) return rect;
+    return { ...rect.toJSON(), width, right: rect.left + width, x: rect.x } as DOMRect;
+  };
+  measuredBar.push(original);
+}
+const measuredBar: Array<typeof Element.prototype.getBoundingClientRect> = [];
+/** Undoes {@link measureBar}. */
+export function unmeasureBar(): void {
+  const first = measuredBar[0];
+  if (first) Element.prototype.getBoundingClientRect = first;
+  measuredBar.length = 0;
+}
+
 /** Sets the person's reduced-motion preference for the page. */
 export function setReducedMotion(reduce: boolean): void {
   const matchMedia = (query: string) => ({

@@ -58,7 +58,7 @@ export function IconPlus(props: IconProps) {
   );
 }
 
-/** A person: "Mine". */
+/** A person: the dashboard. */
 export function IconUser(props: IconProps) {
   return (
     <Icon {...props}>

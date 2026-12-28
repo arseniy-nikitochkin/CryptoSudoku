@@ -4,8 +4,10 @@
  * are read there. The constraint equation must hold at ζ.
  */
 
+import type { OutOfDomainCheck } from "../protocol.ts";
 import { STARK_TITLES } from "../titles.ts";
-import { RIBBON_HEIGHT, RibbonRow, ribbonPanel } from "./commitment.tsx";
+import type { StarkOutOfDomainView } from "../types.ts";
+import { RibbonRow, useRibbonFrame } from "./commitment.tsx";
 import { DLOG, easeInOut, easeOut, n2, onCircle, span, stagger } from "./geometry.ts";
 import {
   CheckMark,
@@ -17,7 +19,11 @@ import {
   ribbonFor,
   STARK,
   StarkSvg,
+  textAt,
+  textWidth,
   useNarrow,
+  usePanelScale,
+  wrapText,
   X0,
   X1,
 } from "./kit.tsx";
@@ -59,9 +65,13 @@ export function OutOfDomainDrawing(props: StarkDrawingProps) {
   const marker = onCircle(CX, CY, R, markerTurns);
   const events = run?.prover?.transcript ?? [];
   const ribbon = ribbonFor(events.slice(0, 8), (e) => e.index === 6 || e.index === 7, 2);
-  const trace = o?.check.values.slice(0, 8) ?? [];
-  const quotient = o?.check.values.slice(8) ?? [];
   const narrow = useNarrow();
+  // The values' layout at the size their text renders.
+  const valuesScale = usePanelScale(VALUES_BOX);
+  const values = o ? valuesLayout(o.check, valuesScale) : null;
+  // Wide, the ribbon moves down when the values reach below its chips' tops.
+  const ribbonDrop = !narrow && values ? Math.max(0, values.bottom + 4 - VALUES_BOX[3]) : 0;
+  const ribbonFrame = useRibbonFrame(ribbonDrop);
 
   const head = (
     <g>
@@ -76,7 +86,7 @@ export function OutOfDomainDrawing(props: StarkDrawingProps) {
         className="fill-ink-muted"
         opacity={span(p, 0, 0.08)}
       >
-        ζ comes from the transcript; the prover reads every committed polynomial there
+        ζ comes from the transcript; every committed polynomial is read there
       </Para>
     </g>
   );
@@ -113,7 +123,7 @@ export function OutOfDomainDrawing(props: StarkDrawingProps) {
         </Label>
         <circle cx={CX - 34} cy={CY + 10} r={1.7} className={STARK.fill} />
         <Label x={CX - 27} y={CY + 13.5} size={9.5} className="fill-ink-muted">
-          coset, 64
+          Coset, 64
         </Label>
       </g>
       {draw > 0 ? (
@@ -170,70 +180,16 @@ export function OutOfDomainDrawing(props: StarkDrawingProps) {
   );
 
   /* The values read at ζ. */
-  const valuesNode = o ? (
-    <g>
-      <Label x={230} y={66} size={9.5} className="fill-ink-faint" opacity={span(read, 0, 0.1)}>
-        Trace, opened
-      </Label>
-      {trace.map((v, k) => (
-        <ValueRow
-          key={v.label}
-          x={230}
-          y={84 + k * 17}
-          label={v.label}
-          value={v.value}
-          t={stagger(read, k, 11, 0, 1)}
-        />
-      ))}
-      <Label x={358} y={66} size={9.5} className="fill-ink-faint" opacity={span(read, 0.6, 0.7)}>
-        Quotient chunks
-      </Label>
-      {quotient.map((v, k) => (
-        <ValueRow
-          key={v.label}
-          x={358}
-          y={84 + k * 17}
-          label={v.label}
-          value={v.value}
-          t={stagger(read, 8 + k, 11, 0, 1)}
-        />
-      ))}
-      <g opacity={n2(equation)}>
-        <Label x={358} y={154} size={9.5} className="fill-ink-faint">
-          At ζ the constraints hold:
-        </Label>
-        <Label x={358} y={172} size={10} className="fill-ink" mono>
-          {`C(ζ) = ${o.check.composition}`}
-        </Label>
-        <Label x={358} y={189} size={10} className="fill-ink" mono>
-          {`Q(ζ)·(ζ¹⁶−1)`}
-        </Label>
-        <Label x={358} y={205} size={10} className="fill-ink" mono>
-          {`= ${o.check.quotient}·${o.check.vanishing} = ${o.check.expected}`}
-        </Label>
-        {o.check.holds ? (
-          <CheckMark x={X1 - 8} y={186} s={12} t={span(p, 0.84, 0.9)} className="stroke-success" />
-        ) : (
-          <CrossMark x={X1 - 8} y={186} s={11} t={span(p, 0.84, 0.9)} className="stroke-danger" />
-        )}
-      </g>
-      <Label x={230} y={226} size={9.5} className="fill-ink-faint" opacity={equation}>
-        C(ζ): from the 8 trace values
-      </Label>
-      <Label x={230} y={239} size={9.5} className="fill-ink-faint" opacity={equation}>
-        and the public columns
-      </Label>
-      <Label x={230} y={252} size={9.5} className="fill-ink-faint" opacity={equation}>
-        {"Q(ζ) = Q₀(ζ) + ζ¹⁶·Q₁(ζ) + ζ³²·Q₂(ζ)"}
-      </Label>
-    </g>
-  ) : mode === "not-reached" ? null : (
-    <Para x={230} y={120} width={X1 - 230}>
-      The stub draws no ζ: drawn, not computed.
-    </Para>
-  );
+  const valuesNode =
+    values && o ? (
+      <OpenedValues layout={values} o={o} read={read} equation={equation} p={p} />
+    ) : mode === "not-reached" ? null : (
+      <Para x={TRACE_X} y={120} width={X1 - TRACE_X}>
+        The stub draws no ζ: drawn, not computed.
+      </Para>
+    );
 
-  const ribbonNode = <RibbonRow items={ribbon} t={p} at={[0.38, 0.88]} />;
+  const ribbonNode = <RibbonRow items={ribbon} t={p} at={[0.38, 0.88]} shift={ribbonDrop} />;
 
   return (
     <StarkSvg
@@ -242,14 +198,25 @@ export function OutOfDomainDrawing(props: StarkDrawingProps) {
       title={STARK_TITLES["out-of-domain"]}
       desc={describeOutOfDomain(props)}
       mode={mode}
-      height={RIBBON_HEIGHT}
+      height={ribbonFrame.height}
       panels={[
         { key: "head", box: [16, 18, 320, 66], node: head },
         { key: "ring", box: [2, 54, 214, 258], node: ringNode },
         ...(valuesNode
-          ? [{ key: "values", box: [222, 54, 462, 258] as const, node: valuesNode }]
+          ? [
+              {
+                key: "values",
+                box: [
+                  VALUES_BOX[0],
+                  VALUES_BOX[1],
+                  VALUES_BOX[2],
+                  Math.max(VALUES_BOX[3], Math.ceil((values?.bottom ?? 0) + 4)),
+                ] as const,
+                node: valuesNode,
+              },
+            ]
           : []),
-        ribbonPanel(ribbonNode),
+        ribbonFrame.panel(ribbonNode),
       ]}
     >
       {head}
@@ -279,14 +246,193 @@ function ZetaLabel({ d, text, strong = false }: { d: number; text: string; stron
   );
 }
 
+/** The values panel as drawn wide; its foot moves down when the values need the room. */
+const VALUES_BOX = [222, 54, 462, 258] as const;
+const TRACE_X = 230;
+const QUOTIENT_X = 358;
+const TOP = 84;
+const HOLDS = "At ζ the constraints hold:";
+const NOTES = ["C(ζ): from the 8 trace values", "and the public columns"];
+const QUOTIENT_SUM = "Q(ζ) = Q₀(ζ) + ζ¹⁶·Q₁(ζ) + ζ³²·Q₂(ζ)";
+
+interface ValuesLayout {
+  readonly label: number;
+  readonly value: number;
+  readonly pitch: number;
+  /** Where each column's values end. */
+  readonly traceValueX: number;
+  readonly quotientValueX: number;
+  readonly holds: readonly { readonly text: string; readonly y: number }[];
+  readonly equation: readonly { readonly text: string; readonly y: number }[];
+  readonly notes: readonly { readonly text: string; readonly y: number }[];
+  readonly bottom: number;
+}
+
+/**
+ * The two columns of opened values, the equation under the quotient's and the
+ * notes under both, laid out from the sizes the text renders at, the fonts'
+ * measured widths, and the scale `pxPerUnit`.
+ */
+function valuesLayout(c: OutOfDomainCheck, pxPerUnit: number): ValuesLayout {
+  const label = textAt(9.5, pxPerUnit);
+  const value = textAt(10, pxPerUnit);
+  const mono = { mono: true } as const;
+  const trace = c.values.slice(0, 8);
+  const quotient = c.values.slice(8);
+  const columnWidth = (vs: typeof trace) =>
+    Math.max(0, ...vs.map((v) => textWidth(v.label, label, mono))) +
+    6 +
+    Math.max(0, ...vs.map((v) => textWidth(String(v.value), value, mono)));
+  const traceValueX =
+    TRACE_X + Math.min(QUOTIENT_X - 8 - TRACE_X, Math.max(94, columnWidth(trace)));
+  const quotientValueX =
+    QUOTIENT_X + Math.min(X1 - QUOTIENT_X, Math.max(94, columnWidth(quotient)));
+  const pitch = Math.max(17, value * 1.4);
+  const lineGap = label * 1.25;
+  const right = X1 - QUOTIENT_X;
+  // The equation's heading wraps to the quotient's column, and starts early enough
+  // to keep its last line where a one-line heading sits.
+  const holdsLines = wrapText(HOLDS, label, right);
+  const lastChunk = TOP + (quotient.length - 1) * pitch;
+  const holdsY = Math.max(lastChunk + label * 1.6, 154 - (holdsLines.length - 1) * lineGap);
+  const holds = holdsLines.map((text, k) => ({ text, y: holdsY + k * lineGap }));
+  const product = `= ${c.quotient}·${c.vanishing} = ${c.expected}`;
+  const eqLines = [
+    `C(ζ) = ${c.composition}`,
+    "Q(ζ)·(ζ¹⁶−1)",
+    ...(textWidth(product, value, mono) <= right
+      ? [product]
+      : [`= ${c.quotient}·${c.vanishing}`, `= ${c.expected}`]),
+  ];
+  const eqY = holdsY + (holdsLines.length - 1) * lineGap + Math.max(18, value * 1.5);
+  const equation = eqLines.map((text, k) => ({ text, y: eqY + k * pitch }));
+  const traceBottom = TOP + (trace.length - 1) * pitch;
+  const eqBottom = eqY + (eqLines.length - 1) * pitch;
+  const notesGap = label * 1.37;
+  const noteLines = [...NOTES, QUOTIENT_SUM].flatMap((n) => wrapText(n, label, X1 - TRACE_X));
+  const notesY = Math.max(traceBottom, eqBottom) + Math.max(21, label * 2);
+  const notes = noteLines.map((text, k) => ({ text, y: notesY + k * notesGap }));
+  return {
+    label,
+    value,
+    pitch,
+    traceValueX,
+    quotientValueX,
+    holds,
+    equation,
+    notes,
+    bottom: notesY + (noteLines.length - 1) * notesGap + label * 0.3,
+  };
+}
+
+function OpenedValues({
+  layout,
+  o,
+  read,
+  equation,
+  p,
+}: {
+  layout: ValuesLayout;
+  o: StarkOutOfDomainView;
+  read: number;
+  equation: number;
+  p: number;
+}) {
+  const trace = o.check.values.slice(0, 8);
+  const quotient = o.check.values.slice(8);
+  const first = layout.equation[0]?.y ?? 0;
+  return (
+    <g>
+      <Label x={TRACE_X} y={66} size={9.5} className="fill-ink-faint" opacity={span(read, 0, 0.1)}>
+        Trace, opened
+      </Label>
+      {trace.map((v, k) => (
+        <ValueRow
+          key={v.label}
+          x={TRACE_X}
+          valueX={layout.traceValueX}
+          y={TOP + k * layout.pitch}
+          label={v.label}
+          value={v.value}
+          t={stagger(read, k, 11, 0, 1)}
+        />
+      ))}
+      <Label
+        x={QUOTIENT_X}
+        y={66}
+        size={9.5}
+        className="fill-ink-faint"
+        opacity={span(read, 0.6, 0.7)}
+      >
+        Quotient chunks
+      </Label>
+      {quotient.map((v, k) => (
+        <ValueRow
+          key={v.label}
+          x={QUOTIENT_X}
+          valueX={layout.quotientValueX}
+          y={TOP + k * layout.pitch}
+          label={v.label}
+          value={v.value}
+          t={stagger(read, 8 + k, 11, 0, 1)}
+        />
+      ))}
+      <g opacity={n2(equation)}>
+        {layout.holds.map((line) => (
+          <Label key={line.text} x={QUOTIENT_X} y={line.y} size={9.5} className="fill-ink-faint">
+            {line.text}
+          </Label>
+        ))}
+        {layout.equation.map((line) => (
+          <Label key={line.text} x={QUOTIENT_X} y={line.y} size={10} className="fill-ink" mono>
+            {line.text}
+          </Label>
+        ))}
+        {/* The mark beside C(ζ), the equation's shortest line. */}
+        {o.check.holds ? (
+          <CheckMark
+            x={X1 - 8}
+            y={first - layout.value * 0.35}
+            s={12}
+            t={span(p, 0.84, 0.9)}
+            className="stroke-success"
+          />
+        ) : (
+          <CrossMark
+            x={X1 - 8}
+            y={first - layout.value * 0.35}
+            s={11}
+            t={span(p, 0.84, 0.9)}
+            className="stroke-danger"
+          />
+        )}
+      </g>
+      {layout.notes.map((line) => (
+        <Label
+          key={line.text}
+          x={TRACE_X}
+          y={line.y}
+          size={9.5}
+          className="fill-ink-faint"
+          opacity={equation}
+        >
+          {line.text}
+        </Label>
+      ))}
+    </g>
+  );
+}
+
 function ValueRow({
   x,
+  valueX,
   y,
   label,
   value,
   t,
 }: {
   x: number;
+  valueX: number;
   y: number;
   label: string;
   value: number;
@@ -298,7 +444,7 @@ function ValueRow({
       <Label x={x} y={y} size={9.5} className="fill-ink-muted" mono>
         {label}
       </Label>
-      <Label x={x + 94} y={y} size={10} anchor="end" className="fill-ink" mono>
+      <Label x={valueX} y={y} size={10} anchor="end" className="fill-ink" mono>
         {String(value)}
       </Label>
     </g>

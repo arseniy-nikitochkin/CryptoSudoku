@@ -6,7 +6,7 @@
 
 import { STARK_TITLES } from "../titles.ts";
 import type { GrindingAttempt } from "../types.ts";
-import { RIBBON_HEIGHT, RibbonRow, ribbonPanel } from "./commitment.tsx";
+import { RibbonRow, useRibbonFrame } from "./commitment.tsx";
 import { easeOut, n2, span } from "./geometry.ts";
 import {
   CheckMark,
@@ -65,6 +65,7 @@ export function describeGrinding(props: StarkDrawingProps): string {
 export function GrindingDrawing(props: StarkDrawingProps) {
   const { run, frame } = props;
   const p = shownProgress(props);
+  const ribbonFrame = useRibbonFrame();
   const g = run?.prover?.grinding ?? null;
   const mode = modeFor(run, g !== null);
   const tried = g?.tried ?? SCHEMATIC;
@@ -95,7 +96,7 @@ export function GrindingDrawing(props: StarkDrawingProps) {
       {/* Column heads and the zero-bit target. */}
       <g opacity={n2(span(p, 0.02, 0.1))}>
         <Label x={BITS_X - 14} y={70} size={9} anchor="end" className="fill-ink-faint">
-          nonce
+          Nonce
         </Label>
         <Label
           x={BITS_X + bits * BIT + 4 + (BITS - bits) * BIT * 0.5}
@@ -104,7 +105,7 @@ export function GrindingDrawing(props: StarkDrawingProps) {
           anchor="middle"
           className="fill-ink-faint"
         >
-          any
+          Any
         </Label>
         <rect
           x={BITS_X - 3}
@@ -118,10 +119,10 @@ export function GrindingDrawing(props: StarkDrawingProps) {
           className={STARK.stroke}
         />
         <Label x={BITS_X + (bits * BIT) / 2} y={70} size={9} anchor="middle" className={STARK.fill}>
-          {`first ${bits} bits: 0`}
+          {`First ${bits} bits: 0`}
         </Label>
         <Label x={BITS_X + BITS * BIT + 12} y={70} size={9} className="fill-ink-faint">
-          hash starts
+          Hash starts
         </Label>
       </g>
       {rows.map((a, k) => {
@@ -199,18 +200,18 @@ export function GrindingDrawing(props: StarkDrawingProps) {
             {current === 0 ? "attempt" : "attempts"}
           </Label>
           <Label x={X1} y={138} size={9.5} anchor="end" className="fill-ink-faint">
-            {`about ${2 ** bits} expected`}
+            {`About ${2 ** bits} expected`}
           </Label>
         </g>
       ) : null}
       {win > 0 && g ? (
         <g opacity={win < 1 ? n2(win) : undefined}>
           <Chip x={X1 - 96} y={160} w={96} h={20} size={10} box={`${STARK.soft} ${STARK.stroke}`}>
-            {`nonce ${g.nonce}`}
+            {`Nonce ${g.nonce}`}
           </Chip>
           <CheckMark x={X1 - 108} y={170} s={10} t={win} className="stroke-success" />
           <Label x={X1} y={198} size={9.5} anchor="end" className="fill-ink-faint">
-            the verifier checks it
+            The verifier checks it
           </Label>
           <Label x={X1} y={211} size={9.5} anchor="end" className="fill-ink-faint">
             with one hash
@@ -236,12 +237,12 @@ export function GrindingDrawing(props: StarkDrawingProps) {
       title={STARK_TITLES.grinding}
       desc={describeGrinding(props)}
       mode={mode}
-      height={RIBBON_HEIGHT}
+      height={ribbonFrame.height}
       panels={[
         { key: "head", box: [16, 18, 320, 54], node: head },
         { key: "table", box: [16, 58, 340, 210], node: table },
         ...(g ? [{ key: "count", box: [350, 72, 462, 216] as const, node: count }] : []),
-        ribbonPanel(ribbonNode),
+        ribbonFrame.panel(ribbonNode),
       ]}
     >
       {head}
