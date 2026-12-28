@@ -9,7 +9,7 @@ export function TabBar() {
       aria-label="Main"
       className="safe-bottom fixed inset-x-0 bottom-0 z-30 border-line border-t bg-canvas lg:hidden"
     >
-      <ul className="mx-auto grid h-(--tabbar-h) max-w-md grid-cols-4">
+      <ul className="mx-auto grid h-(--tabbar-h) max-w-lg grid-cols-5">
         {mainNav.map((item) => (
           <li key={item.to} className="flex">
             <Link

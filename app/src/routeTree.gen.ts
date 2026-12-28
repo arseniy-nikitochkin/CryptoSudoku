@@ -12,6 +12,7 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as CreateRouteImport } from './routes/create'
 import { Route as HowRouteImport } from './routes/how'
+import { Route as LabRouteImport } from './routes/lab'
 import { Route as MeRouteImport } from './routes/me'
 import { Route as BountiesIndexRouteImport } from './routes/bounties.index'
 import { Route as BountiesBountyIdRouteImport } from './routes/bounties.$bountyId'
@@ -29,6 +30,11 @@ const CreateRoute = CreateRouteImport.update({
 const HowRoute = HowRouteImport.update({
   id: '/how',
   path: '/how',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const LabRoute = LabRouteImport.update({
+  id: '/lab',
+  path: '/lab',
   getParentRoute: () => rootRouteImport,
 } as any)
 const MeRoute = MeRouteImport.update({
@@ -51,6 +57,7 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/create': typeof CreateRoute
   '/how': typeof HowRoute
+  '/lab': typeof LabRoute
   '/me': typeof MeRoute
   '/bounties/$bountyId': typeof BountiesBountyIdRoute
   '/bounties/': typeof BountiesIndexRoute
@@ -59,6 +66,7 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/create': typeof CreateRoute
   '/how': typeof HowRoute
+  '/lab': typeof LabRoute
   '/me': typeof MeRoute
   '/bounties/$bountyId': typeof BountiesBountyIdRoute
   '/bounties': typeof BountiesIndexRoute
@@ -68,6 +76,7 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/create': typeof CreateRoute
   '/how': typeof HowRoute
+  '/lab': typeof LabRoute
   '/me': typeof MeRoute
   '/bounties/$bountyId': typeof BountiesBountyIdRoute
   '/bounties/': typeof BountiesIndexRoute
@@ -75,14 +84,28 @@ export interface FileRoutesById {
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
-    '/' | '/create' | '/how' | '/me' | '/bounties/$bountyId' | '/bounties/'
+    | '/'
+    | '/create'
+    | '/how'
+    | '/lab'
+    | '/me'
+    | '/bounties/$bountyId'
+    | '/bounties/'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/create' | '/how' | '/me' | '/bounties/$bountyId' | '/bounties'
+  to:
+    | '/'
+    | '/create'
+    | '/how'
+    | '/lab'
+    | '/me'
+    | '/bounties/$bountyId'
+    | '/bounties'
   id:
     | '__root__'
     | '/'
     | '/create'
     | '/how'
+    | '/lab'
     | '/me'
     | '/bounties/$bountyId'
     | '/bounties/'
@@ -92,6 +115,7 @@ export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   CreateRoute: typeof CreateRoute
   HowRoute: typeof HowRoute
+  LabRoute: typeof LabRoute
   MeRoute: typeof MeRoute
   BountiesBountyIdRoute: typeof BountiesBountyIdRoute
   BountiesIndexRoute: typeof BountiesIndexRoute
@@ -118,6 +142,13 @@ declare module '@tanstack/react-router' {
       path: '/how'
       fullPath: '/how'
       preLoaderRoute: typeof HowRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/lab': {
+      id: '/lab'
+      path: '/lab'
+      fullPath: '/lab'
+      preLoaderRoute: typeof LabRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/me': {
@@ -148,6 +179,7 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   CreateRoute: CreateRoute,
   HowRoute: HowRoute,
+  LabRoute: LabRoute,
   MeRoute: MeRoute,
   BountiesBountyIdRoute: BountiesBountyIdRoute,
   BountiesIndexRoute: BountiesIndexRoute,

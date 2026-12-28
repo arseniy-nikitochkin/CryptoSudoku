@@ -478,6 +478,88 @@
   }
 }
 
+/* --- under the hood: the proof theatre --- */
+
+/*
+ * A stage change crossfades: the old drawing fades out above the new one,
+ * which settles from slightly smaller. The drawings themselves move with
+ * their stage's progress, set as SVG attributes. Under reduced motion the
+ * change is a short fade and the loops below stop.
+ */
+.hood-in {
+  animation: hood-in var(--dur-slow) var(--ease-out) both;
+}
+
+.hood-out {
+  animation: hood-out var(--dur-gentle) var(--ease-out) both;
+}
+
+@keyframes hood-in {
+  from {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+}
+
+@keyframes hood-out {
+  to {
+    opacity: 0;
+  }
+}
+
+/* A point that is being worked on: its opacity breathes. */
+.hood-pulse {
+  animation: hood-pulse 1.6s var(--ease-in-out) infinite;
+}
+
+@keyframes hood-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+/* A dashed ring that turns while the verdict waits for the transaction's result. */
+.hood-spin-slow {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: sb-spin 6s linear infinite;
+}
+
+/* Three dots that blink in turn. */
+.hood-blink {
+  animation: hood-blink 1.2s var(--ease-in-out) infinite;
+}
+
+.hood-blink-1 {
+  animation-delay: 0.2s;
+}
+
+.hood-blink-2 {
+  animation-delay: 0.4s;
+}
+
+@keyframes hood-blink {
+  0%,
+  100% {
+    opacity: 0.25;
+  }
+  40% {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hood-in {
+    animation: sb-fade var(--dur-base) var(--ease-out) both;
+  }
+
+  .hood-spin-slow,
+  .hood-pulse,
+  .hood-blink {
+    animation: none;
+  }
+}
+
 /* --- empty states --- */
 
 /*

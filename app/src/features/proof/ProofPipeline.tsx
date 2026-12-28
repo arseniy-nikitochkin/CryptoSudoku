@@ -1,4 +1,9 @@
-import { type SchemeInfo, schemeById } from "../../chain/index.ts";
+import {
+  MAX_COMPUTE_UNITS_PER_TRANSACTION,
+  type SchemeInfo,
+  schemeById,
+  VERIFY_STEP_COMPUTE_LIMIT,
+} from "../../chain/index.ts";
 import { cn } from "../../lib/cn.ts";
 import { formatInteger } from "../../lib/format.ts";
 import { Badge, PROOF_SYSTEM_LABELS } from "../../ui/Badge.tsx";
@@ -15,6 +20,8 @@ import {
 } from "../activity/model.ts";
 import { secondsText, stepText } from "../activity/narrator.ts";
 import { StageDots } from "../activity/StageTrack.tsx";
+import { LabLink } from "../hood/LabLink.tsx";
+import { verifyStepTopic } from "./figures.ts";
 
 /** The prover's local stages, in order (spec 8: placeholders of a stub). */
 const LOCAL = ["load-prover", "compute-witness", "prove", "serialise"] as const;
@@ -125,6 +132,7 @@ export function ProofPipeline({ op, className }: ProofPipelineProps) {
       {op.status === "running" && !finalTx && currentTx(op) === null && !proof.generated ? (
         <span className="sr-only">Proving</span>
       ) : null}
+      {scheme ? <LabLink system={scheme.system} /> : null}
     </section>
   );
 }
@@ -300,7 +308,9 @@ export function VerifySteps({ proof, scheme }: { proof: ProofView; scheme: Schem
       <header className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
         <h4 className="font-medium text-ink text-sm">
           Verify over {total} transactions
-          <span className="ml-2 font-normal text-ink-faint text-xs">placeholder compute</span>
+          <span className="ml-2 font-normal text-ink-faint text-xs">
+            placeholder compute, at most {formatInteger(VERIFY_STEP_COMPUTE_LIMIT)} each
+          </span>
         </h4>
         <span className="tabular font-mono text-ink-faint text-xs">
           {formatInteger(units)} / {formatInteger(per * total)} CU
@@ -322,6 +332,7 @@ export function VerifySteps({ proof, scheme }: { proof: ProofView; scheme: Schem
               )}
             >
               <span className="text-xs">Step {i + 1}</span>
+              <span className="text-[0.625rem] leading-tight">{verifyStepTopic(i, total)}</span>
               <span className="tabular font-mono text-[0.625rem] opacity-80">
                 {formatInteger(s?.computeUnits ?? per)} CU
               </span>
@@ -331,8 +342,11 @@ export function VerifySteps({ proof, scheme }: { proof: ProofView; scheme: Schem
         })}
       </ol>
       <p className="text-ink-muted text-xs">
-        Spec 15.4 cites 1.1 to 1.3 million compute units for a STARK after a multi-transaction
-        upload, in two examples. No reusable verifier exists; these steps are illustrative.
+        The chunks were for the proof's size; these steps assume its verification needs more compute
+        than the {formatInteger(MAX_COMPUTE_UNITS_PER_TRANSACTION)} one transaction allows. The
+        placeholder total is spec 15.7's 9.4 million, the target of Mosaic's unfinished FRI-STARK
+        verifier, not a Plonky3 figure. Two verifiers of other statements in 15.4 fit one
+        transaction after their upload. No reusable verifier exists; these steps are illustrative.
       </p>
     </section>
   );

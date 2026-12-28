@@ -5,10 +5,11 @@
  * checks. A lazy chunk: the route warms it on idle and loads it on intent.
  */
 
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import { type ModeName, maskOf, SCHEMES, schemeById } from "../../chain/index.ts";
 import { cn } from "../../lib/cn.ts";
 import { formatSol } from "../../lib/format.ts";
+import { usePreloadOnIdle } from "../../lib/preload.ts";
 import { Badge, PROOF_SYSTEM_LABELS, toneClasses } from "../../ui/Badge.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { IconCheck } from "../../ui/icons.tsx";
@@ -29,6 +30,10 @@ import {
 import { LiveNarration, NarrationLog } from "../activity/Narration.tsx";
 import { actorText, boardFailureText, chainTime, operationTitle } from "../activity/narrator.ts";
 import { type BoardValues, OperationBody } from "../activity/OperationCard.tsx";
+import { LiveTheatre } from "../hood/lazy.ts";
+import type { LiveBoard } from "../hood/model.ts";
+import { hasHoodTrack } from "../hood/registry.ts";
+import { TheatreSkeleton } from "../hood/TheatreSkeleton.tsx";
 import { ModeSwitch } from "../proof/ModeSwitch.tsx";
 import { ProveWithMenu } from "../proof/ProveWithMenu.tsx";
 import { SchemePicker } from "../proof/SchemePicker.tsx";
@@ -57,6 +62,8 @@ const noSubscribe = () => () => {};
 /** The walkthrough, with its own private simulated chain for as long as it is mounted. */
 export default function WalkthroughView() {
   const [controller, setController] = useState<Controller | null>(null);
+  // The stages under the hood of a proof run: no prover in them, so warmed while idle.
+  usePreloadOnIdle(LiveTheatre.preload);
   useEffect(() => {
     const c = new Controller();
     setController(c);
@@ -312,6 +319,13 @@ function Stage({
   const board: BoardValues | null = state.puzzle
     ? { cells: state.puzzle.submitted, givens: state.puzzle.givens }
     : null;
+  const proved: LiveBoard | null = state.puzzle
+    ? {
+        boxSide: state.puzzle.boxSide,
+        givens: state.puzzle.givens,
+        solution: state.puzzle.submitted,
+      }
+    : null;
   const newest = ops[ops.length - 1] ?? null;
   const blocked =
     step.id === "create" && proof && state.accepted.length === 0
@@ -444,7 +458,7 @@ function Stage({
         <ol aria-label="What happened" className="flex flex-col gap-8">
           {ops.map((op) => (
             <li key={op.id}>
-              <OperationLive op={op} board={board} />
+              <OperationLive op={op} board={board} proved={proved} />
             </li>
           ))}
         </ol>
@@ -546,8 +560,19 @@ function AcceptedLine({ ids }: { ids: readonly number[] }) {
 }
 
 /** One operation of a step: the narration beside its transactions and checks. */
-function OperationLive({ op, board }: { op: OperationView; board: BoardValues | null }) {
+function OperationLive({
+  op,
+  board,
+  proved,
+}: {
+  op: OperationView;
+  board: BoardValues | null;
+  proved: LiveBoard | null;
+}) {
   const hasBody = op.proof !== null || operationTxs(op).length > 0 || op.finished?.error;
+  // A proof run shows its stages under the hood (spec 8) in place of the compact pipeline.
+  const system = op.proof?.scheme != null ? (schemeById(op.proof.scheme)?.system ?? null) : null;
+  const theatre = system !== null && hasHoodTrack(system);
   return (
     <article
       aria-label={`${operationTitle(op)}, ${actorText(op)}`}
@@ -566,6 +591,11 @@ function OperationLive({ op, board }: { op: OperationView; board: BoardValues | 
           {isSettled(op) && op.status === "succeeded" ? " · settled" : ""}
         </span>
       </header>
+      {theatre ? (
+        <Suspense fallback={<TheatreSkeleton />}>
+          <LiveTheatre op={op} board={proved} className="py-2" />
+        </Suspense>
+      ) : null}
       <div
         className={cn(
           "grid gap-6",
@@ -579,7 +609,7 @@ function OperationLive({ op, board }: { op: OperationView; board: BoardValues | 
         />
         {hasBody ? (
           <div className="flex min-w-0 flex-col gap-4">
-            <OperationBody op={op} board={board} />
+            <OperationBody op={op} board={board} pipeline={!theatre} />
           </div>
         ) : null}
       </div>

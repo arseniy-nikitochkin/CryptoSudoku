@@ -80,7 +80,7 @@ import {
   TOKEN_PROGRAM_ID,
 } from "../program.ts";
 import { scheduleFrom } from "../schedule.ts";
-import { schemeById } from "../schemes.ts";
+import { schemeById, VERIFY_STEP_COMPUTE_LIMIT } from "../schemes.ts";
 import {
   createBrowserSolutionStore,
   type SolutionIdentity,
@@ -2269,8 +2269,14 @@ export class SimulatedGateway implements ChainGateway, BotHost {
             (handle) => this.uploadChunks(op, handle, buffer, proof, chunkBytes),
             (n) => ({ chunks: n }),
           );
-          await this.step(op, "verify-proof", { steps }, async (handle) => {
-            const units = Math.ceil(info.stub.verifyComputeUnits / steps);
+          // Steps follow the compute: none above the step limit (spec 8).
+          const units = Math.ceil(info.stub.verifyComputeUnits / steps);
+          const details = {
+            steps,
+            computeUnits: info.stub.verifyComputeUnits,
+            stepLimit: VERIFY_STEP_COMPUTE_LIMIT,
+          };
+          await this.step(op, "verify-proof", details, async (handle) => {
             for (let i = 0; i < steps; i++) {
               const txId = this.nextTxId(op);
               this.emit({

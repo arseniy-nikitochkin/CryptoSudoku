@@ -1,9 +1,11 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { Suspense, useState } from "react";
 import { HowFrame } from "../features/how/HowFrame.tsx";
 import { Page, PageHeader, Section } from "../layout/Page.tsx";
 import { pageHead } from "../lib/head.ts";
 import { intentHandlers, lazyWithPreload, preloadable, usePreloadOnIdle } from "../lib/preload.ts";
+import { PROOF_SYSTEM_LABELS, type ProofSystem, toneClasses } from "../ui/Badge.tsx";
+import { IconArrowRight } from "../ui/icons.tsx";
 import { Lifecycle } from "./-components/Lifecycle.tsx";
 
 /** The interactive part, in its own chunk: warmed while idle, loaded at once on intent. */
@@ -40,6 +42,22 @@ const WHERE: Array<{ place: string; parts: string[] }> = [
   },
 ];
 
+/** The Proof lab's systems (spec 15.4), each in a line. */
+const LAB_SYSTEMS: Array<{ system: ProofSystem; line: string }> = [
+  {
+    system: "groth16",
+    line: "Constraints, polynomials and three curve points, checked with one pairing check.",
+  },
+  {
+    system: "plonk",
+    line: "A gate table, five prover rounds and a transcript, checked with two pairings.",
+  },
+  {
+    system: "stark",
+    line: "An execution trace, Merkle commitments and FRI folding, checked over several transactions.",
+  },
+];
+
 /**
  * The presentation of the on-chain flow. The walkthrough runs real
  * operations on a private simulated chain once the reader starts it; until
@@ -70,6 +88,36 @@ function HowItWorks() {
           />
         )}
       </section>
+
+      <Section
+        title="Inside a zero-knowledge proof"
+        description="The Proof lab plays the stages of each proof system on a small sample board: what the prover computes in the browser and what the program checks."
+      >
+        <ul className="grid gap-px overflow-hidden rounded-lg border border-line bg-line @3xl/main:grid-cols-3">
+          {LAB_SYSTEMS.map(({ system, line }) => (
+            <li key={system} className="flex bg-canvas">
+              <Link
+                to="/lab"
+                search={system === "groth16" ? {} : { system }}
+                className="group flex flex-1 flex-col gap-3 p-6 transition-quiet hover:bg-surface"
+              >
+                <span className="flex items-center gap-2 font-medium text-ink text-sm">
+                  <span
+                    aria-hidden="true"
+                    className={`size-1.5 rounded-full ${toneClasses[system].dot}`}
+                  />
+                  How {PROOF_SYSTEM_LABELS[system]} works
+                  <IconArrowRight
+                    size={14}
+                    className="ml-auto text-ink-faint transition-transform duration-(--dur-base) group-hover:translate-x-0.5 group-hover:text-ink"
+                  />
+                </span>
+                <span className="text-ink-muted text-sm">{line}</span>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      </Section>
 
       <Section
         title="The life of a commit-reveal bounty"

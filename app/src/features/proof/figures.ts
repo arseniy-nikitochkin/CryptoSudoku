@@ -64,6 +64,20 @@ export function stubProveMs(scheme: SchemeInfo): number {
   return s.loadProverMs + s.witnessMs + s.proveMs + s.serialiseMs;
 }
 
+/**
+ * What one verification step of a chunked STARK proof checks (spec 8): the
+ * first replays the transcript and makes the grinding and out-of-domain
+ * checks, the last
+ * checks the final polynomial, and the ones between check batches of queries.
+ */
+export function verifyStepTopic(index: number, total: number): string {
+  if (total <= 1) return "The whole proof";
+  if (index === 0) return "Transcript, grinding and out-of-domain check";
+  if (index === total - 1) return "Final polynomial";
+  const batches = total - 2;
+  return batches === 1 ? "Queries" : `Queries, batch ${index} of ${batches}`;
+}
+
 /** Milliseconds as "2.7 s" or "800 ms". */
 export function msText(ms: number): string {
   if (ms < 1_000) return `${formatInteger(Math.round(ms))} ms`;
