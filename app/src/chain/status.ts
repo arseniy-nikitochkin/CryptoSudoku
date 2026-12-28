@@ -1,8 +1,9 @@
 /**
  * Status computed for the caller (spec 7.2): phase from the clock and the
  * deadlines (5.4), the creator's and the solver's next action, and the
- * warnings of spec 8. Pure functions over accounts and a `ChainClock`, shared
- * by the simulation and, later, the adapter over the SDK.
+ * warnings of spec 8. Pure functions over accounts and a `ChainClock`. The
+ * simulation uses all of them; the devnet adapter takes phases and next
+ * actions from the SDK and uses the warnings and `nextPhaseOf` only.
  *
  * Proof mode (mode 1) is a provisional preview: one deadline, stored in
  * `revealDeadline`, after which unwon prizes return (13.16); winners are paid
@@ -84,7 +85,8 @@ export function bountyPhase(bounty: BountyAccount, now: number, accountOpen = tr
   return "settlement";
 }
 
-function nextPhaseOf(
+/** The next phase change by the clock after `phase`, if one is due. */
+export function nextPhaseOf(
   bounty: BountyAccount,
   phase: BountyPhase,
   now: number,
@@ -120,6 +122,64 @@ export function assetWarnings(asset: Asset): AssetWarning[] {
   const rejected = disallowedMintExtensions(asset.extensions);
   if (rejected.length > 0)
     warnings.push({ kind: "rejected-extensions", mint: asset.mint, extensions: rejected });
+  return warnings;
+}
+
+/** The bounty warnings of spec 8: the mint's, the commit count, the same board elsewhere, the preview. */
+export function bountyWarnings(
+  b: BountyAccount,
+  asset: Asset,
+  sameBoardInCommit: readonly Address[],
+): BountyWarning[] {
+  const warnings: BountyWarning[] = [...assetWarnings(asset)];
+  if (b.mode === 0 && b.commitCount >= b.maxWinners) {
+    warnings.push({
+      kind: "commits-at-least-winners",
+      commits: b.commitCount,
+      maxWinners: b.maxWinners,
+    });
+  }
+  // Only a commit-reveal bounty has a reveal that could publish the solution.
+  if (b.mode === 0 && sameBoardInCommit.length > 0)
+    warnings.push({ kind: "same-board-in-commit", bounties: sameBoardInCommit });
+  if (b.mode === 1) warnings.push({ kind: "proof-mode-preview" });
+  return warnings;
+}
+
+/** Inputs of `solverWarnings`. */
+export interface SolverWarningsInput {
+  /** A reveal is still due: the submission is Committed and the result is open. */
+  readonly revealDue: boolean;
+  /** A stored solution matches the submission's commitment and slot. */
+  readonly stored: boolean;
+  /** Where that solution is kept. */
+  readonly storage: SolutionStorageKind | null;
+  /** This browser stores a solution for this bounty and solver, matching or not. */
+  readonly anyStored: boolean;
+  /** Commits are still open. */
+  readonly commitOpen: boolean;
+  /** The submission is Committed. */
+  readonly committed: boolean;
+  readonly sameBoardInCommit: readonly Address[];
+}
+
+/** The solver warnings of spec 8, in the order the screens show them. */
+export function solverWarnings(input: SolverWarningsInput): SolverWarning[] {
+  const warnings: SolverWarning[] = [];
+  // The stored solution and its warnings matter only while a reveal is still due.
+  if (input.revealDue) {
+    if (input.stored) {
+      warnings.push({ kind: "solution-stored-locally" });
+      if (input.storage === "memory") warnings.push({ kind: "solution-memory-only" });
+    } else if (input.anyStored && input.commitOpen) {
+      warnings.push({ kind: "solution-mismatch" });
+    } else {
+      warnings.push({ kind: "solution-missing" });
+    }
+  }
+  if (input.sameBoardInCommit.length > 0 && input.committed) {
+    warnings.push({ kind: "same-board-in-commit", bounties: input.sameBoardInCommit });
+  }
   return warnings;
 }
 
@@ -161,18 +221,7 @@ export function computeBountyStatus(input: BountyStatusInput): BountyStatus {
     creatorAction = { kind: "pay-winners", unpaid: b.winnersLen - b.claimed };
   else creatorAction = { kind: "close", refund: 0n, closesAccounts: true };
 
-  const warnings: BountyWarning[] = [...assetWarnings(input.asset)];
-  if (b.mode === 0 && b.commitCount >= b.maxWinners) {
-    warnings.push({
-      kind: "commits-at-least-winners",
-      commits: b.commitCount,
-      maxWinners: b.maxWinners,
-    });
-  }
-  // Only a commit-reveal bounty has a reveal that could publish the solution.
-  if (b.mode === 0 && input.sameBoardInCommit.length > 0)
-    warnings.push({ kind: "same-board-in-commit", bounties: input.sameBoardInCommit });
-  if (b.mode === 1) warnings.push({ kind: "proof-mode-preview" });
+  const warnings = bountyWarnings(b, input.asset, input.sameBoardInCommit);
 
   return {
     bounty: b.address,
@@ -243,7 +292,8 @@ export interface SolverStatusInput {
 export function computeSolverStatus(input: SolverStatusInput): SolverStatus {
   const { bounty, submission: sub, clock } = input;
   const now = clock.unixTimestamp;
-  const warnings: SolverWarning[] = [];
+  let revealDue = false;
+  let commitOpen = false;
   let outcome: SolverOutcome = "none";
   let next: SolverNextAction;
   let winner = false;
@@ -305,14 +355,8 @@ export function computeSolverStatus(input: SolverStatusInput): SolverStatus {
       // The stored solution and its warnings matter only while a reveal is still due, which "pending" means here.
       if (outcome === "pending") {
         solutionStored = storedMatches;
-        if (solutionStored) {
-          warnings.push({ kind: "solution-stored-locally" });
-          if (stored?.storage === "memory") warnings.push({ kind: "solution-memory-only" });
-        } else if (stored !== null && now < bounty.commitDeadline) {
-          warnings.push({ kind: "solution-mismatch" });
-        } else {
-          warnings.push({ kind: "solution-missing" });
-        }
+        revealDue = true;
+        commitOpen = now < bounty.commitDeadline;
       }
     } else if (bounty !== null) {
       if (isWinner(bounty, sub.seq)) {
@@ -365,9 +409,15 @@ export function computeSolverStatus(input: SolverStatusInput): SolverStatus {
   } else {
     next = { kind: "nothing", reason: "unknown-mode" };
   }
-  if (input.sameBoardInCommit.length > 0 && sub?.state === 1) {
-    warnings.push({ kind: "same-board-in-commit", bounties: input.sameBoardInCommit });
-  }
+  const warnings = solverWarnings({
+    revealDue,
+    stored: solutionStored,
+    storage: stored?.storage ?? null,
+    anyStored: stored !== null,
+    commitOpen,
+    committed: sub?.state === 1,
+    sameBoardInCommit: input.sameBoardInCommit,
+  });
   return {
     bounty: input.bountyAddress,
     solver: input.solver,

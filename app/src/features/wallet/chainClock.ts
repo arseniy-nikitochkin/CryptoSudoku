@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import type { ChainGateway } from "../../chain/gateway.ts";
 import type { ChainClock } from "../../chain/types.ts";
+import { getDevnetEndpoint, subscribeDevnetEndpoint } from "../devnet/endpoint.ts";
 import { subscribeNetwork, whenGatewayLoaded } from "./gateway.ts";
 
 /*
@@ -18,6 +19,7 @@ let detach: (() => void) | null = null;
 let timer: number | undefined;
 let pendingNow: number | null = null;
 let offNetwork: (() => void) | null = null;
+let offEndpoint: (() => void) | null = null;
 
 const NOTIFY_MS = 250;
 
@@ -44,6 +46,8 @@ function accept(next: ChainClock) {
 
 function attach(gateway: ChainGateway) {
   if (attached === gateway || listeners.size === 0) return;
+  // Nothing is called on a devnet gateway before the endpoint is confirmed as devnet's (spec 8).
+  if (gateway.network === "devnet" && getDevnetEndpoint().status !== "devnet") return;
   detach?.();
   attached = gateway;
   let active = true;
@@ -85,6 +89,7 @@ function subscribe(listener: () => void) {
   listeners.add(listener);
   if (listeners.size === 1) {
     offNetwork = subscribeNetwork(follow);
+    offEndpoint = subscribeDevnetEndpoint(() => whenGatewayLoaded(attach));
     whenGatewayLoaded(attach);
   }
   return () => {
@@ -92,6 +97,8 @@ function subscribe(listener: () => void) {
     if (listeners.size === 0) {
       offNetwork?.();
       offNetwork = null;
+      offEndpoint?.();
+      offEndpoint = null;
       release();
     }
   };

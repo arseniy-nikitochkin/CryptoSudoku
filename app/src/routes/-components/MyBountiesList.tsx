@@ -10,9 +10,10 @@ import {
   PreviewMark,
 } from "../../features/bounty/present.tsx";
 import { SignerGate } from "../../features/bounty/SignerGate.tsx";
-import { NotActingState } from "../../features/devnet/NotActingState.tsx";
+import { StaleNotice } from "../../features/bounty/StaleNotice.tsx";
+import { EndpointState } from "../../features/devnet/EndpointState.tsx";
+import { useEndpointProblem } from "../../features/devnet/endpoint.ts";
 import { useChainNow } from "../../features/wallet/chainClock.ts";
-import { useNetwork } from "../../features/wallet/gateway.ts";
 import { useSignerState } from "../../features/wallet/signer.ts";
 import { formatBoardSize, shortenAddress } from "../../lib/format.ts";
 import { ButtonLink } from "../../ui/Button.tsx";
@@ -73,10 +74,10 @@ function Row({ view }: { view: BountyView }) {
 export function MyBountiesList() {
   const { signer, restored } = useSignerState();
   const query = useMyBounties(signer?.address ?? null);
-  const network = useNetwork();
-  if (network === "devnet") return <NotActingState name="my-bounties" what="Your bounties" />;
+  const endpointProblem = useEndpointProblem();
+  if (endpointProblem !== null) return <EndpointState name="my-bounties" />;
   if (restored && !signer) return <SignerGate action="see the bounties you created" fill />;
-  if (query.error) {
+  if (query.error && query.data === undefined) {
     return (
       <ErrorState
         name="my-bounties"
@@ -97,28 +98,34 @@ export function MyBountiesList() {
   }
   if (query.data.length === 0) {
     return (
-      <EmptyState
-        name="my-bounties"
-        figure="box"
-        title="You have not created a bounty yet"
-        actions={
-          <ButtonLink to="/create" variant="primary">
-            Create a bounty
-          </ButtonLink>
-        }
-      >
-        <p>
-          Set a puzzle, fund the prize and choose how many solvers share it. Your bounties show here
-          with their phase, and the button to pay out or close each one.
-        </p>
-      </EmptyState>
+      <>
+        <StaleNotice error={query.error} onRetry={query.retry} />
+        <EmptyState
+          name="my-bounties"
+          figure="box"
+          title="You have not created a bounty yet"
+          actions={
+            <ButtonLink to="/create" variant="primary">
+              Create a bounty
+            </ButtonLink>
+          }
+        >
+          <p>
+            Set a puzzle, fund the prize and choose how many solvers share it. Your bounties show
+            here with their phase, and the button to pay out or close each one.
+          </p>
+        </EmptyState>
+      </>
     );
   }
   return (
-    <MineTable columns={COLUMNS}>
-      {query.data.map((view) => (
-        <Row key={view.account.address} view={view} />
-      ))}
-    </MineTable>
+    <>
+      <StaleNotice error={query.error} onRetry={query.retry} />
+      <MineTable columns={COLUMNS}>
+        {query.data.map((view) => (
+          <Row key={view.account.address} view={view} />
+        ))}
+      </MineTable>
+    </>
   );
 }

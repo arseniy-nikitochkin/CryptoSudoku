@@ -1,0 +1,466 @@
+/**
+ * The SDK's progress reports (spec 7.2 "Progress") as chain events (spec 8
+ * "Showing what happens on-chain", `events.ts`), for one operation.
+ *
+ * - "signed": `tx.signed` with the signing's number as the attempt. The first
+ *   signature of a transaction waits until the transport sends it, and is
+ *   preceded by `tx.built`, read from the message bytes sent (no
+ *   `tx.built` when the message names an instruction the catalogue does not
+ *   know, or when it never reached the transport). A second
+ *   signature after an expiry is also `tx.resent` with the new attempt, its
+ *   fee and no slot (a real network gives a block height, never shown as a
+ *   slot), and takes the place of that attempt's `tx.sent`.
+ * - "sent": `tx.sent`. An unchanged resend ("resent") is no new attempt and
+ *   gives no event.
+ * - "processed", "confirmed", "finalized": the stages, with the landed slot.
+ * - "expired": `tx.expired`, with no slot.
+ * - "failed": held until it is known to be final. The SDK signs again after a
+ *   failure only when the compute limit ran out (it doubles the limit once):
+ *   a new "signed" for the same transaction drops the held failure. Any
+ *   report of another transaction, the outcome, or the end of the action
+ *   makes it final: the checks its error maps to, as `inferred-fail`, then
+ *   `tx.failed`.
+ * - A transaction confirmed without a failure: every check of each of this
+ *   program's instructions in the sent message, as `inferred-pass`, then
+ *   `tx.confirmed`. A landed `reveal-and-claim` covers both instructions.
+ *   The SDK reports a landed error right after the status that shows it,
+ *   before any timer runs, so success is decided on a timer or at the end.
+ *
+ * `tx.finalized` may come after `operation.finished`.
+ */
+
+import type { Address } from "@solana/kit";
+import type { ProgressReport } from "@sudoku-bounty/sdk";
+import type { ChainErrorDetail } from "../errors.ts";
+import type { ChainEventInput, InstructionSummary } from "../events.ts";
+import { INSTRUCTIONS, MAX_TRANSACTION_SIZE } from "../program.ts";
+import { type MessageInstruction, nameInstruction, summarizeInstruction } from "./message.ts";
+import type { SentMessage } from "./transport.ts";
+
+type Failed = Extract<ProgressReport, { type: "failed" }>;
+type Signed = Extract<ProgressReport, { type: "signed" }>;
+
+/**
+ * What became of the transactions an operation sent, for an error whose text
+ * says that nothing was sent (`after-send.ts`).
+ * - "none": nothing reached the transport, or every version that did was
+ *   refused by its simulation, so nothing reached the chain;
+ * - "landed": a version landed;
+ * - "open": a version was sent and is not known to have expired;
+ * - "expired": every version sent expired or was refused by its simulation,
+ *   and at least one expired; `txId` is the transaction of the last one that
+ *   expired, `attempts` the versions of it that were sent.
+ */
+export type SentFate =
+  | { readonly kind: "none" }
+  | { readonly kind: "landed" }
+  | { readonly kind: "failed"; readonly txId: string; readonly attempts: number }
+  | { readonly kind: "open" }
+  | { readonly kind: "expired"; readonly txId: string; readonly attempts: number };
+
+/** What the mapper needs from the gateway. */
+export interface ProgressContext {
+  readonly operationId: string;
+  readonly program: Address;
+  emit(event: ChainEventInput): void;
+  instructionsOf(signature: string): readonly MessageInstruction[] | null;
+  /** A transaction the transport sent, read from its message. */
+  sentOf(signature: string): SentMessage | null;
+  /** Hears each signature as the transport sends its transaction. */
+  onSend(listener: (signature: string) => void): () => void;
+  /** The error of a failure report. */
+  failureDetail(report: Failed, slot: number | null): ChainErrorDetail;
+}
+
+interface TxState {
+  readonly txId: string;
+  attempt: number;
+  signature: string;
+  fee: bigint;
+  computeUnits: number | null;
+  landedSlot: number | null;
+  /** The last attempt expired: the next signature is a resend. */
+  expired: boolean;
+  /** This attempt was shown as `tx.resent`, so its "sent" gives nothing. */
+  resent: boolean;
+  failure: Failed | null;
+  /** A first signature whose `tx.signed` waits for the send, to follow `tx.built`. */
+  held: Signed | null;
+  confirmed: number | null;
+  finalized: number | null;
+  confirmedShown: boolean;
+  finalizedShown: boolean;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
+/** Maps one operation's progress reports. */
+export class ProgressMapper {
+  private readonly txs = new Map<string, TxState>();
+  private readonly bySignature = new Map<string, string>();
+  private last: string | null = null;
+  /** Signatures known not to land: expired, or refused by their simulation. */
+  private readonly dead = new Map<string, "expired" | "refused">();
+  /** Signatures confirmed on the chain: "ok", or "failed" when the transaction ended with an error. */
+  private readonly landed = new Map<string, "ok" | "failed">();
+  private readonly context: ProgressContext;
+  private offSend: (() => void) | null;
+
+  constructor(context: ProgressContext) {
+    this.context = context;
+    this.offSend = context.onSend((signature) => {
+      for (const tx of this.txs.values()) {
+        if (tx.held?.signature === signature) this.release(tx, true);
+      }
+    });
+  }
+
+  /** The SDK's `onProgress`. */
+  readonly onProgress = (report: ProgressReport): void => {
+    try {
+      this.handle(report);
+    } catch (error) {
+      console.error("progress mapping failed", error);
+    }
+  };
+
+  /** The transaction of a signature, or the last one when none is given. */
+  txIdOf(signature: string | null): string | null {
+    return signature === null ? this.last : (this.bySignature.get(signature) ?? this.last);
+  }
+
+  /** Signatures made for a transaction. */
+  attemptsOf(txId: string | null): number {
+    return txId === null ? 0 : (this.txs.get(txId)?.attempt ?? 0);
+  }
+
+  /** True once anything was signed. */
+  get signed(): boolean {
+    return this.bySignature.size > 0;
+  }
+
+  /** Every signature made in this operation, in order. */
+  get signatures(): string[] {
+    return [...this.bySignature.keys()];
+  }
+
+  /** What became of the signatures of this operation that reached the transport. */
+  sentFate(): SentFate {
+    if ([...this.landed.values()].includes("ok")) return { kind: "landed" };
+    // `instructionsOf` is null only for a signature the transport never sent.
+    const sent = this.signatures.filter((s) => this.context.instructionsOf(s) !== null);
+    if (sent.some((s) => !this.dead.has(s) && !this.landed.has(s))) return { kind: "open" };
+    const counted = (signature: string) => {
+      const txId = this.bySignature.get(signature) ?? signature;
+      return { txId, attempts: sent.filter((s) => this.bySignature.get(s) === txId).length };
+    };
+    const failed = sent.filter((s) => this.landed.get(s) === "failed").at(-1);
+    if (failed !== undefined) return { kind: "failed", ...counted(sent.at(-1) ?? failed) };
+    const expired = sent.filter((s) => this.dead.get(s) === "expired");
+    const last = expired.at(-1);
+    if (last === undefined) return { kind: "none" };
+    return { kind: "expired", ...counted(last) };
+  }
+
+  /** Ends the operation's transactions: every held failure is final, every held confirmation shown. */
+  flush(): void {
+    this.offSend?.();
+    this.offSend = null;
+    for (const tx of this.txs.values()) {
+      this.release(tx, false);
+      this.settle(tx);
+    }
+  }
+
+  /** Shows a held first signature: `tx.built` when asked and the sent message is known, then `tx.signed`. */
+  private release(tx: TxState, built: boolean): void {
+    const report = tx.held;
+    if (report === null) return;
+    tx.held = null;
+    const operationId = this.context.operationId;
+    const sent = built ? this.context.sentOf(report.signature) : null;
+    const instructions =
+      sent?.instructions.map((ix) => summarizeInstruction(ix, this.context.program)) ?? [];
+    if (sent !== null && instructions.every((ix): ix is InstructionSummary => ix !== null)) {
+      this.emit({
+        type: "tx.built",
+        operationId,
+        txId: tx.txId,
+        label: report.label,
+        attempt: report.signing,
+        instructions,
+        accountCount: sent.accounts,
+        signatureCount: sent.signers,
+        sizeBytes: sent.sizeBytes,
+        maxSizeBytes: MAX_TRANSACTION_SIZE,
+        computeUnitLimit: report.computeUnitLimit,
+        priorityFeeMicroLamports: Number(report.priceMicroLamports),
+        feeLamports: report.feeLamports,
+        feePayer: report.feePayer,
+        lastValidSlot: null,
+      });
+    }
+    this.emit({
+      type: "tx.signed",
+      operationId,
+      txId: tx.txId,
+      attempt: report.signing,
+      signature: report.signature,
+    });
+  }
+
+  private emit(event: ChainEventInput): void {
+    this.context.emit(event);
+  }
+
+  private state(txId: string): TxState {
+    let tx = this.txs.get(txId);
+    if (!tx) {
+      tx = {
+        txId,
+        attempt: 0,
+        signature: "",
+        fee: 0n,
+        computeUnits: null,
+        landedSlot: null,
+        expired: false,
+        resent: false,
+        failure: null,
+        held: null,
+        confirmed: null,
+        finalized: null,
+        confirmedShown: false,
+        finalizedShown: false,
+        timer: null,
+      };
+      this.txs.set(txId, tx);
+    }
+    return tx;
+  }
+
+  private handle(report: ProgressReport): void {
+    if (report.type === "outcome") {
+      this.flush();
+      return;
+    }
+    // A signature not sent by the time of its transaction's next report never reached the transport.
+    const known = this.txs.get(report.txId);
+    if (known) this.release(known, false);
+    // A report of another transaction: the earlier ones' failures are final.
+    for (const other of this.txs.values()) {
+      if (other.txId !== report.txId && other.failure !== null) this.settle(other);
+    }
+    const tx = this.state(report.txId);
+    const operationId = this.context.operationId;
+    const txId = tx.txId;
+    switch (report.type) {
+      case "signed": {
+        const afterFailure = tx.failure !== null;
+        // Signed again after a failure: that failure was not the end.
+        tx.failure = null;
+        tx.confirmed = null;
+        tx.finalized = null;
+        tx.landedSlot = null;
+        tx.computeUnits = null;
+        tx.attempt = report.signing;
+        tx.signature = report.signature;
+        tx.fee = report.feeLamports;
+        this.bySignature.set(report.signature, txId);
+        this.last = txId;
+        const attempt = report.signing;
+        if (attempt === 1) {
+          tx.held = report;
+          tx.resent = false;
+          tx.expired = false;
+          return;
+        }
+        this.emit({ type: "tx.signed", operationId, txId, attempt, signature: report.signature });
+        tx.resent = attempt > 1 && (tx.expired || !afterFailure);
+        if (tx.resent) {
+          this.emit({
+            type: "tx.resent",
+            operationId,
+            txId,
+            attempt,
+            signature: report.signature,
+            priorityFeeMicroLamports: Number(report.priceMicroLamports),
+            feeLamports: report.feeLamports,
+            lastValidSlot: null,
+            reason: "expired",
+          });
+        }
+        tx.expired = false;
+        return;
+      }
+      case "sent":
+        if (tx.resent) return;
+        this.emit({
+          type: "tx.sent",
+          operationId,
+          txId,
+          attempt: Math.max(1, tx.attempt),
+          signature: report.signature,
+          preflight: report.preflight,
+        });
+        return;
+      case "resent":
+        return;
+      case "processed": {
+        // Not a landing yet: a processed transaction can still be dropped.
+        tx.landedSlot = Number(report.slot);
+        if (report.computeUnitsConsumed !== undefined) {
+          tx.computeUnits = Number(report.computeUnitsConsumed);
+        }
+        this.emit({
+          type: "tx.processed",
+          operationId,
+          txId,
+          signature: report.signature,
+          landedSlot: tx.landedSlot,
+          computeUnits: tx.computeUnits,
+          feeLamports: tx.fee,
+        });
+        return;
+      }
+      case "confirmed":
+        if (!this.landed.has(report.signature)) this.landed.set(report.signature, "ok");
+        tx.landedSlot = Number(report.slot);
+        tx.confirmed = tx.landedSlot;
+        if (tx.timer === null) {
+          tx.timer = setTimeout(() => {
+            tx.timer = null;
+            if (tx.failure === null) this.settle(tx);
+          }, 0);
+        }
+        return;
+      case "finalized":
+        if (!this.landed.has(report.signature)) this.landed.set(report.signature, "ok");
+        if (tx.confirmedShown) {
+          this.showFinalized(tx, Number(report.slot));
+        } else {
+          tx.finalized = Number(report.slot);
+        }
+        return;
+      case "expired":
+        this.dead.set(report.signature, "expired");
+        tx.expired = true;
+        this.emit({
+          type: "tx.expired",
+          operationId,
+          txId,
+          attempt: Math.max(1, tx.attempt),
+          signature: report.signature,
+          lastValidSlot: null,
+        });
+        return;
+      case "failed":
+        if (report.signature !== null) {
+          if (report.landed) this.landed.set(report.signature, "failed");
+          else if (report.stage === "preflight") this.dead.set(report.signature, "refused");
+        }
+        tx.failure = report;
+        if (report.signature !== null) this.bySignature.set(report.signature, txId);
+        this.last = txId;
+        return;
+    }
+  }
+
+  /** Shows what is held for `tx`: a final failure, or a confirmation without one. */
+  private settle(tx: TxState): void {
+    if (tx.timer !== null) {
+      clearTimeout(tx.timer);
+      tx.timer = null;
+    }
+    const operationId = this.context.operationId;
+    const failure = tx.failure;
+    if (failure !== null) {
+      tx.failure = null;
+      const landedSlot = failure.landed ? tx.landedSlot : null;
+      const error = this.context.failureDetail(failure, landedSlot);
+      this.failedChecks(tx, failure, error);
+      this.emit({
+        type: "tx.failed",
+        operationId,
+        txId: tx.txId,
+        signature: failure.signature,
+        landedSlot,
+        landed: failure.landed,
+        stage: failure.stage,
+        error,
+        computeUnits: failure.landed ? tx.computeUnits : null,
+        feeLamports: failure.landed ? tx.fee : 0n,
+      });
+    } else if (tx.confirmed !== null && !tx.confirmedShown) {
+      this.passedChecks(tx);
+    }
+    if (tx.confirmed !== null && !tx.confirmedShown) {
+      tx.confirmedShown = true;
+      this.emit({
+        type: "tx.confirmed",
+        operationId,
+        txId: tx.txId,
+        signature: tx.signature,
+        landedSlot: tx.confirmed,
+      });
+    }
+    if (tx.confirmedShown && tx.finalized !== null) this.showFinalized(tx, tx.finalized);
+  }
+
+  private showFinalized(tx: TxState, slot: number): void {
+    if (tx.finalizedShown) return;
+    tx.finalizedShown = true;
+    tx.finalized = null;
+    this.emit({
+      type: "tx.finalized",
+      operationId: this.context.operationId,
+      txId: tx.txId,
+      signature: tx.signature,
+      landedSlot: slot,
+    });
+  }
+
+  /** Every check of each of this program's instructions, inferred from success. */
+  private passedChecks(tx: TxState): void {
+    const instructions = this.context.instructionsOf(tx.signature) ?? [];
+    instructions.forEach((instruction, instructionIndex) => {
+      const named = nameInstruction(instruction, this.context.program);
+      if (!named?.own) return;
+      for (const check of INSTRUCTIONS[named.name].checks) {
+        this.emit({
+          type: "check",
+          operationId: this.context.operationId,
+          txId: tx.txId,
+          run: "execution",
+          instructionIndex,
+          instruction: named.name,
+          checkId: check.id,
+          kind: check.kind,
+          status: "inferred-pass",
+          error: null,
+        });
+      }
+    });
+  }
+
+  /** The checks a failure's error maps to, inferred from it. */
+  private failedChecks(tx: TxState, failure: Failed, error: ChainErrorDetail): void {
+    if (error.kind !== "program" || error.checkId === null) return;
+    const instruction = error.instruction;
+    if (!(instruction in INSTRUCTIONS)) return;
+    const name = instruction as keyof typeof INSTRUCTIONS;
+    for (const check of INSTRUCTIONS[name].checks) {
+      if (check.error !== error.error && !check.otherErrors.includes(error.error)) continue;
+      this.emit({
+        type: "check",
+        operationId: this.context.operationId,
+        txId: tx.txId,
+        run: failure.stage === "preflight" ? "preflight" : "execution",
+        instructionIndex: error.instructionIndex,
+        instruction: name,
+        checkId: check.id,
+        kind: check.kind,
+        status: "inferred-fail",
+        error: error.error,
+      });
+    }
+  }
+}

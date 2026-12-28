@@ -270,9 +270,9 @@ const PREFIX = "sudoku-bounty/solution/v2/";
 /** The earlier format: one entry per bounty and solver. Read, and deleted, but never written. */
 const LEGACY_PREFIX = "sudoku-bounty/solution/v1/";
 
-/** Asks once per page that the browser keep this origin's storage (spec 8). */
+/** Asks once per page that the browser keep this origin's storage (spec 8). The devnet adapter asks through it too. */
 let persistAsked = false;
-function askToPersist(): void {
+export function askToPersist(): void {
   if (persistAsked) return;
   persistAsked = true;
   try {

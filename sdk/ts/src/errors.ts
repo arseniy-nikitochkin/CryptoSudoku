@@ -418,7 +418,7 @@ export class ReplaceRequiredError extends SudokuBountyError {
   constructor(existingCommitment: Uint8Array, seq: number) {
     super(
       "replace-required",
-      "This solver already has a different solution committed on this bounty. Committing again replaces it and takes a later sequence number. Pass replace: true to do that.",
+      "This solver already has a different solution committed on this bounty. Committing again replaces it and takes a later sequence number. Pass its commitment as replace to do that, or replace: true for any.",
     );
     this.existingCommitment = existingCommitment;
     this.seq = seq;

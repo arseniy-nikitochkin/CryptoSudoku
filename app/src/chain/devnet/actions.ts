@@ -1,0 +1,672 @@
+/**
+ * The devnet gateway's actions over the SDK (spec 8 "Devnet").
+ *
+ * Every action: the genesis gate; the Kit signer of the account it was
+ * started with, bound to that account's SDK client right before each SDK call;
+ * its locks; the SDK's progress as events; its error as a `ChainError`. An
+ * action whose outcome is unknown finishes with outcome "unknown", never
+ * "cancelled" and never "failed".
+ *
+ * Locks, across the tabs of this browser (`locks.ts`):
+ * - a create per creator: another create is refused with "create-pending";
+ * - a commit per account and bounty: another is refused with "commit-pending";
+ * - every action of one account on one bounty, a commit included, in the
+ *   order the actions were called ("Order").
+ */
+
+import type { Address, TransactionSigner } from "@solana/kit";
+import {
+  Board,
+  BountyExistsError,
+  InvalidAccountError,
+  type ProgressReport,
+  type BountyStatus as SdkStatus,
+  type SudokuBountyApi,
+  WrongPhaseError,
+} from "@sudoku-bounty/sdk";
+import { findBountyAddress, findSubmissionAddress } from "../addresses.ts";
+import { ChainError, NotWiredError } from "../errors.ts";
+import type { ChainEventInput, EventParams, OperationKind } from "../events.ts";
+import type {
+  ActionOptions,
+  ActionResult,
+  ClaimResult,
+  CloseBountyResult,
+  CloseSubmissionResult,
+  CommitResult,
+  CreateBountyInput,
+  CreateBountyOptions,
+  CreateBountyResult,
+  CreateRecorded,
+  RevealResult,
+} from "../gateway.ts";
+import { withLockIfFree, withQueuedLock } from "../locks.ts";
+import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "../program.ts";
+import { askToPersist } from "../solution-store.ts";
+import type { Signer } from "../types.ts";
+import { afterSend } from "./after-send.ts";
+import { type ErrorContext, failureDetail, toChainError } from "./error-map.ts";
+import { ProgressMapper } from "./progress.ts";
+import type { DevnetReads } from "./reads.ts";
+import type { DevnetSession } from "./session.ts";
+import { KitSigners } from "./signer.ts";
+import type { Tokens } from "./tokens.ts";
+
+/** What the actions need from the gateway. */
+export interface ActionDeps {
+  readonly session: DevnetSession;
+  readonly reads: DevnetReads;
+  readonly tokens: Tokens;
+  /** Aborts when the gateway is disposed. */
+  readonly signal: AbortSignal;
+  gate(): Promise<void>;
+  emit(event: ChainEventInput): void;
+  /** The latest slot the gateway read. */
+  latestSlot(): number;
+}
+
+/** What an action's body is given. */
+interface Body {
+  readonly operationId: string;
+  /** The account's SDK client with the action's signer bound: call it in the same step as the SDK call. */
+  sdk(): SudokuBountyApi;
+  readonly onProgress: (report: ProgressReport) => void;
+  readonly signal: AbortSignal;
+  /** Names the bounty a create is making, for an outcome that becomes unknown. */
+  target(bounty: Address): void;
+}
+
+/** What an action is, for its events and its errors. */
+interface Described {
+  readonly kind: OperationKind;
+  readonly bounty: Address | null;
+  /** The mint of a create, for naming a token program's error. */
+  readonly mint?: Address;
+}
+
+interface Run<R> extends Described {
+  readonly options: ActionOptions;
+  readonly params: EventParams;
+  readonly locks: (signer: Address, run: () => Promise<R>, signal: AbortSignal) => Promise<R>;
+  body(body: Body): Promise<R>;
+  /** Results for `operation.finished`. */
+  summary(result: R): EventParams;
+}
+
+function randomId(): string {
+  const bytes = new Uint8Array(4);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function randomU64(): bigint {
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  return new DataView(bytes.buffer).getBigUint64(0, true);
+}
+
+function anySignal(signals: readonly (AbortSignal | undefined)[]): AbortSignal {
+  const present = signals.filter((s): s is AbortSignal => s !== undefined);
+  if (typeof AbortSignal.any === "function") return AbortSignal.any(present);
+  const controller = new AbortController();
+  for (const s of present) {
+    if (s.aborted) controller.abort(s.reason);
+    else s.addEventListener("abort", () => controller.abort(s.reason), { once: true });
+  }
+  return controller.signal;
+}
+
+const lockName = (what: string, ...parts: string[]) =>
+  `sudoku-bounty/devnet/${what}/${parts.join("/")}`;
+
+/** The actions of one devnet gateway. */
+export class DevnetActions {
+  private opSeq = 0;
+  private readonly acting = new Map<Address, number>();
+  private readonly deps: ActionDeps;
+  private readonly signers: KitSigners;
+
+  constructor(deps: ActionDeps) {
+    this.deps = deps;
+    this.signers = new KitSigners(deps.session.program, this.isActing);
+  }
+
+  /** Whether an action of this gateway is running for `address` (the demo key's check). */
+  readonly isActing = (address: Address): boolean => (this.acting.get(address) ?? 0) > 0;
+
+  private base(
+    operationId: string,
+    signatures: readonly string[],
+    slot: bigint | null,
+  ): ActionResult {
+    return {
+      operationId,
+      signatures: [...signatures],
+      slot: slot === null ? this.deps.latestSlot() : Number(slot),
+      simulated: false,
+    };
+  }
+
+  /** Where a bounty's asset and token program come from, when the bounty was read. */
+  private known(bounty: Address | null): SdkStatus | null {
+    return bounty === null ? null : this.deps.reads.peek(bounty);
+  }
+
+  private async errorContext(
+    run: Described,
+    signer: Address,
+    mapper: ProgressMapper | null,
+  ): Promise<ErrorContext> {
+    const { session } = this.deps;
+    const status = this.known(run.bounty);
+    let asset: "sol" | "token" | null = null;
+    let tokenProgram: Address | null = null;
+    if (status !== null) {
+      asset = status.account.asset === 0 ? "sol" : "token";
+      if (status.account.asset !== 0) {
+        tokenProgram = status.account.asset === 1 ? TOKEN_PROGRAM_ID : TOKEN_2022_PROGRAM_ID;
+      }
+    } else if (run.kind === "create-bounty") {
+      asset = run.mint === undefined ? "sol" : "token";
+      if (run.mint !== undefined) {
+        const mint = await this.deps.tokens.peek(run.mint)?.catch(() => null);
+        tokenProgram = mint?.tokenProgram ?? null;
+      }
+    }
+    const submission =
+      run.bounty === null
+        ? null
+        : (await findSubmissionAddress(run.bounty, signer, session.program)).address;
+    return {
+      action: run.kind,
+      program: session.program,
+      signer,
+      bounty: run.bounty,
+      submission,
+      asset,
+      tokenProgram,
+      txIdOf: (signature) => mapper?.txIdOf(signature) ?? null,
+      attemptsOf: (txId) => mapper?.attemptsOf(txId) ?? 0,
+      instructionsOf: (signature) => session.observed.instructionsOf(signature),
+    };
+  }
+
+  private async run<R>(run: Run<R>): Promise<R> {
+    const { deps } = this;
+    const signer: Signer = run.options.signer;
+    const operationId = `op-${++this.opSeq}-${randomId()}`;
+    deps.emit({
+      type: "operation.started",
+      operationId,
+      operation: {
+        id: operationId,
+        kind: run.kind,
+        actor: {
+          address: signer.address,
+          role: "user",
+          signerKind: signer.kind,
+          name: signer.label,
+        },
+        bounty: run.bounty,
+        scheme: null,
+        params: run.params,
+      },
+    });
+    let mapper: ProgressMapper | null = null;
+    let target = run.bounty;
+    const finish = (
+      outcome: "succeeded" | "failed" | "cancelled" | "unknown",
+      error: ChainError | null,
+      result: EventParams | null,
+    ) => {
+      // Screens read again on `operation.finished`: what they read must be new.
+      deps.reads.invalidate();
+      this.prune(run.bounty, signer.address);
+      deps.emit({
+        type: "operation.finished",
+        operationId,
+        kind: run.kind,
+        outcome,
+        error: error?.detail ?? null,
+        result,
+      });
+    };
+    try {
+      if (deps.signal.aborted) throw new ChainError({ kind: "cancelled" });
+      const kit: TransactionSigner = this.signers.for(signer);
+      await deps.gate();
+      const signal = anySignal([run.options.signal, deps.signal]);
+      const result = await run.locks(
+        signer.address,
+        async () => {
+          signal.throwIfAborted();
+          this.acting.set(signer.address, (this.acting.get(signer.address) ?? 0) + 1);
+          const current = new ProgressMapper({
+            operationId,
+            program: deps.session.program,
+            emit: deps.emit,
+            instructionsOf: (signature) => deps.session.observed.instructionsOf(signature),
+            sentOf: (signature) => deps.session.observed.sentOf(signature),
+            onSend: (listener) => deps.session.observed.onSend(listener),
+            failureDetail: (report, slot) =>
+              failureDetail(
+                report.error,
+                {
+                  txId: report.txId,
+                  signature: report.signature,
+                  landed: report.landed,
+                  stage: report.stage,
+                  slot,
+                  message: report.message,
+                },
+                this.mapperContext(current, run, signer.address),
+              ),
+          });
+          mapper = current;
+          try {
+            return await run.body({
+              operationId,
+              sdk: () => deps.session.bind(signer.address, kit),
+              onProgress: current.onProgress,
+              signal,
+              target: (bounty) => {
+                target = bounty;
+              },
+            });
+          } finally {
+            const left = (this.acting.get(signer.address) ?? 1) - 1;
+            if (left > 0) this.acting.set(signer.address, left);
+            else this.acting.delete(signer.address);
+            current.flush();
+          }
+        },
+        signal,
+      );
+      finish("succeeded", null, run.summary(result));
+      return result;
+    } catch (error) {
+      let chainError = toChainError(error, await this.errorContext(run, signer.address, mapper));
+      // Stopped after something was signed (dispose, the drain limit, the
+      // caller's signal), or a "nothing was sent" error after a send.
+      const ran = mapper as ProgressMapper | null;
+      const shown = afterSend(chainError.detail, {
+        action: run.kind,
+        signatures: ran?.signatures ?? [],
+        fate: ran?.sentFate() ?? { kind: "none" },
+        phaseOver: error instanceof WrongPhaseError,
+        bounty: target,
+      });
+      if (shown !== chainError.detail) chainError = new ChainError(shown);
+      const kind = chainError.detail.kind;
+      finish(
+        kind === "outcome-unknown" ? "unknown" : kind === "cancelled" ? "cancelled" : "failed",
+        chainError,
+        null,
+      );
+      throw chainError;
+    }
+  }
+
+  /** The error context a failure report is mapped with, while the action runs. */
+  private mapperContext(mapper: ProgressMapper, run: Described, signer: Address): ErrorContext {
+    const status = this.known(run.bounty);
+    const asset = status?.account.asset;
+    return {
+      action: run.kind,
+      program: this.deps.session.program,
+      signer,
+      bounty: run.bounty,
+      submission: null,
+      asset:
+        asset === undefined
+          ? run.kind === "create-bounty"
+            ? run.mint
+              ? "token"
+              : "sol"
+            : null
+          : asset === 0
+            ? "sol"
+            : "token",
+      tokenProgram: asset === 1 ? TOKEN_PROGRAM_ID : asset === 2 ? TOKEN_2022_PROGRAM_ID : null,
+      txIdOf: (signature) => mapper.txIdOf(signature),
+      attemptsOf: (txId) => mapper.attemptsOf(txId),
+      instructionsOf: (signature) => this.deps.session.observed.instructionsOf(signature),
+    };
+  }
+
+  /** Deletes stored solutions the spec allows deleting, in the background (spec 8 "Stored solutions"). */
+  private prune(bounty: Address | null, solver: Address): void {
+    const filter = bounty === null ? { solver } : { bounty, solver };
+    this.deps
+      .gate()
+      .then(() => this.deps.session.reader.pruneSolutions(filter))
+      .catch(() => {
+        // Kept: pruning is tried again after the next action.
+      });
+  }
+
+  private ordered<R>(bounty: Address) {
+    return (signer: Address, run: () => Promise<R>, signal: AbortSignal) =>
+      withQueuedLock(lockName("order", bounty, signer), run, signal);
+  }
+
+  // ---------------------------------------------------------------- create
+
+  createBounty(
+    input: CreateBountyInput,
+    options: CreateBountyOptions,
+  ): Promise<CreateBountyResult> {
+    const schedule = input.schedule;
+    if (input.mode === "proof" || "expiresIn" in schedule || "expiry" in schedule) {
+      return Promise.reject(new NotWiredError("createBounty"));
+    }
+    const prize = input.prize;
+    const mint = "mint" in prize ? prize.mint : undefined;
+    return this.run<CreateBountyResult>({
+      kind: "create-bounty",
+      options,
+      bounty: null,
+      ...(mint !== undefined ? { mint } : {}),
+      params: {
+        boxSide: input.boxSide,
+        maxWinners: input.winners,
+        prizePerWinner: prize.perWinner,
+        asset: mint ?? "SOL",
+      },
+      locks: (creator, run) =>
+        withLockIfFree(
+          lockName("create", creator),
+          run,
+          () => new ChainError({ kind: "create-pending", creator }),
+        ),
+      body: async ({ operationId, sdk, onProgress, signal, target }) => {
+        const creator = options.signer.address;
+        const { session } = this.deps;
+        // The screens hear where the id is kept before the wallet is asked; when
+        // they refuse, nothing is signed and the record stays.
+        const recorded = async (record: CreateRecorded) => {
+          try {
+            await options.onRecorded?.(record);
+          } catch {
+            throw new ChainError({ kind: "cancelled" });
+          }
+          signal.throwIfAborted();
+        };
+        const board = Board.fromCells(input.givens, input.boxSide);
+        const sdkSchedule =
+          "commitFor" in schedule
+            ? { commitFor: schedule.commitFor, revealFor: schedule.revealFor }
+            : { commitDeadline: schedule.commitDeadline, revealDeadline: schedule.revealDeadline };
+        const kept = session.creates.get(creator);
+        let id: bigint;
+        let bounty: Address;
+        if (kept !== null) {
+          // Every create of this creator uses the recorded id while the record is left.
+          id = kept.record.id;
+          bounty = kept.record.bounty;
+          target(bounty);
+          if (await this.bountyIsThere(bounty, signal)) {
+            session.creates.remove(creator, bounty);
+            throw new ChainError({ kind: "bounty-exists", bounty, signature: null, landed: false });
+          }
+          await recorded({ storage: kept.storage, bounty, id });
+        } else {
+          id = input.id ?? randomU64();
+          bounty = (await findBountyAddress(creator, id, session.program)).address;
+          target(bounty);
+          const storage = session.creates.put({ creator, id, bounty });
+          await recorded({ storage, bounty, id });
+        }
+        try {
+          const result = await sdk().createBounty(
+            {
+              board,
+              prize:
+                mint === undefined
+                  ? { asset: "SOL", perWinner: prize.perWinner }
+                  : { mint, perWinner: prize.perWinner },
+              winners: input.winners,
+              schedule: sdkSchedule,
+              id,
+            },
+            { onProgress, signal },
+          );
+          // `createBounty` resolves with this: the person is told.
+          session.creates.remove(creator, result.bounty);
+          this.deps.reads.noteLanded(result.bounty, result.slot);
+          return {
+            ...this.base(operationId, result.signatures, result.slot),
+            bounty: result.bounty,
+            id: result.id,
+            commitDeadline: result.commitDeadline,
+            revealDeadline: result.revealDeadline,
+          };
+        } catch (error) {
+          // "bounty-exists" tells the person; no failure removes the record.
+          if (error instanceof BountyExistsError) session.creates.remove(creator, error.bounty);
+          throw error;
+        }
+      },
+      summary: (r) => ({
+        bounty: r.bounty,
+        id: r.id,
+        commitDeadline: r.commitDeadline,
+        revealDeadline: r.revealDeadline,
+      }),
+    });
+  }
+
+  /**
+   * Whether a Bounty is at the recorded address. Unreadable: the error, and
+   * nothing is sent. Any account of this program there counts as a Bounty.
+   */
+  private async bountyIsThere(bounty: Address, signal: AbortSignal): Promise<boolean> {
+    try {
+      await this.deps.session.reader.getStatus(bounty, { signal });
+      return true;
+    } catch (error) {
+      if (error instanceof InvalidAccountError && error.address === bounty) {
+        return error.reason !== "not-found" && error.reason !== "wrong-owner";
+      }
+      throw error;
+    }
+  }
+
+  // ---------------------------------------------------------------- commit
+
+  commit(
+    input: {
+      readonly bounty: Address;
+      readonly solution: Uint8Array;
+      readonly replaces?: Uint8Array | null;
+    },
+    options: ActionOptions,
+  ): Promise<CommitResult> {
+    const { bounty } = input;
+    const replace: { replace?: boolean | Uint8Array } =
+      input.replaces === undefined
+        ? { replace: true }
+        : input.replaces === null
+          ? {}
+          : { replace: input.replaces };
+    return this.run<CommitResult>({
+      kind: "commit",
+      options,
+      bounty,
+      params: {},
+      locks: (solver, run, signal) =>
+        withLockIfFree(
+          lockName("commit", bounty, solver),
+          () => withQueuedLock(lockName("order", bounty, solver), run, signal),
+          () => new ChainError({ kind: "commit-pending", bounty, solver }),
+        ),
+      body: async ({ operationId, sdk, onProgress, signal }) => {
+        askToPersist();
+        const result = await sdk().commit(
+          { bounty, solution: input.solution, allowMemoryOnly: true, ...replace },
+          { onProgress, signal },
+        );
+        const tx = result.transaction;
+        if (tx !== null) this.deps.reads.noteLanded(bounty, tx.slot);
+        if (result.seq !== null && tx !== null) {
+          // The bounty instance is the one last read, or unknown (0) until a read records it.
+          this.deps.session.submissions.seen(
+            options.signer.address,
+            bounty,
+            this.known(bounty)?.account.createdSlot ?? 0n,
+            result.seq,
+            tx.slot,
+          );
+        }
+        return {
+          ...this.base(operationId, tx?.signatures ?? [], tx?.slot ?? null),
+          seq: result.seq,
+          commitment: result.commitment,
+          storage: result.storage === "memory" ? "memory" : "local-storage",
+          alreadyCommitted: result.alreadyCommitted,
+        };
+      },
+      summary: (r) => ({ seq: r.seq, storage: r.storage, alreadyCommitted: r.alreadyCommitted }),
+    });
+  }
+
+  // ---------------------------------------------------------------- reveal, claim, close
+
+  reveal(
+    input: { readonly bounty: Address; readonly solution?: Uint8Array },
+    options: ActionOptions,
+  ): Promise<RevealResult> {
+    const { bounty } = input;
+    const alsoClaims = this.deps.reads.peekAlsoClaims(bounty, options.signer.address);
+    return this.run<RevealResult>({
+      kind: alsoClaims ? "reveal-and-claim" : "reveal",
+      options,
+      bounty,
+      params: {},
+      locks: this.ordered(bounty),
+      body: async ({ operationId, sdk, onProgress, signal }) => {
+        const result = await sdk().reveal(
+          { bounty, ...(input.solution ? { solution: input.solution } : {}) },
+          { onProgress, signal },
+        );
+        const solver = options.signer.address;
+        if (result.slot !== null) this.deps.reads.noteLanded(bounty, result.slot);
+        if (result.claimed && result.prize !== null) {
+          this.deps.session.submissions.paid(
+            solver,
+            bounty,
+            this.known(bounty)?.account.createdSlot ?? null,
+            result.seq,
+            {
+              amount: result.prize,
+              slot: result.slot === null ? null : Number(result.slot),
+              signature: result.signature,
+            },
+          );
+        }
+        return {
+          ...this.base(operationId, result.signatures, result.slot),
+          seq: result.seq,
+          winner: result.winner,
+          notSent: result.notSent,
+          claimDue: result.claimDue,
+          claimed: result.claimed,
+          prize: result.prize,
+        };
+      },
+      summary: (r) => ({
+        seq: r.seq,
+        winner: r.winner,
+        claimed: r.claimed,
+        prize: r.prize,
+        notSent: r.notSent,
+      }),
+    });
+  }
+
+  claim(
+    input: { readonly bounty: Address; readonly solver?: Address },
+    options: ActionOptions,
+  ): Promise<ClaimResult> {
+    const { bounty } = input;
+    return this.run<ClaimResult>({
+      kind: "claim",
+      options,
+      bounty,
+      params: input.solver ? { solver: input.solver } : {},
+      locks: this.ordered(bounty),
+      body: async ({ operationId, sdk, onProgress, signal }) => {
+        const result = await sdk().claim(
+          { bounty, ...(input.solver ? { solver: input.solver } : {}) },
+          { onProgress, signal },
+        );
+        this.deps.reads.noteLanded(bounty, result.slot);
+        this.deps.session.submissions.paid(
+          result.solver,
+          bounty,
+          this.known(bounty)?.account.createdSlot ?? null,
+          null,
+          {
+            amount: result.prize,
+            slot: Number(result.slot),
+            signature: result.signature,
+          },
+        );
+        return {
+          ...this.base(operationId, result.signatures, result.slot),
+          solver: result.solver,
+          prize: result.prize,
+          rentReturned: result.rentReturned,
+        };
+      },
+      summary: (r) => ({ solver: r.solver, prize: r.prize, rentReturned: r.rentReturned }),
+    });
+  }
+
+  closeBounty(
+    input: { readonly bounty: Address },
+    options: ActionOptions,
+  ): Promise<CloseBountyResult> {
+    const { bounty } = input;
+    return this.run<CloseBountyResult>({
+      kind: "close-bounty",
+      options,
+      bounty,
+      params: {},
+      locks: this.ordered(bounty),
+      body: async ({ operationId, sdk, onProgress, signal }) => {
+        const result = await sdk().closeBounty({ bounty }, { onProgress, signal });
+        this.deps.reads.noteLanded(bounty, result.slot);
+        return {
+          ...this.base(operationId, result.signatures, result.slot),
+          refunded: result.refunded,
+          closed: result.closed,
+        };
+      },
+      summary: (r) => ({ refunded: r.refunded, closed: r.closed }),
+    });
+  }
+
+  closeSubmission(
+    input: { readonly bounty: Address },
+    options: ActionOptions,
+  ): Promise<CloseSubmissionResult> {
+    const { bounty } = input;
+    return this.run<CloseSubmissionResult>({
+      kind: "close-submission",
+      options,
+      bounty,
+      params: {},
+      locks: this.ordered(bounty),
+      body: async ({ operationId, sdk, onProgress, signal }) => {
+        const result = await sdk().recoverRent({ bounty }, { onProgress, signal });
+        this.deps.reads.noteLanded(bounty, result.slot);
+        return {
+          ...this.base(operationId, result.signatures, result.slot),
+          rentReturned: result.rentReturned,
+        };
+      },
+      summary: (r) => ({ rentReturned: r.rentReturned }),
+    });
+  }
+}

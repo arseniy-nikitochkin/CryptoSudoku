@@ -260,12 +260,10 @@ function assertStillOn(network: NetworkName): void {
   if (getNetwork() !== network) throw new DOMException("The network changed.", "AbortError");
 }
 
-/** Rejects unless the RPC endpoint is devnet (spec 8: the preview runs only there). */
+/** Rejects unless the RPC endpoint is devnet (spec 8 "Wallet": devnet is used only then). */
 async function assertDevnetEndpoint(): Promise<void> {
   if (!(await confirmDevnetEndpoint())) {
-    throw new Error(
-      "The configured RPC endpoint is not devnet, so the devnet preview offers no account.",
-    );
+    throw new Error("The configured RPC endpoint is not devnet, so no devnet account is offered.");
   }
 }
 

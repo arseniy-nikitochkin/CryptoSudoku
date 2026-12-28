@@ -70,6 +70,26 @@ export interface ActionOptions {
   readonly signal?: AbortSignal;
 }
 
+/** Where the devnet adapter recorded a create's `id` (spec 8 "One deposit per create"). */
+export interface CreateRecorded {
+  /** "memory": the browser refused storage, so closing or reloading the page, or another tab, loses the protection. */
+  readonly storage: SolutionStorageKind;
+  readonly bounty: Address;
+  readonly id: bigint;
+}
+
+/** Options of `createBounty`. */
+export interface CreateBountyOptions extends ActionOptions {
+  /**
+   * Devnet: called once the create's `id` is recorded, before the wallet is
+   * asked to sign, with where the record is kept. The create waits for what
+   * it returns, so that the app can warn and ask first when the record is in
+   * memory only; a rejection ends the create with "cancelled", with nothing
+   * signed. The simulation records nothing and never calls it.
+   */
+  readonly onRecorded?: (record: CreateRecorded) => void | Promise<void>;
+}
+
 /** The prize (spec 7.3): SOL or a mint, in base units per winner. */
 export type PrizeInput =
   | { readonly asset: "SOL"; readonly perWinner: bigint }
@@ -122,7 +142,8 @@ export interface CreateBountyResult extends ActionResult {
 }
 
 export interface CommitResult extends ActionResult {
-  readonly seq: number;
+  /** Null when it landed and the number could not be read back. */
+  readonly seq: number | null;
   readonly commitment: Uint8Array;
   /** Where the solution was stored for the reveal (7.2); also in `SolverStatus.solutionStorage`. */
   readonly storage: SolutionStorageKind;
@@ -135,10 +156,18 @@ export interface CommitResult extends ActionResult {
 }
 
 export interface RevealResult extends ActionResult {
-  readonly seq: number;
-  /** True when it entered the winners list. */
-  readonly winner: boolean;
-  /** True when the same transaction also claimed (seq < N, 5.4). */
+  /** Null when the submission was gone before it could be read. */
+  readonly seq: number | null;
+  /** True when it is in the winners list; null when the submission is gone, so it is not known. */
+  readonly winner: boolean | null;
+  /** Why no reveal was sent, when an earlier one had landed (spec 7.2 "Revealing again"); null when it was sent. */
+  readonly notSent: "already-verified" | "submission-closed" | null;
+  /** True when the reveal landed and the prize is still to be claimed. */
+  readonly claimDue: boolean;
+  /**
+   * True when a transaction this call sent paid the prize: the reveal's own
+   * (seq < N, 5.4), or, when `notSent` is set, a claim sent alone.
+   */
   readonly claimed: boolean;
   /** The prize paid, when claimed. */
   readonly prize: bigint | null;
@@ -266,7 +295,7 @@ export interface ChainGateway {
   readonly network: NetworkName;
   /** True for the simulation: every screen marks it so (spec 8). */
   readonly simulated: boolean;
-  /** False for devnet until M7 and M8 (spec 8 "A network switch shows devnet as not yet available"). */
+  /** False when no action can run on it. */
   readonly available: boolean;
   readonly simulation: SimulationControls | null;
 
@@ -318,7 +347,7 @@ export interface ChainGateway {
   listSolverStatuses(solver: Address): Promise<readonly SolverStatus[]>;
 
   /** Validates, derives addresses and sends `create_bounty_*` (5.3). */
-  createBounty(input: CreateBountyInput, options: ActionOptions): Promise<CreateBountyResult>;
+  createBounty(input: CreateBountyInput, options: CreateBountyOptions): Promise<CreateBountyResult>;
   /**
    * Checks the solution, computes the commitment, stores the solution, sends
    * `commit` (5.3, 7.2), with the guard of spec 8 ("A guard on committing
@@ -331,6 +360,8 @@ export interface ChainGateway {
    *   When the Submission holds another commitment than both, nothing is
    *   stored or sent, and the commit is refused with "submission-changed".
    *   Absent, no confirmation is checked (simulated actors, tests).
+   *   On devnet the commitment is passed on to the SDK, which reads the
+   *   Submission after any earlier commit has settled (spec 7.2).
    * - A repeat commit that is sent replaces the commitment and takes a later
    *   sequence number (5.3).
    * - Refused with "commit-pending" while another commit from this signer on
@@ -379,7 +410,9 @@ export interface ChainGateway {
   /**
    * Stops timers and listeners. Actions still running settle rather than
    * hang: each rejects with "cancelled" before it sends or, on the
-   * simulation, lands another transaction.
+   * simulation, lands another transaction. On devnet "cancelled" is only for
+   * an action that signed nothing; one that signed rejects with
+   * "outcome-unknown".
    */
   dispose(): void;
 }

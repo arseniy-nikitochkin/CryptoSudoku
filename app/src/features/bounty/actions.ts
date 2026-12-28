@@ -29,6 +29,8 @@ export function useSolverActions(bounty: Address) {
 export type PayWinnersResult = {
   readonly paid: readonly Address[];
   readonly failed: readonly { readonly solver: Address; readonly error: unknown }[];
+  /** Claims signed whose outcome is not known: neither paid nor failed. */
+  readonly unknown: readonly { readonly solver: Address; readonly error: unknown }[];
   readonly closed: boolean;
   /** Why the closing step failed, when it did. */
   readonly closeError: unknown;
@@ -44,6 +46,7 @@ export function useCreatorActions(view: Pick<BountyView, "account">) {
     const current = await gateway.getBounty(bounty);
     const paid: Address[] = [];
     const failed: { solver: Address; error: unknown }[] = [];
+    const unknown: { solver: Address; error: unknown }[] = [];
     let cancelled = false;
     for (const winner of current?.winners ?? []) {
       if (winner.paid || !winner.solver || !winner.claimableNow) continue;
@@ -51,9 +54,11 @@ export function useCreatorActions(view: Pick<BountyView, "account">) {
         await gateway.claim({ bounty, solver: winner.solver }, options);
         paid.push(winner.solver);
       } catch (error) {
-        failed.push({ solver: winner.solver, error });
+        const kind = error instanceof ChainError ? error.detail.kind : null;
+        if (kind === "outcome-unknown") unknown.push({ solver: winner.solver, error });
+        else failed.push({ solver: winner.solver, error });
         // A refused signature is the person's answer for the rest as well.
-        if (error instanceof ChainError && error.detail.kind === "cancelled") {
+        if (kind === "cancelled" || kind === "wallet-rejected") {
           cancelled = true;
           break;
         }
@@ -68,7 +73,7 @@ export function useCreatorActions(view: Pick<BountyView, "account">) {
     } catch (error) {
       closeError = error;
     }
-    return { paid, failed, closed, closeError };
+    return { paid, failed, unknown, closed, closeError };
   });
   return { close, pay };
 }

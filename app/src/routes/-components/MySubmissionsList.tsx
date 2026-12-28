@@ -7,10 +7,11 @@ import { ErrorState } from "../../features/bounty/ErrorState.tsx";
 import { type SubmissionRow, useMySubmissions } from "../../features/bounty/hooks.ts";
 import { amountText, NotWellKnownMark } from "../../features/bounty/present.tsx";
 import { SignerGate } from "../../features/bounty/SignerGate.tsx";
+import { StaleNotice } from "../../features/bounty/StaleNotice.tsx";
 import { WarningList } from "../../features/bounty/WarningList.tsx";
-import { NotActingState } from "../../features/devnet/NotActingState.tsx";
+import { EndpointState } from "../../features/devnet/EndpointState.tsx";
+import { useEndpointProblem } from "../../features/devnet/endpoint.ts";
 import { useChainNow } from "../../features/wallet/chainClock.ts";
-import { useNetwork } from "../../features/wallet/gateway.ts";
 import { useSignerState } from "../../features/wallet/signer.ts";
 import { formatBoardSize, shortenAddress } from "../../lib/format.ts";
 import { Badge, type BadgeTone } from "../../ui/Badge.tsx";
@@ -30,11 +31,12 @@ const OUTCOME: Record<SolverStatus["outcome"], { label: string; tone: BadgeTone 
   "won-unpaid": { label: "Won", tone: "accent" },
   "not-a-winner": { label: "Not a winner", tone: "neutral" },
   missed: { label: "Missed", tone: "neutral" },
+  "closed-unknown": { label: "Submission closed", tone: "neutral" },
 };
 
 function Next({ status, now }: { status: SolverStatus; now: number }) {
   const actions = useSolverActions(status.bounty);
-  // Spec 8, devnet preview: every chain action is disabled with its reason.
+  // Every chain action is disabled with its reason while the network cannot act (spec 8 "Devnet").
   const unavailable = useActionsUnavailable();
   const next = status.nextAction;
   switch (next.kind) {
@@ -66,9 +68,11 @@ function Next({ status, now }: { status: SolverStatus; now: number }) {
           <span className="text-ink-muted text-xs">
             Closes in <Countdown deadline={next.closesAt} now={now} className="text-ink" />
           </span>
-          {actions.reveal.state.status === "failed" ? (
-            <ErrorNotice error={actions.reveal.state.error} />
-          ) : null}
+          <div role="status">
+            {actions.reveal.state.status === "failed" ? (
+              <ErrorNotice error={actions.reveal.state.error} />
+            ) : null}
+          </div>
         </div>
       );
     case "claim":
@@ -84,9 +88,11 @@ function Next({ status, now }: { status: SolverStatus; now: number }) {
           >
             Claim prize
           </Button>
-          {actions.claim.state.status === "failed" ? (
-            <ErrorNotice error={actions.claim.state.error} />
-          ) : null}
+          <div role="status">
+            {actions.claim.state.status === "failed" ? (
+              <ErrorNotice error={actions.claim.state.error} />
+            ) : null}
+          </div>
         </div>
       );
     case "close-submission":
@@ -102,9 +108,11 @@ function Next({ status, now }: { status: SolverStatus; now: number }) {
           >
             Recover rent
           </Button>
-          {actions.closeSubmission.state.status === "failed" ? (
-            <ErrorNotice error={actions.closeSubmission.state.error} />
-          ) : null}
+          <div role="status">
+            {actions.closeSubmission.state.status === "failed" ? (
+              <ErrorNotice error={actions.closeSubmission.state.error} />
+            ) : null}
+          </div>
         </div>
       );
     case "wait":
@@ -180,10 +188,10 @@ function Row({ row }: { row: SubmissionRow }) {
 export function MySubmissionsList() {
   const { signer, restored } = useSignerState();
   const query = useMySubmissions(signer?.address ?? null);
-  const network = useNetwork();
-  if (network === "devnet") return <NotActingState name="my-submissions" what="Your submissions" />;
+  const endpointProblem = useEndpointProblem();
+  if (endpointProblem !== null) return <EndpointState name="my-submissions" />;
   if (restored && !signer) return <SignerGate action="see the solutions you sent" fill />;
-  if (query.error) {
+  if (query.error && query.data === undefined) {
     return (
       <ErrorState
         name="my-submissions"
@@ -204,28 +212,34 @@ export function MySubmissionsList() {
   }
   if (query.data.length === 0) {
     return (
-      <EmptyState
-        name="my-submissions"
-        figure="track"
-        title="You have not committed to a bounty yet"
-        actions={
-          <ButtonLink to="/bounties" variant="primary">
-            Find a bounty to solve
-          </ButtonLink>
-        }
-      >
-        <p>
-          Solve a puzzle and commit to the solution. Each submission shows here as it moves from
-          commit to reveal to payout, with what to do next and when it opens.
-        </p>
-      </EmptyState>
+      <>
+        <StaleNotice error={query.error} onRetry={query.retry} />
+        <EmptyState
+          name="my-submissions"
+          figure="track"
+          title="You have not committed to a bounty yet"
+          actions={
+            <ButtonLink to="/bounties" variant="primary">
+              Find a bounty to solve
+            </ButtonLink>
+          }
+        >
+          <p>
+            Solve a puzzle and commit to the solution. Each submission shows here as it moves from
+            commit to reveal to payout, with what to do next and when it opens.
+          </p>
+        </EmptyState>
+      </>
     );
   }
   return (
-    <MineTable columns={COLUMNS}>
-      {query.data.map((row) => (
-        <Row key={row.status.bounty} row={row} />
-      ))}
-    </MineTable>
+    <>
+      <StaleNotice error={query.error} onRetry={query.retry} />
+      <MineTable columns={COLUMNS}>
+        {query.data.map((row) => (
+          <Row key={row.status.bounty} row={row} />
+        ))}
+      </MineTable>
+    </>
   );
 }

@@ -171,7 +171,10 @@ jobs:
       - name: Test
         run: pnpm --filter @sudoku-bounty/sdk run test
 
+  # The web app (spec 8). The tests of its devnet adapter run against the program built
+  # by the rust job (needs: rust), like the SDK's.
   app:
+    needs: rust
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -192,6 +195,12 @@ jobs:
 
       - name: Type check
         run: pnpm --filter @sudoku-bounty/app run typecheck
+
+      - name: Download the built program
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: sudoku-bounty-program
+          path: target/deploy
 
       - name: Test
         run: pnpm --filter @sudoku-bounty/app run test

@@ -1810,7 +1810,15 @@ export class SimulatedGateway implements ChainGateway, BotHost {
         const winner = tx.results.winner ?? false;
         const prize = alsoClaims ? (tx.results.prize ?? null) : null;
         return {
-          value: { seq: sub.seq, winner, claimed: alsoClaims, prize },
+          // The simulation always sends the reveal; a winner not paid with it claims later.
+          value: {
+            seq: sub.seq,
+            winner,
+            claimed: alsoClaims,
+            prize,
+            notSent: null,
+            claimDue: winner && !alsoClaims,
+          },
           result: { seq: sub.seq, winner, claimed: alsoClaims, prize },
         };
       },

@@ -1,5 +1,5 @@
 import { type ReactNode, useState } from "react";
-import type { CommitResult } from "../../chain/gateway.ts";
+import type { CommitResult, RevealResult } from "../../chain/gateway.ts";
 import { schemeById } from "../../chain/schemes.ts";
 import type { Asset, SolverNextAction, SolverStatus } from "../../chain/types.ts";
 import { Button } from "../../ui/Button.tsx";
@@ -9,6 +9,7 @@ import type { useSolverActions } from "./actions.ts";
 import { ErrorNotice } from "./ErrorNotice.tsx";
 import { amountText } from "./present.tsx";
 import { COMMIT_CONTROL } from "./RepeatCommitWarning.tsx";
+import { UnavailableNote } from "./UnavailableNote.tsx";
 
 type Actions = ReturnType<typeof useSolverActions>;
 
@@ -39,15 +40,6 @@ const CLOSE_SUBMISSION: Record<
 
 function Note({ children }: { children: ReactNode }) {
   return <p className="text-ink-muted text-xs">{children}</p>;
-}
-
-/** Why an action control is disabled on this network (spec 8 "Devnet preview"). */
-function UnavailableNote({ reason }: { reason: string | null }) {
-  return reason ? (
-    <p className="text-ink-muted text-xs" data-unavailable="">
-      {reason}
-    </p>
-  ) : null;
 }
 
 /**
@@ -270,6 +262,8 @@ export function SolverResult({ status, asset }: { status: SolverStatus; asset: A
         return `${lead}Waiting for the reveal or the result.`;
       case "won-paid":
         return `You won and were paid${status.paid ? ` ${amountText(status.paid.amount, asset)}` : ""}.`;
+      case "closed-unknown":
+        return `${lead}This submission is closed, and the chain no longer tells how it ended, so the app does not say whether you won.`;
       case "won-unpaid":
         return `${lead}You won. The prize is waiting to be claimed.`;
       case "not-a-winner":
@@ -285,6 +279,34 @@ export function SolverResult({ status, asset }: { status: SolverStatus; asset: A
   );
 }
 
+/**
+ * What a reveal did, in a sentence. A win is said only when it is known: the
+ * result's `winner` is null when the submission was gone before it could be
+ * read (spec 7.2 "Revealing again").
+ */
+function revealSentence(result: RevealResult, asset: Asset): string {
+  const lead =
+    result.notSent === "already-verified"
+      ? "No reveal was sent: an earlier reveal of yours had landed and was verified."
+      : result.notSent === "submission-closed"
+        ? "No reveal was sent: the submission no longer exists, because it was paid or closed."
+        : "Revealed.";
+  if (result.claimed) {
+    const paid = amountText(result.prize ?? 0n, asset);
+    // No reveal was sent when an earlier one had landed: the claim was the transaction sent.
+    return result.notSent === null
+      ? `${lead} You won, and ${paid} was paid.`
+      : `${lead} The claim was sent and paid ${paid}.`;
+  }
+  if (result.winner === true)
+    return result.claimDue
+      ? `${lead} You hold a winner slot; the prize can be claimed after the reveal deadline.`
+      : `${lead} You hold a winner slot.`;
+  if (result.winner === false)
+    return `${lead} Your solution is valid, but others hold the winner slots.`;
+  return `${lead} Whether you won is not known, because the submission was gone before it could be read.`;
+}
+
 function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
   return a.length === b.length && a.every((v, i) => v === b[i]);
 }
@@ -295,7 +317,7 @@ function holdsCommit(status: SolverStatus | null, result: CommitResult): boolean
   return (
     sub !== null &&
     sub.state === 1 &&
-    sub.seq === result.seq &&
+    (result.seq === null || sub.seq === result.seq) &&
     sameBytes(sub.commitment, result.commitment)
   );
 }
@@ -344,25 +366,25 @@ export function SolverNotices({
       {shownCommit ? (
         shownCommit.alreadyCommitted ? (
           <p className="text-ink-muted text-sm" data-already-committed="">
-            This solution is already committed, as number {shownCommit.seq}. Nothing was sent. It is
-            stored in this browser
+            This solution is already committed
+            {shownCommit.seq === null ? "" : `, as number ${shownCommit.seq}`}. Nothing was sent. It
+            is stored in this browser
             {shownCommit.storage === "memory" ? ", in this tab's memory only," : ""} until you
             reveal it.
           </p>
         ) : (
           <p className="text-ink-muted text-sm" data-committed="">
-            Committed as number {shownCommit.seq}. The solution is stored only in this browser until
-            you reveal it.
+            Committed
+            {shownCommit.seq === null
+              ? ". Its commit number could not be read back yet"
+              : ` as number ${shownCommit.seq}`}
+            . The solution is stored only in this browser until you reveal it.
           </p>
         )
       ) : null}
       {reveal.state.status === "done" ? (
-        <p className="text-ink-muted text-sm">
-          {reveal.state.result.winner
-            ? reveal.state.result.claimed
-              ? `Revealed. You won, and ${amountText(reveal.state.result.prize ?? 0n, asset)} was paid.`
-              : "Revealed. You hold a winner slot; the prize can be claimed after the reveal deadline."
-            : "Revealed. Your solution is valid, but others hold the winner slots."}
+        <p className="text-ink-muted text-sm" data-reveal-result="">
+          {revealSentence(reveal.state.result, asset)}
         </p>
       ) : null}
       {claim.state.status === "done" ? (

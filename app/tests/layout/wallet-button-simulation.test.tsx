@@ -23,6 +23,7 @@ import {
 } from "../../src/chain/simulated/simulated-gateway.ts";
 import { WORLD_STORAGE_KEY } from "../../src/chain/simulated/world.ts";
 import { act, type Mounted, mountApp, settle, until } from "../helpers/app.tsx";
+import { rememberNetwork } from "../helpers/defaultNetwork.ts";
 import { DEVNET_GENESIS, installMockRpc, type MockRpc } from "../helpers/devnetRpc.ts";
 import { createFakeIdb } from "../helpers/fakeIdb.ts";
 
@@ -36,6 +37,7 @@ let extra: SimulatedGateway[] = [];
 beforeEach(() => {
   vi.resetModules();
   window.localStorage.clear();
+  rememberNetwork("simulation");
   createFakeIdb().install();
   rpc = installMockRpc({ genesis: DEVNET_GENESIS });
 });

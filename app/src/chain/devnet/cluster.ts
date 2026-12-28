@@ -1,9 +1,9 @@
 /**
- * Facts about the configured RPC endpoint's cluster that the devnet preview
- * needs besides the gateway's reads (spec 8): whether it is devnet, by its
- * genesis hash, which decides whether the preview, the demo key and the
- * no-SOL banner are offered at all; and what a commit costs there, which
- * decides the banner.
+ * Facts about the configured RPC endpoint's cluster that devnet needs besides
+ * the gateway's reads (spec 8): whether it is devnet, by its genesis hash,
+ * which decides whether anything is read from the program or signed, and
+ * whether the demo key and the no-SOL banner are offered at all; and what a
+ * commit costs there, which decides the banner.
  */
 
 import { SUBMISSION_ACCOUNT_SIZE } from "../program.ts";

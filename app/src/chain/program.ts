@@ -50,7 +50,10 @@ export const DEFAULT_COMPUTE_UNITS_PER_INSTRUCTION = 200_000;
 /** Compute-unit limit per transaction (15.1). */
 export const MAX_COMPUTE_UNITS_PER_TRANSACTION = 1_400_000;
 
-/** The placeholder program id in `program/src/lib.rs`; the real one comes with the program keypair (M2, M8). */
+/**
+ * The simulation's program id: a placeholder, so that a simulated address never
+ * looks like a real one. The devnet adapter uses the SDK's program address.
+ */
 export const PROGRAM_ID = address("SudokuBountyP1aceho1der11111111111111111111");
 /** System Program. */
 export const SYSTEM_PROGRAM_ID = address("11111111111111111111111111111111");

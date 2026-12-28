@@ -165,8 +165,8 @@ function DevnetBalance({ owner }: { owner: Address }) {
         <FaucetLink variant="quiet" size="sm" address={owner} />
       </div>
       <p className="text-ink-faint text-xs">
-        Fund this address only from the devnet faucet; clicking the link copies the address. Test
-        SOL has no value, and the preview sends nothing.
+        Fund this address only from the devnet faucet; clicking the link copies the address. Devnet
+        SOL has no value.
       </p>
     </>
   );
@@ -222,13 +222,13 @@ function ActingAs({
   );
 }
 
-/** The preview runs only on devnet's genesis hash: while that is unknown or not so, say why. */
+/** The app uses devnet only on devnet's genesis hash: while that is unknown or not so, say why. */
 function EndpointGate() {
   const endpoint = useDevnetEndpoint();
   if (endpoint.status === "devnet") return null;
   const problem = endpointProblem(endpoint);
   return (
-    <Block title="Devnet preview">
+    <Block title="Devnet">
       {problem ? (
         <>
           <p className="text-ink-muted text-sm" data-endpoint={endpoint.status}>
@@ -308,10 +308,10 @@ function DevnetKeyChoice({
 /**
  * The account menu behind the header's Connect button: who the app acts for,
  * its balances, the wallets found through Wallet Standard, a demo key, and
- * disconnect. On the simulation: an airdrop and test tokens. In the devnet
- * preview: the real SOL balance, the address to copy and the devnet faucet,
- * and the devnet demo key where the browser can keep one. Loaded on intent,
- * never during server rendering.
+ * disconnect. On the simulation: an airdrop and test tokens. On devnet: the
+ * real SOL balance, the address to copy and the devnet faucet, and the devnet
+ * demo key where the browser can keep one. Loaded on intent, never during
+ * server rendering.
  */
 export default function WalletMenu({
   open,
@@ -350,7 +350,7 @@ export default function WalletMenu({
       title="Account"
       description={
         devnet
-          ? "The devnet preview reads this account's SOL balance. It sends nothing, so nothing is signed."
+          ? "Devnet is a test network: this account's SOL has no value."
           : "The simulation acts for this account. A wallet is never asked to sign."
       }
     >

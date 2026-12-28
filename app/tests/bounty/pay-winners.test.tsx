@@ -17,6 +17,10 @@ const state = vi.hoisted(() => ({ gateway: null as unknown }));
 vi.mock("../../src/features/wallet/gateway.ts", () => ({
   loadGateway: () => Promise.resolve(state.gateway),
   useGatewayState: () => ({ gateway: state.gateway, error: null }),
+  // What the endpoint gate reads: the selected network, here the gateway's.
+  DEFAULT_NETWORK: "devnet",
+  getNetwork: () => (state.gateway as { network?: string } | null)?.network ?? "simulation",
+  subscribeNetwork: () => () => {},
 }));
 vi.mock("../../src/features/wallet/signer.ts", () => ({
   useSigner: () => SIGNER,
@@ -67,7 +71,7 @@ function fakeGateway(opts: {
     opts.claim ? opts.claim(solver) : {},
   );
   const closeBounty = vi.fn(opts.close ?? (async () => ({ closed: true })));
-  state.gateway = { getBounty, claim, closeBounty };
+  state.gateway = { network: "simulation", getBounty, claim, closeBounty };
   return { getBounty, claim, closeBounty };
 }
 

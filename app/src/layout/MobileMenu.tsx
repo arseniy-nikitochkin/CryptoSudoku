@@ -19,17 +19,17 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-/** The devnet preview's line: what is real only once the endpoint is confirmed as devnet. */
+/** The devnet line: what devnet is, or why the endpoint is not used. */
 function devnetNote(endpoint: DevnetEndpoint): string {
-  const sent = "This version of the app does not act on devnet yet, so nothing is sent.";
+  const value = "Devnet is a test network: its SOL and tokens have no value.";
   switch (endpoint.status) {
     case "devnet":
-      return `The devnet preview: your wallet, its SOL balance and the chain's clock are real. ${sent}`;
+      return value;
     case "other":
     case "failed":
-      return `The devnet preview: ${endpointProblem(endpoint)} ${sent}`;
+      return `${value} ${endpointProblem(endpoint)}`;
     default:
-      return `The devnet preview: checking that the RPC endpoint is devnet. ${sent}`;
+      return `${value} Checking that the RPC endpoint is devnet.`;
   }
 }
 

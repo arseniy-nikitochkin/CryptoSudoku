@@ -186,7 +186,11 @@ export function OperationBody({
         <p
           role="status"
           data-error={error.kind}
-          className="rounded-md bg-danger-soft px-3 py-2 text-ink text-sm animate-enter"
+          className={cn(
+            "rounded-md px-3 py-2 text-ink text-sm animate-enter",
+            // Not known whether it landed is not a failure (spec 8 "Devnet").
+            error.kind === "outcome-unknown" ? "bg-warning-soft" : "bg-danger-soft",
+          )}
         >
           {failureText(error)}
         </p>
@@ -229,6 +233,7 @@ const DOT: Record<OperationView["status"], string> = {
   succeeded: "bg-success",
   failed: "bg-danger",
   cancelled: "bg-ink-faint",
+  unknown: "bg-warning",
 };
 
 function StatusDot({ op }: { op: OperationView }) {
@@ -257,7 +262,9 @@ function OperationStatus({ op }: { op: OperationView }) {
           ? "text-danger"
           : op.status === "running"
             ? "text-ink"
-            : "text-ink-faint",
+            : op.status === "unknown"
+              ? "text-warning"
+              : "text-ink-faint",
       )}
     >
       {text}

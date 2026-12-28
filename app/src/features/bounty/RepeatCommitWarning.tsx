@@ -16,11 +16,14 @@ export const COMMIT_CONTROL = "data-commit-control";
  */
 export function RepeatCommitWarning({
   seq,
+  found = false,
   onConfirm,
   onCancel,
 }: {
-  /** The sequence number the earlier commit holds. */
-  seq: number;
+  /** The sequence number the earlier commit holds, or null when it is not known. */
+  seq: number | null;
+  /** True when another commitment was found on-chain than the app expected: nothing was sent for that reason. */
+  found?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
@@ -69,13 +72,19 @@ export function RepeatCommitWarning({
         <IconAlert size={16} className="mt-0.5 shrink-0 text-warning" />
         Commit a different solution?
       </p>
+      {found ? (
+        <p className="text-ink text-sm" data-commitment-found="">
+          Another commitment from you was found on-chain, different from the one the app expected,
+          so nothing was sent.
+        </p>
+      ) : null}
       <p id={consequences} className="text-ink-muted text-sm">
-        You committed another solution, as number {seq}. Committing again replaces the earlier
-        commitment and takes the next sequence number, behind every commit made since. The new
-        commit can rank below solvers the earlier one would have beaten, it can lose immediate
-        payment (a number below the winner count is paid at reveal, and the new number may be the
-        winner count or above), and a solution stored for the earlier commit, in this browser or
-        another, no longer reveals.
+        You committed another solution{seq === null ? "" : `, as number ${seq}`}. Committing again
+        replaces the earlier commitment and takes the next sequence number, behind every commit made
+        since. The new commit can rank below solvers the earlier one would have beaten, it can lose
+        immediate payment (a number below the winner count is paid at reveal, and the new number may
+        be the winner count or above), and a solution stored for the earlier commit, in this browser
+        or another, no longer reveals.
       </p>
       <div className="flex flex-wrap gap-2">
         <Button variant="primary" size="sm" onClick={onConfirm} data-confirm-repeat-commit="">

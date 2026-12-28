@@ -16,6 +16,7 @@ import {
   SUBMISSION_OFFSET,
   type SubmissionAccount,
   tokenProgramOf,
+  unwrapAccount,
 } from "./accounts.ts";
 import {
   type AdmissionMethod,
@@ -33,7 +34,7 @@ import {
 import { type AssetDescription, readMint, readSnapshots } from "./assets.ts";
 import type { BoxSide } from "./board.ts";
 import { bytesEqual } from "./bytes.ts";
-import { type ChainTime, readBounty, readClock, readSubmission } from "./chain.ts";
+import { type ChainTime, readBounty, readClock } from "./chain.ts";
 import { decodeClockData } from "./clock.ts";
 import {
   BOUNTY_DISCRIMINATOR,
@@ -105,6 +106,11 @@ export interface BountyStatus {
    * `getStatus`; null for a SOL bounty, in listings, and when the mint cannot be read (closed).
    */
   readonly mint: AssetDescription | null;
+  /**
+   * The slot of the one answer `getStatus` read the clock, the Bounty and the Submission from
+   * (spec 7.2 "Status computed for the caller"). Absent in listings.
+   */
+  readonly contextSlot?: bigint;
   /** The caller's, or the given solver's, submission. Absent when no identity is connected and no solver was given. */
   readonly solver?: SolverStatus;
 }
@@ -177,6 +183,8 @@ export interface GetStatusOptions {
   readonly solver?: Address;
   /** The commitment to read at; default `confirmed`. */
   readonly commitment?: Commitment;
+  /** The answer must reflect this slot or a later one (spec 7.2 "Old answers"). */
+  readonly minContextSlot?: bigint;
   /** Stops the repeating of failed reads. */
   readonly signal?: AbortSignal;
 }
@@ -187,8 +195,12 @@ export interface GetStatusOptions {
  * given the submission is left out (a fee payer alone does not make one, spec
  * 7.3). A token bounty also reports its mint's freeze and close authorities.
  *
+ * The clock, the Bounty and the Submission come from one `getAccounts` request,
+ * so that they describe one moment; the mint is a second request. The status
+ * carries the slot of that answer (`contextSlot`).
+ *
  * @throws InvalidAccountError when the bounty is absent, malformed, of another
- * version or of a mode this SDK does not handle.
+ * version or of a mode this SDK does not handle, or the Submission is malformed.
  * @throws NetworkError after failed reads were repeated for the read timeout.
  */
 export async function getStatus(
@@ -198,9 +210,32 @@ export async function getStatus(
 ): Promise<BountyStatus> {
   const ctx = scope(root, options.signal);
   const commitment = options.commitment ?? "confirmed";
-  const account = await readBounty(ctx, bounty, commitment);
-  const clock = await readClock(ctx, commitment);
-  let status = computeBountyStatus(account, clock, commitment);
+  const solver = options.solver ?? ctx.identityAddress();
+  const submissionAddress =
+    solver === null ? null : (await deriveSubmission(bounty, solver, ctx.program)).address;
+  const read = await readSnapshots(
+    ctx.transport,
+    submissionAddress === null
+      ? [CLOCK_SYSVAR_ADDRESS as Address, bounty]
+      : [CLOCK_SYSVAR_ADDRESS as Address, bounty, submissionAddress],
+    commitment,
+    options.minContextSlot,
+  );
+  const [clockAccount = null, bountyAccount = null, submissionAccount = null] = read.value;
+  const account = unwrapAccount(decodeBounty(bounty, bountyAccount, ctx.program));
+  if (clockAccount === null) throw new NetworkError("The clock could not be read.");
+  const clockData = decodeClockData(clockAccount.data);
+  const clock: ChainTime = { now: Number(clockData.unixTimestamp), slot: clockData.slot };
+  let status: BountyStatus = {
+    ...computeBountyStatus(account, clock, commitment),
+    contextSlot: read.contextSlot,
+  };
+  let submission: SubmissionAccount | null = null;
+  if (submissionAddress !== null) {
+    const decoded = decodeSubmission(submissionAddress, submissionAccount, ctx.program);
+    if (decoded.ok) submission = decoded.account;
+    else if (decoded.error.reason !== "not-found") throw decoded.error;
+  }
   if (account.asset !== 0) {
     try {
       status = {
@@ -212,9 +247,7 @@ export async function getStatus(
       if (error instanceof AbortedError) throw error;
     }
   }
-  const solver = options.solver ?? ctx.identityAddress();
   if (solver === null) return status;
-  const { submission } = await readSubmission(ctx, bounty, solver, commitment);
   const admission = method(account);
   const own = submission !== null && belongsToBounty(account, submission);
   let stored: { entry: StoredSolution; kind: SolutionStoreKind } | null = null;

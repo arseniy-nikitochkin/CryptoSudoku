@@ -29,8 +29,12 @@ export function WinnersList({ view }: { view: BountyView }) {
           >
             <span className="flex min-w-0 items-baseline gap-3">
               <span className="tabular font-mono text-ink-faint text-sm">#{winner.seq}</span>
-              <span className="truncate font-mono text-sm" title={winner.solver ?? undefined}>
-                {winner.solver ? shortenAddress(winner.solver, 4) : "unknown solver"}
+              {/* A paid winner's Submission is closed, so on devnet its solver is not known (spec 8). */}
+              <span
+                className={winner.solver ? "truncate font-mono text-sm" : "text-ink-muted text-sm"}
+                title={winner.solver ?? undefined}
+              >
+                {winner.solver ? shortenAddress(winner.solver, 4) : "solver not known"}
               </span>
               {signer && winner.solver === signer.address ? <Badge tone="accent">You</Badge> : null}
             </span>
