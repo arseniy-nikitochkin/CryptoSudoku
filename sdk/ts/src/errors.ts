@@ -10,6 +10,7 @@ import {
   isSolanaError,
   type Signature,
   SOLANA_ERROR__INSTRUCTION_ERROR__COMPUTATIONAL_BUDGET_EXCEEDED,
+  SOLANA_ERROR__INSTRUCTION_ERROR__PROGRAM_FAILED_TO_COMPLETE,
   SOLANA_ERROR__TRANSACTION_ERROR__ALREADY_PROCESSED,
   SOLANA_ERROR__TRANSACTION_ERROR__BLOCKHASH_NOT_FOUND,
 } from "@solana/kit";
@@ -64,14 +65,19 @@ export function isAlreadyProcessed(failure: TransactionFailure | null): boolean 
   return false;
 }
 
-/** Whether a failure is an instruction that ran out of compute units. */
+/**
+ * Whether a failure is an instruction that ran out of compute units: the runtime reports it as
+ * `ComputationalBudgetExceeded`, or as `ProgramFailedToComplete` when a program's own code (or a
+ * program it calls) runs out. Both names count, as text, as a JSON error and as a `SolanaError`.
+ */
 export function isComputeExhausted(failure: TransactionFailure | null): boolean {
   if (failure === null) return false;
+  const NAMES = ["ComputationalBudgetExceeded", "ProgramFailedToComplete"];
   const text = (value: unknown): boolean => {
-    if (typeof value === "string") return value.includes("ComputationalBudgetExceeded");
+    if (typeof value === "string") return NAMES.some((name) => value.includes(name));
     if (Array.isArray(value)) return value.some(text);
     if (value !== null && typeof value === "object") {
-      if ("ComputationalBudgetExceeded" in value) return true;
+      if (NAMES.some((name) => name in value)) return true;
       return Object.values(value).some(text);
     }
     return false;
@@ -80,7 +86,10 @@ export function isComputeExhausted(failure: TransactionFailure | null): boolean 
   if (isSolanaError(raw)) {
     let current: unknown = raw;
     for (let depth = 0; depth < 8 && isSolanaError(current); depth++) {
-      if (isSolanaError(current, SOLANA_ERROR__INSTRUCTION_ERROR__COMPUTATIONAL_BUDGET_EXCEEDED)) {
+      if (
+        isSolanaError(current, SOLANA_ERROR__INSTRUCTION_ERROR__COMPUTATIONAL_BUDGET_EXCEEDED) ||
+        isSolanaError(current, SOLANA_ERROR__INSTRUCTION_ERROR__PROGRAM_FAILED_TO_COMPLETE)
+      ) {
         return true;
       }
       current = current.cause;
@@ -147,6 +156,7 @@ export type ErrorKind =
   | "signing-failed"
   | "invalid-account"
   | "wrong-phase"
+  | "bounty-exists"
   | "commit-pending"
   | "replace-required"
   | "solution-store"
@@ -321,6 +331,24 @@ export class InvalidAccountError extends SudokuBountyError {
     this.address = address;
     this.reason = reason;
     this.value = value;
+  }
+}
+
+/**
+ * `createBounty` was given an `id` whose Bounty already exists at its address: it may be the
+ * bounty an earlier call whose outcome was unknown was creating. Nothing was sent (spec 7.2
+ * "How a call ends").
+ */
+export class BountyExistsError extends SudokuBountyError {
+  readonly bounty: Address;
+  readonly id: bigint;
+  constructor(bounty: Address, id: bigint) {
+    super(
+      "bounty-exists",
+      `An account already exists at ${bounty}, the address of id ${id}. Nothing was sent. If an earlier create with this id was unknown, this may be that bounty: read it with getStatus.`,
+    );
+    this.bounty = bounty;
+    this.id = id;
   }
 }
 
@@ -502,6 +530,13 @@ export interface SignedAttempt {
  */
 export class OutcomeUnknownError extends SudokuBountyError {
   readonly attempts: readonly SignedAttempt[];
+  /**
+   * For a create: the address of the bounty the call was creating, and its `id`. Calling
+   * `createBounty` again with the same `id` while this bounty exists cannot deposit a second prize
+   * (spec 7.2 "How a call ends"). Null for every other action.
+   */
+  bounty: Address | null = null;
+  id: bigint | null = null;
   constructor(attempts: readonly SignedAttempt[], cause: unknown) {
     super(
       "outcome-unknown",
@@ -509,6 +544,13 @@ export class OutcomeUnknownError extends SudokuBountyError {
       { cause },
     );
     this.attempts = attempts;
+  }
+
+  /** Records the bounty a create was making. Returns this error. */
+  forCreate(bounty: Address, id: bigint): this {
+    this.bounty = bounty;
+    this.id = id;
+    return this;
   }
 }
 

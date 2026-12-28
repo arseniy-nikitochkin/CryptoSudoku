@@ -110,6 +110,11 @@ function bigintReplacer(_key: string, value: unknown): unknown {
   return typeof value === "bigint" ? value.toString() : value;
 }
 
+/** The options of a Kit request that cancels with `signal`. */
+function abortOf(signal: AbortSignal | undefined): { abortSignal?: AbortSignal } {
+  return signal === undefined ? {} : { abortSignal: signal };
+}
+
 function toNumber(value: unknown): number | null {
   if (typeof value === "number") return value;
   if (typeof value === "bigint") return Number(value);
@@ -236,17 +241,19 @@ function createUnwrappedRpcTransport(rpc: Rpc<SudokuRpcApi>): Transport {
         };
 
   return {
-    async getClock(commitment) {
+    async getClock(commitment, signal) {
       const response = await rpc
         .getAccountInfo(CLOCK_SYSVAR_ADDRESS as Address, { commitment, encoding: "base64" })
-        .send();
+        .send(abortOf(signal));
       if (response.value === null) throw new Error("The Clock sysvar account was not returned.");
       const account = snapshot(CLOCK_SYSVAR_ADDRESS as Address, response.value);
       return { value: decodeClockData(account.data), contextSlot: response.context.slot };
     },
 
     async getAccount(address, options) {
-      const response = await rpc.getAccountInfo(address, accountOptions(options)).send();
+      const response = await rpc
+        .getAccountInfo(address, accountOptions(options))
+        .send(abortOf(options.signal));
       return {
         value:
           response.value === null
@@ -258,7 +265,9 @@ function createUnwrappedRpcTransport(rpc: Rpc<SudokuRpcApi>): Transport {
 
     async getAccounts(addresses, options) {
       if (addresses.length === 0) return { value: [], contextSlot: 0n };
-      const response = await rpc.getMultipleAccounts(addresses, accountOptions(options)).send();
+      const response = await rpc
+        .getMultipleAccounts(addresses, accountOptions(options))
+        .send(abortOf(options.signal));
       return {
         value: response.value.map((info, i) => {
           const address = addresses[i];
@@ -280,20 +289,20 @@ function createUnwrappedRpcTransport(rpc: Rpc<SudokuRpcApi>): Transport {
             ? {}
             : { minContextSlot: options.minContextSlot }),
         })
-        .send();
+        .send(abortOf(options.signal));
       return {
         value: response.value.map((entry) => snapshot(entry.pubkey, entry.account)),
         contextSlot: response.context.slot,
       } satisfies Read<readonly AccountSnapshot[]>;
     },
 
-    async getLatestBlockhash(commitment): Promise<LatestBlockhash> {
-      const { value } = await rpc.getLatestBlockhash({ commitment }).send();
+    async getLatestBlockhash(commitment, signal): Promise<LatestBlockhash> {
+      const { value } = await rpc.getLatestBlockhash({ commitment }).send(abortOf(signal));
       return { blockhash: value.blockhash, lastValidBlockHeight: value.lastValidBlockHeight };
     },
 
-    async getFinalizedBlock(): Promise<FinalizedBlock> {
-      const info = await rpc.getEpochInfo({ commitment: "finalized" }).send();
+    async getFinalizedBlock(signal): Promise<FinalizedBlock> {
+      const info = await rpc.getEpochInfo({ commitment: "finalized" }).send(abortOf(signal));
       return { blockHeight: info.blockHeight, slot: info.absoluteSlot };
     },
 
@@ -314,7 +323,7 @@ function createUnwrappedRpcTransport(rpc: Rpc<SudokuRpcApi>): Transport {
               ? {}
               : { minContextSlot: options.minContextSlot }),
           })
-          .send();
+          .send(abortOf(options?.signal));
         return { preflight: simulate ? "passed" : "skipped" };
       } catch (error) {
         if (
@@ -347,7 +356,7 @@ function createUnwrappedRpcTransport(rpc: Rpc<SudokuRpcApi>): Transport {
         .getSignatureStatuses(signatures, {
           searchTransactionHistory: options.searchTransactionHistory,
         })
-        .send();
+        .send(abortOf(options.signal));
       return {
         contextSlot: response.context.slot,
         statuses: response.value.map((status) => {
@@ -361,13 +370,15 @@ function createUnwrappedRpcTransport(rpc: Rpc<SudokuRpcApi>): Transport {
       };
     },
 
-    async getRecentPrioritizationFees(accounts) {
-      const fees = await rpc.getRecentPrioritizationFees(accounts).send();
+    async getRecentPrioritizationFees(accounts, signal) {
+      const fees = await rpc.getRecentPrioritizationFees(accounts).send(abortOf(signal));
       return fees.map((fee) => BigInt(fee.prioritizationFee));
     },
 
-    async getMinimumBalanceForRentExemption(dataSize) {
-      return BigInt(await rpc.getMinimumBalanceForRentExemption(BigInt(dataSize)).send());
+    async getMinimumBalanceForRentExemption(dataSize, signal) {
+      return BigInt(
+        await rpc.getMinimumBalanceForRentExemption(BigInt(dataSize)).send(abortOf(signal)),
+      );
     },
   };
 }

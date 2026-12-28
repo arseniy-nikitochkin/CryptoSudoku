@@ -5,6 +5,16 @@ declare module "node:fs/promises" {
   export function readFile(path: string, encoding: "utf8"): Promise<string>;
   export function readdir(path: string): Promise<string[]>;
   export function rename(from: string, to: string): Promise<void>;
+  export function link(existing: string, created: string): Promise<void>;
+  export function open(
+    path: string,
+    flags: string,
+    mode?: number,
+  ): Promise<{
+    writeFile(data: string, encoding: "utf8"): Promise<void>;
+    sync(): Promise<void>;
+    close(): Promise<void>;
+  }>;
   export function unlink(path: string): Promise<void>;
   export function writeFile(
     path: string,

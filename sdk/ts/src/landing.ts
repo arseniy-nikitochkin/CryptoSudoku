@@ -89,6 +89,7 @@ import { floorOf, type Marks, withRetries } from "./retry.ts";
 import {
   type Commitment,
   percentile75,
+  requestTimeout,
   type Scheduler,
   type SignatureStatus,
   type Transport,
@@ -210,6 +211,12 @@ export interface LandingSpec {
    */
   readonly signers: readonly TransactionSigner[];
   /**
+   * Whether the fee payer is separate from the actor: the wallet then signs alone first and the fee
+   * payer signs once, after the comparison (spec 7.2 "What the wallet changed"). Default: separate
+   * when no signer is the fee payer.
+   */
+  readonly separateFeePayer?: boolean;
+  /**
    * The instruction the action is about, found by its program and first data
    * byte in the signed message. A failure at a later index is reported with
    * `TransactionFailedError.anchorIndex` set (a claim that follows a reveal).
@@ -312,6 +319,13 @@ const FEE_READ_TIMEOUT_MS = 15_000;
 const MIN_BLOCK_MS = 300;
 const MAX_QUIET_MS = 60_000;
 
+/**
+ * How long the first send, which is simulated, is waited for before it counts as sent, in
+ * milliseconds (spec 7.2 "Simulation"). Nothing is resent before it has answered or this time is
+ * over.
+ */
+export const FIRST_SEND_WAIT_MS = 5_000;
+
 /** How a transaction ended: it landed, or it can no longer land. */
 export type Resolution =
   { readonly kind: "landed"; readonly status: SignatureStatus } | { readonly kind: "expired" };
@@ -333,18 +347,31 @@ async function resolve(
   },
 ): Promise<Resolution> {
   const { transport } = environment;
-  // Time is counted from the pauses asked of the scheduler, never from the local clock.
+  // Two rules say when the finalized block is read again, whichever comes first:
+  // - the slots of the answers: a block takes one slot at most, so once the highest
+  //   `contextSlot` seen has moved by the blocks that were left at the last read of
+  //   the finalized block, the transaction can have expired. The slots do move while the
+  //   loop pauses or a request is held up, which is why this rule is not delayed by rate
+  //   limits, slow requests or late timers;
+  // - the planned pauses, counted from the scheduler, never from the local clock.
+  // The status is asked first and the finalized block after it: the status answer is then
+  // at or after the slot of that block (the node's tip is ahead of its finalized block), and
+  // the proof of expiry does not wait for another status request.
   let elapsed = 0;
   let nextFinalizedRead = 0;
+  let highSlot = 0n;
+  let blocksLeft: bigint | null = null;
+  let finalizedSlot = 0n;
+  // The slot of the first finalized block seen past `lastValidBlockHeight`. From then on every
+  // status answer at or after that slot that finds nothing proves the expiry: the finalized block
+  // is not read again, so a status node that stays a few slots behind a newer finalized block
+  // cannot keep the proof away.
+  let expiredAt: bigint | null = null;
   for (let round = 0; ; round++) {
-    // The finalized block is read first when the transaction could have expired, so
-    // that the status answer that follows is at or after its slot when it can be.
-    // Until then only the status is polled: nothing else can have changed.
-    const finalized =
-      elapsed >= nextFinalizedRead ? await read(signal, () => transport.getFinalizedBlock()) : null;
     const answer = await read(signal, () =>
       transport.getSignatureStatuses([attempt.signature], { searchTransactionHistory: true }),
     );
+    if (answer.contextSlot > highSlot) highSlot = answer.contextSlot;
     const status = answer.statuses[0] ?? null;
     if (status !== null) {
       hooks.onStatus?.(status);
@@ -352,17 +379,21 @@ async function resolve(
         return { kind: "landed", status };
       }
     } else {
-      if (finalized !== null) {
-        if (
-          finalized.blockHeight > attempt.lastValidBlockHeight &&
-          answer.contextSlot >= finalized.slot
-        ) {
-          return { kind: "expired" };
+      if (expiredAt !== null && answer.contextSlot >= expiredAt) return { kind: "expired" };
+      const slotsSaySo = blocksLeft !== null && highSlot - finalizedSlot >= blocksLeft;
+      if (expiredAt === null && (elapsed >= nextFinalizedRead || slotsSaySo)) {
+        const finalized = await read(signal, () => transport.getFinalizedBlock());
+        if (finalized.slot > highSlot) highSlot = finalized.slot;
+        finalizedSlot = finalized.slot;
+        blocksLeft = attempt.lastValidBlockHeight - finalized.blockHeight;
+        if (blocksLeft < 0n) {
+          expiredAt = finalized.slot;
+          if (answer.contextSlot >= expiredAt) return { kind: "expired" };
         }
-        const left = attempt.lastValidBlockHeight - finalized.blockHeight;
+        // The trigger is set anew from the blocks still left.
         nextFinalizedRead =
-          left > 0n
-            ? elapsed + Math.min(MAX_QUIET_MS, Number(left) * MIN_BLOCK_MS)
+          blocksLeft > 0n
+            ? elapsed + Math.min(MAX_QUIET_MS, Number(blocksLeft) * MIN_BLOCK_MS)
             : elapsed + environment.pollMs;
       }
       await hooks.onNoStatus?.(round);
@@ -492,6 +523,29 @@ async function signAsFeePayer(
 }
 
 /**
+ * The instructions with every account that carries `signer` as its signer turned into a plain
+ * account of the same address and role, so that signing through the instructions' signers never
+ * asks `signer` for a signature.
+ */
+function withoutSigner(
+  instructions: readonly Instruction[],
+  signer: TransactionSigner,
+): readonly Instruction[] {
+  return instructions.map((instruction) => {
+    const accounts = instruction.accounts;
+    if (accounts === undefined) return instruction;
+    return {
+      ...instruction,
+      accounts: accounts.map((account) =>
+        "signer" in account && (account.signer as TransactionSigner).address === signer.address
+          ? { address: account.address, role: account.role }
+          : account,
+      ),
+    };
+  });
+}
+
+/**
  * Lands one transaction, signing again only after the earlier version can no
  * longer land. See the module comment for the rules.
  *
@@ -518,7 +572,9 @@ export async function landTransaction(
   // price), and whether the compute limit was already doubled once.
   let expiries = 0;
   let limitRaised = false;
-  const separatePayer = !spec.signers.some((signer) => signer.address === spec.feePayer.address);
+  const separatePayer =
+    spec.separateFeePayer ??
+    !spec.signers.some((signer) => signer.address === spec.feePayer.address);
 
   const unknown = (cause: unknown): OutcomeUnknownError => new OutcomeUnknownError(attempts, cause);
 
@@ -618,7 +674,10 @@ export async function landTransaction(
           createTransactionMessage({ version: "legacy" }),
           (m) => setTransactionMessageFeePayer(spec.feePayer.address, m),
           (m) => setTransactionMessageLifetimeUsingBlockhash(lifetime, m),
-          (m) => appendTransactionMessageInstructions(instructions, m),
+          // The fee payer signs once, after the comparison below, also when it appears as a signer
+          // of an instruction (a token account it pays for): in the wallet's pass it must not sign.
+          (m) =>
+            appendTransactionMessageInstructions(withoutSigner(instructions, spec.feePayer), m),
         );
         const expected = compileTransaction(message).messageBytes;
         const walletSigned = await partiallySignTransactionMessageWithSigners(
@@ -673,6 +732,14 @@ export async function landTransaction(
     const anchorIndex = spec.anchor
       ? findInstructionIndex(signed, spec.anchor.program, spec.anchor.discriminator)
       : null;
+    // Compute that runs out after the anchor instruction (the reveal) does not double the limit:
+    // the caller signs the anchor again alone, at once, with its own limit (spec 7.2 "A claim that
+    // fails"). Only when the anchor itself runs out are both signed again with twice the limit.
+    const afterAnchor = (failure: TransactionFailure | null): boolean =>
+      anchorIndex !== null &&
+      failure?.instructionIndex !== null &&
+      failure?.instructionIndex !== undefined &&
+      failure.instructionIndex > anchorIndex;
     const attempt: SignedAttempt = {
       signature,
       lastValidBlockHeight: blockhash.lastValidBlockHeight,
@@ -709,49 +776,19 @@ export async function landTransaction(
       }
     }
 
-    // The first send. Only a failed simulation ends the call here; any other
-    // failure leaves it unknown whether the node took the transaction, so the
-    // loop below resends and watches the status.
-    try {
-      const seen = environment.marks ? floorOf(environment.marks, "confirmed") : 0n;
-      const sent = await transport.sendTransaction(signed, signature, {
-        simulate: true,
-        ...(seen > 0n ? { minContextSlot: seen } : {}),
-      });
-      report(onProgress, { type: "sent", txId, signature, preflight: sent.preflight });
-    } catch (error) {
-      if (
-        error instanceof TransportSendError &&
-        error.sendKind === "preflight-failed" &&
-        !isBlockhashNotFound(error.failure) &&
-        !isAlreadyProcessed(error.failure) &&
-        !alreadyProcessedMessage(error)
-      ) {
-        if (isComputeExhausted(error.failure) && !limitRaised) {
-          // A limit that is too low: sign again once with twice the limit (spec 7.2).
-          limitRaised = true;
-          report(onProgress, {
-            type: "failed",
-            txId,
-            signature,
-            landed: false,
-            stage: "preflight",
-            error: error.failure,
-            message: "The simulation ran out of compute; signing again with twice the limit.",
-          });
-          continue;
-        }
-        const wrapped = new TransactionFailedError(
-          `The transaction failed its simulation: ${error.failure?.summary ?? error.message}`,
-          {
-            signature,
-            landed: false,
-            stage: "preflight",
-            failure: error.failure,
-            anchorIndex,
-            cause: error,
-          },
-        );
+    // The first send, which is simulated, is waited for up to FIRST_SEND_WAIT_MS, and nothing is
+    // resent before it has answered or that time is over (spec 7.2 "Simulation"). A simulation
+    // that fails within that time ends the attempt: nothing of this version was sent, so signing
+    // again, or failing with `landed: false`, cannot put two versions on the chain. After that
+    // time the transaction counts as sent, and a failed simulation that arrives later is ignored:
+    // a resend may have taken it to the chain, so only its status or its expiry decides. Any other
+    // failure of the first send leaves it unknown whether the node took the transaction, and the
+    // loop resends and watches the status (spec 7.2 "Failed reads").
+    /** Ends the attempt when the simulation of the first send failed in time: signs again or throws. */
+    const failedSimulation = (error: TransportSendError): void => {
+      if (isComputeExhausted(error.failure) && !limitRaised && !afterAnchor(error.failure)) {
+        // A limit that is too low: sign again once with twice the limit (spec 7.2).
+        limitRaised = true;
         report(onProgress, {
           type: "failed",
           txId,
@@ -759,11 +796,71 @@ export async function landTransaction(
           landed: false,
           stage: "preflight",
           error: error.failure,
-          message: wrapped.message,
+          message: "The simulation ran out of compute; signing again with twice the limit.",
         });
-        throw wrapped;
+        return;
       }
-      report(onProgress, { type: "sent", txId, signature, preflight: "unknown" });
+      const wrapped = new TransactionFailedError(
+        `The transaction failed its simulation: ${error.failure?.summary ?? error.message}`,
+        {
+          signature,
+          landed: false,
+          stage: "preflight",
+          failure: error.failure,
+          anchorIndex,
+          cause: error,
+        },
+      );
+      report(onProgress, {
+        type: "failed",
+        txId,
+        signature,
+        landed: false,
+        stage: "preflight",
+        error: error.failure,
+        message: wrapped.message,
+      });
+      throw wrapped;
+    };
+    let simulationFailed: TransportSendError | null = null;
+    let counted = false;
+    const firstSend = (async () => {
+      try {
+        const seen = environment.marks ? floorOf(environment.marks, "confirmed") : 0n;
+        const sent = await transport.sendTransaction(signed, signature, {
+          simulate: true,
+          ...(seen > 0n ? { minContextSlot: seen } : {}),
+        });
+        report(onProgress, { type: "sent", txId, signature, preflight: sent.preflight });
+      } catch (error) {
+        if (
+          error instanceof TransportSendError &&
+          error.sendKind === "preflight-failed" &&
+          !isBlockhashNotFound(error.failure) &&
+          !isAlreadyProcessed(error.failure) &&
+          !alreadyProcessedMessage(error)
+        ) {
+          if (!counted) simulationFailed = error;
+          return;
+        }
+        report(onProgress, { type: "sent", txId, signature, preflight: "unknown" });
+      }
+    })();
+    {
+      const stop = new AbortController();
+      try {
+        await Promise.race([
+          firstSend,
+          requestTimeout(environment.scheduler, FIRST_SEND_WAIT_MS, stop.signal).catch(() => {}),
+        ]);
+      } finally {
+        stop.abort();
+      }
+    }
+    counted = true;
+    if (simulationFailed !== null) {
+      failedSimulation(simulationFailed);
+      continue;
     }
 
     let resends = 0;
@@ -791,19 +888,20 @@ export async function landTransaction(
         async onNoStatus(round) {
           if (round % 2 === 1) return;
           if (spec.canResend && !(await spec.canResend())) return;
-          try {
-            await transport.sendTransaction(signed, signature, { simulate: false });
-            resends++;
-            report(onProgress, { type: "resent", txId, signature, resend: resends });
-          } catch {
-            // A resend that fails changes nothing: the status decides.
-          }
+          // Not awaited: an earlier send that gets no answer does not hold back the next resend
+          // or the status polls, and a resend that fails changes nothing (the status decides).
+          transport.sendTransaction(signed, signature, { simulate: false }).then(
+            () => {
+              resends++;
+              report(onProgress, { type: "resent", txId, signature, resend: resends });
+            },
+            () => {},
+          );
         },
       });
     } catch (error) {
       throw unknown(error instanceof ReadFailure ? (error.cause ?? error) : error);
     }
-
     if (resolution.kind === "expired") {
       report(onProgress, {
         type: "expired",
@@ -816,7 +914,12 @@ export async function landTransaction(
     }
 
     const { status } = resolution;
-    if (status.err !== null && isComputeExhausted(status.err) && !limitRaised) {
+    if (
+      status.err !== null &&
+      isComputeExhausted(status.err) &&
+      !limitRaised &&
+      !afterAnchor(status.err)
+    ) {
       limitRaised = true;
       report(onProgress, {
         type: "failed",

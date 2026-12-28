@@ -60,6 +60,63 @@ const FIELDLESS_ERRORS = [
   "ClusterMaintenance",
 ] as const;
 
+/** The names of LiteSVM's fieldless instruction errors, by number (`InstructionErrorFieldless`). */
+const INSTRUCTION_ERRORS = [
+  "GenericError",
+  "InvalidArgument",
+  "InvalidInstructionData",
+  "InvalidAccountData",
+  "AccountDataTooSmall",
+  "InsufficientFunds",
+  "IncorrectProgramId",
+  "MissingRequiredSignature",
+  "AccountAlreadyInitialized",
+  "UninitializedAccount",
+  "UnbalancedInstruction",
+  "ModifiedProgramId",
+  "ExternalAccountLamportSpend",
+  "ExternalAccountDataModified",
+  "ReadonlyLamportChange",
+  "ReadonlyDataModified",
+  "DuplicateAccountIndex",
+  "ExecutableModified",
+  "RentEpochModified",
+  "NotEnoughAccountKeys",
+  "AccountDataSizeChanged",
+  "AccountNotExecutable",
+  "AccountBorrowFailed",
+  "AccountBorrowOutstanding",
+  "DuplicateAccountOutOfSync",
+  "InvalidError",
+  "ExecutableDataModified",
+  "ExecutableLamportChange",
+  "ExecutableAccountNotRentExempt",
+  "UnsupportedProgramId",
+  "CallDepth",
+  "MissingAccount",
+  "ReentrancyNotAllowed",
+  "MaxSeedLengthExceeded",
+  "InvalidSeeds",
+  "InvalidRealloc",
+  "ComputationalBudgetExceeded",
+  "PrivilegeEscalation",
+  "ProgramEnvironmentSetupFailure",
+  "ProgramFailedToComplete",
+  "ProgramFailedToCompile",
+  "Immutable",
+  "IncorrectAuthority",
+  "AccountNotRentExempt",
+  "InvalidAccountOwner",
+  "ArithmeticOverflow",
+  "UnsupportedSysvar",
+  "IllegalOwner",
+  "MaxAccountsDataAllocationsExceeded",
+  "MaxAccountsExceeded",
+  "MaxInstructionTraceLengthExceeded",
+  "BuiltinProgramsMustConsumeComputeUnits",
+  "BorshIoError",
+] as const;
+
 function failureObject(error: unknown): unknown {
   // A transaction error without fields comes as its number; the name is what callers match.
   if (typeof error === "number") return FIELDLESS_ERRORS[error] ?? `TransactionError ${error}`;
@@ -71,6 +128,14 @@ function failureObject(error: unknown): unknown {
   };
   if (typeof candidate?.index === "number" && typeof candidate.err === "function") {
     const inner = candidate.err() as { code?: unknown };
+    if (typeof inner === "number") {
+      return {
+        InstructionError: [
+          candidate.index,
+          INSTRUCTION_ERRORS[inner] ?? `InstructionError ${inner}`,
+        ],
+      };
+    }
     if (typeof inner?.code === "number") {
       return { InstructionError: [candidate.index, { Custom: inner.code }] };
     }

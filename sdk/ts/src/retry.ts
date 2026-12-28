@@ -13,19 +13,34 @@
  *   after the highest slot the call has seen at that commitment or a stronger
  *   one (`Marks`): a finalized slot binds confirmed reads, a confirmed one
  *   does not bind finalized reads. An older answer counts as a failed read.
- * - The repeating ends after `timeoutMs` of pauses (two minutes by default;
- *   `commit` and `reveal` give the time left until their deadline, or
- *   `Infinity`). Time is counted as the sum of the pauses asked of the
- *   `Scheduler`, never from the local clock.
+ * - The repeating ends when the pauses of the whole call add up to `timeoutMs`
+ *   (two minutes by default; `commit` and `reveal`, once they have read their
+ *   deadline, end at the deadline itself, judged by the clock read plus the
+ *   pauses since). It is one budget per call (`Budget`), not one per read: it
+ *   counts the time spent repeating failed reads, not the running time of the
+ *   call. Time is counted as the sum of the pauses asked of the `Scheduler`,
+ *   never from the local clock.
+ * - A request that has no answer after 30 seconds (the scheduler's `timeout`, real
+ *   time when it has none) counts as failed, and an abort ends the wait at once. For a
+ *   read, the 30 seconds are added to the call's budget.
  * - A rejection that says a repeat cannot change it (`retryable === false`, a
  *   malformed-request code, an HTTP 400-class status) ends the read at once.
  * - Pauses go through the `Scheduler` and stop when the signal aborts, with
  *   `AbortedError`.
- * - `sendTransaction` is never wrapped: signing and sending are not repeated here.
+ * - `sendTransaction` is never repeated here: signing and sending are not repeated. It is
+ *   only bounded by the 30 seconds.
  */
 
 import { AbortedError } from "./errors.ts";
-import type { Commitment, ReadOptions, Scheduler, Transport } from "./transport.ts";
+import {
+  type Commitment,
+  type ReadOptions,
+  requestTimeout,
+  type Scheduler,
+  type Transport,
+  TransportReadError,
+  TransportSendError,
+} from "./transport.ts";
 
 /** Default limit of the repeating of one read, in milliseconds. */
 export const DEFAULT_READ_TIMEOUT_MS = 120_000;
@@ -34,6 +49,12 @@ const FIRST_PAUSE_MS = 500;
 /** The longest pause of the growing schedule (spec 7.2 "Failed reads"). */
 export const MAX_PAUSE_MS = 10_000;
 const MAX_ASKED_PAUSE_MS = 60_000;
+
+/**
+ * How long a request may go without an answer, in milliseconds, before it counts as failed (spec
+ * 7.2 "Failed reads"). A request that hangs is not a decision about the chain.
+ */
+export const REQUEST_TIMEOUT_MS = 30_000;
 
 /** The highest slots a call has seen, by commitment (spec 7.2 "Old answers"). */
 export interface Marks {
@@ -63,12 +84,19 @@ export function noteSlot(marks: Marks, commitment: Commitment, slot: bigint): vo
   }
 }
 
+/** The pauses spent repeating failed reads in one call, in milliseconds, summed over its reads. */
+export interface Budget {
+  spent: number;
+}
+
 /** What the SDK repeats reads with. */
 export interface RetryPolicy {
   readonly scheduler: Scheduler;
   readonly signal?: AbortSignal | undefined;
-  /** Milliseconds of pauses before giving up; `Infinity` for never. */
+  /** The total of pauses (`budget.spent`), in milliseconds, at which a read gives up. */
   readonly timeoutMs: number;
+  /** The pauses spent so far in this call; shared by every read of it. One per read when absent. */
+  readonly budget?: Budget | undefined;
   /** The slots this call has seen; a read older than them is repeated. */
   readonly marks?: Marks | undefined;
 }
@@ -166,7 +194,7 @@ function pauseFor(failures: number, asked: number | null, previous: number): num
  * a refusal that says `retryable === false`; `AbortedError` when the signal aborts.
  */
 export async function retryRead<T>(policy: RetryPolicy, action: () => Promise<T>): Promise<T> {
-  let spent = 0;
+  const budget = policy.budget ?? { spent: 0 };
   let previous = 0;
   for (let failures = 0; ; failures++) {
     if (policy.signal?.aborted) throw new AbortedError({ cause: policy.signal.reason });
@@ -178,8 +206,8 @@ export async function retryRead<T>(policy: RetryPolicy, action: () => Promise<T>
       const { retryable, retryAfterMs } = describeReadFailure(error);
       if (!retryable) throw error;
       const pause = pauseFor(failures, retryAfterMs, previous);
-      if (spent + pause > policy.timeoutMs) throw error;
-      spent += pause;
+      if (budget.spent + pause > policy.timeoutMs) throw error;
+      budget.spent += pause;
       if (retryAfterMs === null) previous = pause;
       try {
         await policy.scheduler.sleep(pause, policy.signal);
@@ -209,12 +237,60 @@ function checkSlot<T extends { readonly contextSlot: bigint }>(
 }
 
 /**
- * A transport whose reads are repeated by `policy`. `sendTransaction` passes
- * through untouched. Wrapping a wrapped transport wraps its original.
+ * Runs one request so that an abort ends the wait for its answer at once, and so that a request
+ * with no answer after `REQUEST_TIMEOUT_MS` counts as failed. The request gets a signal that
+ * aborts when the call aborts and when the request is given up on; a transport may use it to
+ * cancel its own work, and one that ignores it is simply left behind.
+ *
+ * The 30 seconds are measured by the scheduler's `timeout` (a real timer when it has none),
+ * started with the request. A read that times out adds the 30 seconds to `budget`: the time
+ * spent waiting for a node that does not answer counts like the pauses between repeats.
+ */
+async function guarded<T>(
+  scheduler: Scheduler,
+  signal: AbortSignal | undefined,
+  budget: Budget | null,
+  timeoutError: () => Error,
+  call: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  if (signal?.aborted) throw new AbortedError({ cause: signal.reason });
+  const stop = new AbortController();
+  const combined = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal;
+  let onAbortCleanup: () => void = () => {};
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      const abort = () => reject(new AbortedError({ cause: signal?.reason }));
+      signal?.addEventListener("abort", abort, { once: true });
+      onAbortCleanup = () => signal?.removeEventListener("abort", abort);
+      call(combined).then(resolve, reject);
+      requestTimeout(scheduler, REQUEST_TIMEOUT_MS, stop.signal).then(
+        () => {
+          if (budget !== null) budget.spent += REQUEST_TIMEOUT_MS;
+          reject(timeoutError());
+        },
+        () => {},
+      );
+    });
+  } finally {
+    onAbortCleanup();
+    stop.abort();
+  }
+}
+
+/**
+ * A transport whose reads are repeated by `policy`. Every request is guarded: an abort ends the
+ * wait at once, and a request without an answer after `REQUEST_TIMEOUT_MS` counts as failed (a
+ * send without an answer counts as sent, so the call goes on to watch for it). Wrapping a wrapped
+ * transport wraps its original.
  */
 export function withRetries(transport: Transport, policy: RetryPolicy): Transport {
   const original = (transport as { [ORIGINAL]?: Transport })[ORIGINAL] ?? transport;
-  const run = <T>(action: () => Promise<T>) => retryRead(policy, action);
+  const noAnswer = () => new TransportReadError("unavailable", "No answer within 30 seconds.");
+  const budget = policy.budget ?? { spent: 0 };
+  const run = <T>(call: (signal: AbortSignal) => Promise<T>) =>
+    retryRead({ ...policy, budget }, () =>
+      guarded(policy.scheduler, policy.signal, budget, noAnswer, call),
+    );
   const { marks } = policy;
   /** The slot to ask for: the caller's, raised to what this call has seen. */
   const effective = (options: ReadOptions): ReadOptions => {
@@ -235,32 +311,35 @@ export function withRetries(transport: Transport, policy: RetryPolicy): Transpor
   };
   const result: Transport = {
     getClock: (commitment) =>
-      run(async () => {
+      run(async (signal) => {
         const wanted = marks ? floorOf(marks, commitment) : 0n;
         return seen(
           commitment,
-          checkSlot(wanted === 0n ? undefined : wanted, await original.getClock(commitment)),
+          checkSlot(
+            wanted === 0n ? undefined : wanted,
+            await original.getClock(commitment, signal),
+          ),
         );
       }),
     getAccount: (address, options) =>
-      run(async () => {
-        const asked = effective(options);
+      run(async (signal) => {
+        const asked = { ...effective(options), signal };
         return seen(
           options.commitment,
           checkSlot(asked.minContextSlot, await original.getAccount(address, asked)),
         );
       }),
     getAccounts: (addresses, options) =>
-      run(async () => {
-        const asked = effective(options);
+      run(async (signal) => {
+        const asked = { ...effective(options), signal };
         return seen(
           options.commitment,
           checkSlot(asked.minContextSlot, await original.getAccounts(addresses, asked)),
         );
       }),
     getProgramAccounts: (program, filters, options) =>
-      run(async () => {
-        const asked = effective(options);
+      run(async (signal) => {
+        const asked = { ...effective(options), signal };
         return seen(
           options.commitment,
           checkSlot(
@@ -269,16 +348,25 @@ export function withRetries(transport: Transport, policy: RetryPolicy): Transpor
           ),
         );
       }),
-    getLatestBlockhash: (commitment) => run(() => original.getLatestBlockhash(commitment)),
-    getFinalizedBlock: () => run(() => original.getFinalizedBlock()),
+    getLatestBlockhash: (commitment) =>
+      run((signal) => original.getLatestBlockhash(commitment, signal)),
+    getFinalizedBlock: () => run((signal) => original.getFinalizedBlock(signal)),
+    // Sent once: no repeating. A send that gets no answer in time is a "network" send error, and
+    // the SDK then treats the transaction as sent (spec 7.2 "Failed reads").
     sendTransaction: (transaction, signature, options) =>
-      original.sendTransaction(transaction, signature, options),
+      guarded(
+        policy.scheduler,
+        policy.signal,
+        null,
+        () => new TransportSendError("network", "No answer within 30 seconds."),
+        (signal) => original.sendTransaction(transaction, signature, { ...options, signal }),
+      ),
     getSignatureStatuses: (signatures, options) =>
-      run(() => original.getSignatureStatuses(signatures, options)),
+      run((signal) => original.getSignatureStatuses(signatures, { ...options, signal })),
     getRecentPrioritizationFees: (accounts) =>
-      run(() => original.getRecentPrioritizationFees(accounts)),
+      run((signal) => original.getRecentPrioritizationFees(accounts, signal)),
     getMinimumBalanceForRentExemption: (dataSize) =>
-      run(() => original.getMinimumBalanceForRentExemption(dataSize)),
+      run((signal) => original.getMinimumBalanceForRentExemption(dataSize, signal)),
   };
   (result as { [ORIGINAL]?: Transport })[ORIGINAL] = original;
   wrapped.add(result);

@@ -22,6 +22,7 @@ import { MAX_SIGNINGS, MIN_COMMIT_WINDOW, REVEAL_GAP } from "./constants.ts";
 import { type ActionOptions, type SdkContext, scope } from "./context.ts";
 import {
   AbortedError,
+  BountyExistsError,
   CommitPendingError,
   InvalidInputError,
   InvalidStateError,
@@ -131,6 +132,9 @@ function spec(
     txId: ctx.nextTxId(),
     feePayer: payer,
     signers,
+    // A fee payer is separate only when the caller gave one: the client's fee payer is not the
+    // actor (spec 7.3). A claim for another solver has no signer but the payer, and is no exception.
+    separateFeePayer: payer.address !== ctx.signers().identity.address,
     signal: options.signal,
     onProgress: options.onProgress,
     ...fields,
@@ -179,42 +183,56 @@ export async function createBounty(
   const derived = await deriveBounty(identity.address, id, ctx.program);
   let last: Awaited<ReturnType<typeof buildCreate>> | null = null;
   return finish("create-bounty", options, async () => {
-    const landed = await landTransaction(
-      ctx.env,
-      spec(
-        ctx,
-        options,
-        "create-bounty",
-        {
-          feeAccounts: [derived.address],
-          feeCap: defaultFeeCap(mint === null ? "sol" : "token", perWinner),
-          maxSignings: MAX_SIGNINGS,
-          async prepare() {
-            last = await buildCreate(ctx, input, identity, id);
-            return last;
+    try {
+      const landed = await landTransaction(
+        ctx.env,
+        spec(
+          ctx,
+          options,
+          "create-bounty",
+          {
+            feeAccounts: [derived.address],
+            feeCap: defaultFeeCap(mint === null ? "sol" : "token", perWinner),
+            maxSignings: MAX_SIGNINGS,
+            async prepare() {
+              // A Bounty at this address already: an earlier call with this id may have landed.
+              // Nothing is sent, and the error carries the address.
+              // Lamports sent to the address beforehand leave a system account, which is no bounty.
+              const there = await readSnapshot(ctx.transport, derived.address, "confirmed");
+              if (there !== null && there.owner === ctx.program) {
+                throw new BountyExistsError(derived.address, id);
+              }
+              last = await buildCreate(ctx, input, identity, id);
+              return last;
+            },
+            async canResend() {
+              if (last === null) return true;
+              const clock = await readClock(ctx, "confirmed");
+              return last.commitDeadline - clock.now >= MIN_COMMIT_WINDOW;
+            },
           },
-          async canResend() {
-            if (last === null) return true;
-            const clock = await readClock(ctx, "confirmed");
-            return last.commitDeadline - clock.now >= MIN_COMMIT_WINDOW;
-          },
-        },
-        payer,
-        [identity],
-      ),
-    );
-    if (last === null) throw new Error("unreachable: landed without building");
-    const built: Awaited<ReturnType<typeof buildCreate>> = last;
-    return {
-      ...resultOf(landed),
-      bounty: built.bounty,
-      id,
-      commitDeadline: built.commitDeadline,
-      revealDeadline: built.revealDeadline,
-      prizePerWinner: built.prizePerWinner,
-      split: built.split,
-      mint: built.mintDescription,
-    };
+          payer,
+          [identity],
+        ),
+      );
+      if (last === null) throw new Error("unreachable: landed without building");
+      const built: Awaited<ReturnType<typeof buildCreate>> = last;
+      return {
+        ...resultOf(landed),
+        bounty: built.bounty,
+        id,
+        commitDeadline: built.commitDeadline,
+        revealDeadline: built.revealDeadline,
+        prizePerWinner: built.prizePerWinner,
+        split: built.split,
+        mint: built.mintDescription,
+      };
+    } catch (error) {
+      // The caller needs the address and the id to look for this bounty, and to call again with
+      // the same id (spec 7.2 "How a call ends").
+      if (error instanceof OutcomeUnknownError) throw error.forCreate(derived.address, id);
+      throw error;
+    }
   });
 }
 
@@ -270,8 +288,8 @@ export async function commit(
     throw new InvalidInputError("solution", "solution must be a Uint8Array.");
   }
   // Failed reads are repeated until the commit deadline, which is known once the Bounty and the
-  // clock are read (below), or until an abort. Before that no deadline is known, so the reads of
-  // the first step end after the default read time; after that, until the deadline (spec 7.2).
+  // clock are read (below). Before that no deadline is known, so the reads of the first step end
+  // when the call's read time (`readTimeoutMs`, one budget for the call) is spent (spec 7.2).
   const ctx = scope(root, options.signal);
   const { payer, identity } = ctx.signers();
   const solver = identity.address;
@@ -580,7 +598,8 @@ export interface RevealResult extends Omit<ActionResult, "signature" | "slot"> {
   readonly sent: boolean;
   /** Why the reveal was not sent; null when it was. */
   readonly notSent: RevealNotSentReason | null;
-  readonly seq: number;
+  /** The sequence number of the Submission; null when it was gone before this call read it. */
+  readonly seq: number | null;
   /**
    * True when the reveal has landed, in this call or before: that puts the sequence number in the
    * winners list. Null when the Submission is gone, since it may have been paid or closed.
@@ -598,8 +617,27 @@ export interface RevealResult extends Omit<ActionResult, "signature" | "slot"> {
     | null;
 }
 
+/** Whether a stored solution records a commit of this solver that landed on this bounty instance. */
+async function recordsLandedCommit(
+  ctx: SdkContext,
+  bounty: Address,
+  solver: Address,
+  createdSlot: bigint,
+): Promise<boolean> {
+  for (const store of ctx.store === ctx.memoryStore ? [ctx.store] : [ctx.store, ctx.memoryStore]) {
+    try {
+      for (const entry of await store.list({ bounty, solver })) {
+        if (entry.createdSlot === createdSlot && entry.landedSlot !== undefined) return true;
+      }
+    } catch {
+      // A store that cannot be read records nothing here.
+    }
+  }
+  return false;
+}
+
 /** The result of a reveal that found an earlier one landed. */
-function notSentResult(seq: number, reason: RevealNotSentReason): RevealResult {
+function notSentResult(seq: number | null, reason: RevealNotSentReason): RevealResult {
   return {
     signature: null,
     signatures: [],
@@ -633,8 +671,9 @@ const MIN_WAIT_MS = 1_000;
  * fails, in the simulation or after landing, the reveal is sent alone and
  * `claimSkipped` says why.
  *
- * Waiting for the opening time repeats failed reads without a limit, until the
- * signal aborts, and polls only when the clock can have reached it.
+ * Waiting for the opening time repeats failed reads until the reveal deadline (judged by the last
+ * clock read plus the time since) or until the signal aborts, and polls only when the clock can
+ * have reached it.
  *
  * @throws WrongPhaseError, InvalidStateError, SolutionNotFoundError,
  * SolutionMismatchError, InvalidBoardError, TransactionFailedError,
@@ -655,7 +694,7 @@ export async function reveal(
   const { payer, identity } = ctx.signers();
   const solver = identity.address;
   try {
-    return await runReveal(ctx, root, input, options, payer, identity, solver);
+    return await runReveal(ctx, input, options, payer, identity, solver);
   } catch (error) {
     if (error instanceof OutcomeUnknownError) {
       reportOutcome(
@@ -686,7 +725,6 @@ class EarlierReveal extends Error {
 
 async function runReveal(
   initial: SdkContext,
-  root: SdkContext,
   input: RevealInput,
   options: ActionOptions,
   payer: TransactionSigner,
@@ -698,13 +736,13 @@ async function runReveal(
   // deadline is known, so the first reads end after the default read time. After that, reads that
   // fail are repeated until the reveal deadline by the last clock read plus the time since, or
   // until an abort: a reveal that is only waiting for its time goes on.
-  let waiting = scope(root, options.signal);
+  let waiting = scope(initial, options.signal);
   let bounty: BountyAccount = await readBounty(waiting, input.bounty, "finalized");
   let waited = false;
   let gateClock = 0;
   for (;;) {
     const clock = await readClock(waiting, "finalized");
-    waiting = scope(root, options.signal, (bounty.revealDeadline - clock.now) * 1_000);
+    waiting = scope(initial, options.signal, (bounty.revealDeadline - clock.now) * 1_000);
     gateClock = clock.now;
     const opensAt = bounty.commitDeadline + REVEAL_GAP;
     if (clock.now >= bounty.revealDeadline || bounty.refunded) {
@@ -746,9 +784,16 @@ async function runReveal(
   const finalized = await readSubmission(ctx, input.bounty, solver, "finalized");
   const submission = finalized.submission;
   if (submission === null) {
+    // Gone: paid or closed. When the stored solution records a commit that landed on this bounty
+    // instance, the Submission existed, so the answer is "gone"; without such a record there is
+    // nothing to reveal (spec 7.2 "Revealing again").
+    if (await recordsLandedCommit(ctx, input.bounty, solver, bounty.createdSlot)) {
+      reportOutcome(options.onProgress, "reveal", "not-sent", []);
+      return notSentResult(null, "submission-closed");
+    }
     throw new InvalidStateError(
       "no-submission",
-      "This solver has no submission on this bounty.",
+      "This solver has no submission on this bounty: either no commit was made, or the Submission was paid or closed.",
       null,
     );
   }
@@ -872,7 +917,9 @@ async function runReveal(
       return { ...notSentResult(submission.seq, reason), claimSkipped: "not-requested" };
     }
     try {
-      const paid = await claim(root, { bounty: input.bounty }, options);
+      // The claim keeps the slots this call has seen and has its own time for failed reads.
+      const { budget: _spent, ...fresh } = ctx;
+      const paid = await claim(fresh, { bounty: input.bounty }, options);
       return {
         ...paid,
         sent: false,
@@ -939,6 +986,31 @@ async function runReveal(
         "already-verified",
         [(error as TransactionFailedError).signature].flatMap((x) => (x === null ? [] : [x])),
       );
+    }
+    // After any failure at the reveal instruction itself, the Submission is read again: another
+    // version of this reveal may have landed first (spec 7.2 "Revealing again").
+    if (
+      error instanceof TransactionFailedError &&
+      (error.stage === "preflight" || error.stage === "execution") &&
+      error.anchorIndex !== null &&
+      error.failure?.instructionIndex === error.anchorIndex
+    ) {
+      let again: Awaited<ReturnType<typeof readSubmission>> | null = null;
+      try {
+        again = await readSubmission(ctx, input.bounty, solver, "confirmed");
+      } catch (readError) {
+        if (readError instanceof AbortedError) throw readError;
+      }
+      const attempts = error.signature === null ? [] : [error.signature];
+      if (again !== null && again.submission === null) {
+        return afterEarlierReveal("submission-closed", attempts);
+      }
+      if (
+        again?.submission?.state === 2 &&
+        again.submission.bountyCreatedSlot === bounty.createdSlot
+      ) {
+        return afterEarlierReveal("already-verified", attempts);
+      }
     }
     throw error;
   }
@@ -1220,7 +1292,7 @@ export async function recoverRent(
   if (submission === null) {
     throw new InvalidStateError(
       "no-submission",
-      "This solver has no submission on this bounty.",
+      "This solver has no submission on this bounty: either no commit was made, or the Submission was paid or closed.",
       null,
     );
   }

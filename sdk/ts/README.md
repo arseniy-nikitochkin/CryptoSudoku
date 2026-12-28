@@ -52,8 +52,9 @@ await sdk.commit({
 // Waits until the finalized clock allows reveals, then reveals and claims in one transaction.
 await sdk.reveal({ bounty });
 
-// The creator closes after the reveal deadline. The bounty has one winner, who is paid, so the
-// close returns the rent. With unpaid winners, close refunds the unwon prizes and the accounts stay open.
+// The creator can close as soon as all prizes are paid (here the one winner was paid by the
+// reveal), or from the reveal deadline. A close refunds the unwon prizes; the accounts are closed
+// only once every winner is paid, so with unpaid winners they stay open until they are claimed.
 await sdk.closeBounty({ bounty });
 ```
 
@@ -99,6 +100,14 @@ Check the bounty with `getStatus` before retrying.
 `Transport` and `Scheduler` are exported with their contracts. Pass your own through
 `sudokuBounty({ transport, scheduler, programAddress })`. `createLiteSvmTransport(svm)` moves the
 clock through LiteSVM (`svm.setClock`); `createLiteSvmScheduler(svm)` advances the slot by one per sleep.
+
+## Unknown outcome of a create
+
+When `createBounty` ends with `OutcomeUnknownError`, the error carries `bounty` (the address) and
+`id`. Read the bounty with `getStatus`. To try again, call `createBounty` with the same `id`: while
+that bounty exists, the call sends nothing and fails with `BountyExistsError` (which carries the
+address), so it cannot fund a second bounty. Calling again without the `id` picks a new one and can
+fund a second bounty.
 
 ## Resending and background tabs
 

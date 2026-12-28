@@ -3,7 +3,7 @@
  * Browser bundles never import this module.
  */
 
-import { mkdir, readdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { link, mkdir, open, readdir, readFile, rename, unlink } from "node:fs/promises";
 import type { Signature } from "@solana/kit";
 import { type SignedAttempt, SolutionStoreError } from "./errors.ts";
 import {
@@ -22,16 +22,36 @@ function isCode(error: unknown, code: string): boolean {
 }
 
 /**
+ * Writes `text` to `temporary` and forces it to disk, so that what is renamed or linked into place
+ * is whole: a crash leaves the old file or the new one, never half of one.
+ */
+async function writeDurably(temporary: string, text: string): Promise<void> {
+  const handle = await open(temporary, "w", 0o600);
+  try {
+    await handle.writeFile(text, "utf8");
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
  * A store of one JSON file per entry in `directory`, created when needed.
- * Creating an entry uses an exclusive write, so an existing entry is never
- * overwritten; updates of pending commits write a temporary file and rename it.
- * Two processes updating the same entry at once are not coordinated.
+ * Every write goes to a temporary file first, is forced to disk and is then put in place whole:
+ * creating an entry links the temporary file to the entry's name, which fails when the name is
+ * taken, so an existing entry is never overwritten; updates of pending commits rename it over the
+ * entry. A file that cannot be read as an entry (a crash or a full disk left it truncated) does
+ * not block a new entry of the same identity: it is renamed aside to `<name>.unreadable-<n>`, never
+ * deleted, and `list` skips it. Two processes updating the same entry at once are not coordinated.
  * Entries contain the plaintext solution: protect the directory.
  *
  * @param directory Where the files go.
  */
 export function createFileSolutionStore(directory: string): SolutionStore {
   const path = (identity: SolutionIdentity) => `${directory}/${identityKey(identity)}.json`;
+  let counter = 0;
+  const unique = (target: string, tag: string) =>
+    `${target}.${tag}-${process.pid}-${Date.now()}-${counter++}`;
   const wrap = <T>(
     operation: SolutionStoreError["operation"],
     action: () => Promise<T>,
@@ -51,27 +71,40 @@ export function createFileSolutionStore(directory: string): SolutionStore {
   const replace = async (entry: StoredSolution): Promise<void> => {
     const target = path(entry);
     const temporary = `${target}.tmp`;
-    await writeFile(temporary, serializeEntry(entry), { encoding: "utf8", mode: 0o600 });
+    await writeDurably(temporary, serializeEntry(entry));
     await rename(temporary, target);
+  };
+  /** Links a whole new file to `target`; false when the name is taken. */
+  const create = async (target: string, text: string): Promise<boolean> => {
+    const temporary = unique(target, "new");
+    await writeDurably(temporary, text);
+    try {
+      await link(temporary, target);
+      return true;
+    } catch (error) {
+      if (isCode(error, "EEXIST")) return false;
+      throw error;
+    } finally {
+      await unlink(temporary).catch(() => {});
+    }
   };
   return {
     kind: "file",
     put: (entry) =>
       wrap("write", async () => {
         await mkdir(directory, { recursive: true });
-        try {
-          await writeFile(path(entry), serializeEntry(entry), {
-            encoding: "utf8",
-            mode: 0o600,
-            flag: "wx",
-          });
-          return { created: true, entry };
-        } catch (error) {
-          if (!isCode(error, "EEXIST")) throw error;
+        const target = path(entry);
+        const text = serializeEntry(entry);
+        for (let attempt = 0; attempt < 3; attempt++) {
+          if (await create(target, text)) return { created: true, entry };
           const existing = await load(entry);
-          if (!existing) throw error;
-          return { created: false, entry: existing };
+          if (existing) return { created: false, entry: existing };
+          // The name is taken by a file that is not an entry: keep its bytes, make room.
+          await rename(target, unique(target, "unreadable")).catch((error: unknown) => {
+            if (!isCode(error, "ENOENT")) throw error;
+          });
         }
+        throw new SolutionStoreError("write", "The entry's file could not be created.");
       }),
     get: (identity) => wrap("read", () => load(identity)),
     list: (filter) =>
@@ -86,7 +119,15 @@ export function createFileSolutionStore(directory: string): SolutionStore {
         const out: StoredSolution[] = [];
         for (const name of names) {
           if (!name.endsWith(".json")) continue;
-          const entry = parseEntry(await readFile(`${directory}/${name}`, "utf8"));
+          let text: string;
+          try {
+            text = await readFile(`${directory}/${name}`, "utf8");
+          } catch (error) {
+            if (isCode(error, "ENOENT")) continue;
+            throw error;
+          }
+          // A file that is not an entry (truncated) is skipped, and left where it is.
+          const entry = parseEntry(text);
           if (entry && matchesFilter(entry, filter)) out.push(entry);
         }
         return out;

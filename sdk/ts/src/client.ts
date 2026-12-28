@@ -101,9 +101,9 @@ export interface SudokuBountyConfig {
   /** Milliseconds between status polls. Default 1,000. */
   readonly pollMs?: number;
   /**
-   * Milliseconds a failed read is repeated for, with growing and randomised
-   * pauses, before the call ends (spec 7.2 "Failed reads"). Default 120,000.
-   * A reveal waiting for its opening time repeats without a limit.
+   * Milliseconds of pauses a call spends repeating failed reads, in all, before it ends (spec 7.2
+   * "Failed reads"); one budget for the whole call. Default 120,000. A `commit` and a `reveal`
+   * that have read their deadline repeat until the deadline instead.
    */
   readonly readTimeoutMs?: number;
   /** @deprecated Ignored. Failed reads are repeated for `readTimeoutMs` (spec 7.2 "Failed reads"). */

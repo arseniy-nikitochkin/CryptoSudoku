@@ -21,6 +21,7 @@ import {
   type Signature,
   type Transaction,
 } from "@solana/kit";
+import { onTestFinished } from "vitest";
 import type {
   AccountFilter,
   AccountSnapshot,
@@ -62,7 +63,12 @@ export const BLOCKS_VALID = 150n;
 
 export type Fate =
   | { readonly kind: "drop" }
-  | { readonly kind: "preflight-failed"; readonly failure: Failure }
+  | {
+      readonly kind: "preflight-failed";
+      readonly failure: Failure;
+      /** The node answers this long (virtual milliseconds) after it was asked. */
+      readonly answerAfterMs?: number;
+    }
   | {
       readonly kind: "land";
       /** Virtual milliseconds from this send until the block that includes it. Default 800. */
@@ -80,6 +86,8 @@ export type Fate =
        * and the node has forgotten the first answer.
        */
       readonly alreadyProcessed?: boolean;
+      /** The node answers this long (virtual milliseconds) after it was asked; the transaction is forwarded at once. */
+      readonly answerAfterMs?: number;
     };
 
 export interface SentTx {
@@ -154,6 +162,16 @@ export function outOfCompute(instructionIndex: number): Failure {
   };
 }
 
+/** The runtime's other name for running out of compute: a program's own code ran out, or a token program it called. */
+export function programFailedToComplete(instructionIndex: number): Failure {
+  return {
+    raw: { InstructionError: [instructionIndex, "ProgramFailedToComplete"] },
+    instructionIndex,
+    customCode: null,
+    summary: `Instruction ${instructionIndex} failed to complete.`,
+  };
+}
+
 export function connectionReset(): Error {
   return Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" });
 }
@@ -202,6 +220,24 @@ export class FakeWorld implements Transport, Scheduler {
   private currentLag = 0;
   /** Whether the node refuses a read whose `minContextSlot` it has not reached (else it answers anyway, from its older slot). */
   honorMinContextSlot = true;
+  /**
+   * Virtual milliseconds a request takes: the chain moves on while the node answers,
+   * so a slow node delays every later step by that much.
+   */
+  latencyMs: Partial<Record<Method, number>> = {};
+  /** How long a sleep really lasts, given the time asked for: a throttled or late timer. */
+  sleepSkew: (ms: number) => number = (ms) => ms;
+  /** Requests that are in flight in virtual time: hung ones, and answers that are still to come. */
+  private outstanding = 0;
+  private hangCount = 0;
+  private hangWaiters: (() => void)[] = [];
+  /** While true, `timeout` waits; `releaseTimeouts` lets them run. For tests that abort. */
+  holdTimeouts = false;
+  /** Versions signed while an earlier, broadcast version of the same action could still land (7.2 Resending). */
+  readonly violations: string[] = [];
+  /** A test that signs two versions on purpose says so. */
+  allowViolations = false;
+  private readonly hangs: { methods: readonly Method[] | "all"; remaining: number }[] = [];
   policy: Policy = () => ({ kind: "land" });
   fees: bigint[] = [];
   rentExempt = 1_000_000n;
@@ -232,7 +268,7 @@ export class FakeWorld implements Transport, Scheduler {
   private readonly landings = new Map<Signature, Landing>();
   private readonly accounts = new Map<Address, AccountVersion[]>();
   private readonly faults: Fault[] = [];
-  private nextSleepLimit = 200_000;
+  private nextSleepLimit = 30_000;
 
   constructor(options: WorldOptions = {}) {
     this.startHeight = options.startHeight ?? 10_000n;
@@ -240,6 +276,88 @@ export class FakeWorld implements Transport, Scheduler {
     this.confirmedLag = options.confirmedLag ?? 1;
     this.finalizedLag = options.finalizedLag ?? 32;
     this.unixOffsetMs = (options.unixStart ?? 1_800_000_000) * 1000;
+    try {
+      onTestFinished(() => {
+        if (!this.allowViolations && this.violations.length > 0) {
+          throw new Error(
+            `Two versions of one action could both land:\n${this.violations.join("\n")}`,
+          );
+        }
+      });
+    } catch {
+      // Built outside a test: nothing to check.
+    }
+  }
+
+  // ------------------------------------------------------------ Scheduler.timeout
+
+  private timers: { due: number; seq: number; fire: () => void }[] = [];
+  private timerSeq = 0;
+  private pumping = false;
+
+  /**
+   * Bounds the wait for one request. Each timer has a due time (now + `ms` when it is registered).
+   * When a request is in flight (hung, or its answer is still to come in simulated time) and nothing
+   * else can progress, simulated time moves to the earliest due time, whether a timer's or the
+   * answer's, and only that one fires. Timers that overlap share the time that passes. When no
+   * request is in flight the chain does not move. An aborted timer drops out. No real time is waited.
+   */
+  timeout(ms: number, signal?: AbortSignal): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(signal.reason);
+        return;
+      }
+      const timer = {
+        due: this.elapsedMs + ms,
+        seq: this.timerSeq++,
+        fire: () => {
+          signal?.removeEventListener("abort", onAbort);
+          setImmediate(resolve);
+        },
+      };
+      const onAbort = () => {
+        this.timers = this.timers.filter((t) => t !== timer);
+        reject(signal?.reason);
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      this.timers.push(timer);
+      void this.pump();
+    });
+  }
+
+  private async pump(): Promise<void> {
+    if (this.pumping) return;
+    this.pumping = true;
+    const idle = () => new Promise<void>((done) => setImmediate(() => setImmediate(done)));
+    try {
+      for (;;) {
+        await idle();
+        if (this.holdTimeouts || this.outstanding === 0 || this.timers.length === 0) return;
+        const timer = [...this.timers].sort((a, b) => a.due - b.due || a.seq - b.seq)[0];
+        if (!timer) return;
+        const event = [...this.events].sort((a, b) => a.at - b.at || a.seq - b.seq)[0];
+        if (event && event.at < timer.due) {
+          this.advance(Math.max(0, event.at - this.elapsedMs));
+        } else {
+          this.timers = this.timers.filter((t) => t !== timer);
+          this.advance(Math.max(0, timer.due - this.elapsedMs));
+          timer.fire();
+        }
+      }
+    } finally {
+      this.pumping = false;
+    }
+  }
+
+  releaseTimeouts(): void {
+    this.holdTimeouts = false;
+    void this.pump();
+  }
+
+  /** Resolves when the next request hangs (call before starting the call). */
+  hangReached(): Promise<void> {
+    return new Promise((resolve) => this.hangWaiters.push(resolve));
   }
 
   // ------------------------------------------------------------ time
@@ -321,7 +439,9 @@ export class FakeWorld implements Transport, Scheduler {
     if (++this.sleeps > this.nextSleepLimit) {
       throw new Error("The fake scheduler slept too often: a call does not end.");
     }
-    this.advance(ms);
+    // Let the event loop turn now and then, so that a call that never ends can be timed out by the test runner.
+    if (this.sleeps % 100 === 0) await new Promise<void>((resolve) => setImmediate(resolve));
+    this.advance(this.sleepSkew(ms));
     if (signal?.aborted) throw signal.reason;
   }
 
@@ -434,8 +554,30 @@ export class FakeWorld implements Transport, Scheduler {
     this.faults.length = 0;
   }
 
+  /** Makes the next `times` requests of `methods` never answer (a stuck node). */
+  hangRequests(times: number | "always", methods: readonly Method[] | "all" = "all"): void {
+    this.hangs.push({ methods, remaining: times === "always" ? Number.POSITIVE_INFINITY : times });
+  }
+
+  private hung(method: Method): boolean {
+    for (const hang of this.hangs) {
+      if (hang.remaining <= 0) continue;
+      if (hang.methods !== "all" && !hang.methods.includes(method)) continue;
+      hang.remaining--;
+      this.calls.push({ method, atMs: this.elapsedMs });
+      this.outstanding++;
+      this.hangCount++;
+      void this.pump();
+      for (const wake of this.hangWaiters.splice(0)) wake();
+      return true;
+    }
+    return false;
+  }
+
   private enter(method: Method): void {
     this.calls.push({ method, atMs: this.elapsedMs });
+    const latency = this.latencyMs[method];
+    if (latency) this.advance(latency);
     for (const fault of this.faults) {
       if (fault.remaining <= 0) continue;
       if (fault.methods !== "all" && !fault.methods.includes(method)) continue;
@@ -473,6 +615,7 @@ export class FakeWorld implements Transport, Scheduler {
   // ------------------------------------------------------------ Transport
 
   async getClock(commitment: Commitment): Promise<Read<ClockSnapshot>> {
+    if (this.hung("getClock")) return new Promise<never>(() => {});
     this.enter("getClock");
     this.clockReads++;
     return {
@@ -482,6 +625,7 @@ export class FakeWorld implements Transport, Scheduler {
   }
 
   async getAccount(address: Address, options: ReadOptions): Promise<Read<AccountSnapshot | null>> {
+    if (this.hung("getAccount")) return new Promise<never>(() => {});
     this.enter("getAccount");
     this.beginRead(options.commitment, [address]);
     const contextSlot = this.checkMinContext(options);
@@ -499,6 +643,7 @@ export class FakeWorld implements Transport, Scheduler {
     addresses: readonly Address[],
     options: ReadOptions,
   ): Promise<Read<readonly (AccountSnapshot | null)[]>> {
+    if (this.hung("getAccounts")) return new Promise<never>(() => {});
     this.enter("getAccounts");
     this.beginRead(options.commitment, addresses);
     const contextSlot = this.checkMinContext(options);
@@ -517,6 +662,7 @@ export class FakeWorld implements Transport, Scheduler {
     filters: readonly AccountFilter[],
     options: ReadOptions,
   ): Promise<Read<readonly AccountSnapshot[]>> {
+    if (this.hung("getProgramAccounts")) return new Promise<never>(() => {});
     this.enter("getProgramAccounts");
     this.beginRead(options.commitment, []);
     const contextSlot = this.checkMinContext(options);
@@ -563,6 +709,7 @@ export class FakeWorld implements Transport, Scheduler {
   }
 
   async getLatestBlockhash(commitment: Commitment): Promise<LatestBlockhash> {
+    if (this.hung("getLatestBlockhash")) return new Promise<never>(() => {});
     this.enter("getLatestBlockhash");
     const height = this.heightAt(commitment);
     return { blockhash: this.blockhashFor(height), lastValidBlockHeight: height + BLOCKS_VALID };
@@ -574,6 +721,7 @@ export class FakeWorld implements Transport, Scheduler {
   }
 
   async getFinalizedBlock(): Promise<FinalizedBlock> {
+    if (this.hung("getFinalizedBlock")) return new Promise<never>(() => {});
     this.enter("getFinalizedBlock");
     const height = this.finalizedPinnedHeight ?? this.heightAt("finalized");
     return { blockHeight: height, slot: height + this.slotOffset };
@@ -609,6 +757,16 @@ export class FakeWorld implements Transport, Scheduler {
     };
     this.sent.push(record);
     this.log.push(`send:${signature}`);
+    if (count === 1) this.checkVersions(record);
+    if (this.hung("sendTransaction")) {
+      // The node took the transaction and never answers.
+      const fate = this.policy(record, this);
+      if (fate.kind === "land" && !this.scheduled.has(signature)) {
+        this.scheduled.add(signature);
+        this.after(fate.afterMs ?? 800, () => this.include(record, fate));
+      }
+      return new Promise<never>(() => {});
+    }
     try {
       this.enter("sendTransaction");
     } catch (error) {
@@ -634,9 +792,15 @@ export class FakeWorld implements Transport, Scheduler {
     }
     if (fate.kind === "preflight-failed") {
       record.outcome = "preflight-failed";
-      throw new TransportSendError("preflight-failed", fate.failure.summary, {
+      const failed = new TransportSendError("preflight-failed", fate.failure.summary, {
         failure: fate.failure,
       });
+      if (fate.answerAfterMs !== undefined) {
+        return this.answerLater(fate.answerAfterMs, () => {
+          throw failed;
+        });
+      }
+      throw failed;
     }
     if (fate.kind === "land" && !this.scheduled.has(signature)) {
       this.scheduled.add(signature);
@@ -649,7 +813,55 @@ export class FakeWorld implements Transport, Scheduler {
         failure: alreadyProcessed,
       });
     }
-    return { preflight: simulate ? "passed" : "skipped" };
+    const accepted: SendResult = { preflight: simulate ? "passed" : "skipped" };
+    if (fate.kind === "land" && fate.answerAfterMs !== undefined) {
+      return this.answerLater(fate.answerAfterMs, () => accepted);
+    }
+    return accepted;
+  }
+
+  /** Answers after `ms` of simulated time; the request counts as in flight until then. */
+  private answerLater<T>(ms: number, answer: () => T): Promise<T> {
+    this.outstanding++;
+    void this.pump();
+    return new Promise<T>((resolve, reject) => {
+      this.after(ms, () => {
+        this.outstanding--;
+        try {
+          resolve(answer());
+        } catch (error) {
+          reject(error);
+        }
+      });
+    });
+  }
+
+  /**
+   * Spec 7.2 "Resending": a version is signed only when no earlier, broadcast version of the same
+   * action could still land. The reveal sent alone after its claim failed is the one exception.
+   */
+  private checkVersions(record: SentTx): void {
+    const first = record.parsed.programInstructions[0];
+    if (!first) return;
+    const key = (tx: SentTx) => {
+      const ix = tx.parsed.programInstructions[0];
+      return `${tx.parsed.feePayer}|${ix?.program}|${ix?.data[0]}|${ix?.accounts.join(",")}`;
+    };
+    for (const signature of this.signingOrder.keys()) {
+      if (signature === record.signature) continue;
+      const earlier = this.sendsOf(signature);
+      const head = earlier[0];
+      if (!head || key(head) !== key(record)) continue;
+      if (this.landings.has(signature)) continue;
+      if (!earlier.some((send) => send.outcome === "accepted")) continue;
+      if (this.heightAt("finalized") > head.lastValidBlockHeight) continue;
+      // The reveal alone, after its claim failed: fewer program instructions than the version before.
+      if (record.parsed.programInstructions.length < head.parsed.programInstructions.length)
+        continue;
+      this.violations.push(
+        `signature ${record.signature} was signed at ${this.elapsedMs} ms while ${signature} (last valid height ${head.lastValidBlockHeight}, finalized height ${this.heightAt("finalized")}) could still land`,
+      );
+    }
   }
 
   private include(record: SentTx, fate: Extract<Fate, { kind: "land" }>): void {
@@ -678,6 +890,7 @@ export class FakeWorld implements Transport, Scheduler {
     signatures: readonly Signature[],
     options: { readonly searchTransactionHistory: boolean },
   ): Promise<SignatureStatuses> {
+    if (this.hung("getSignatureStatuses")) return new Promise<never>(() => {});
     this.enter("getSignatureStatuses");
     const nodeHeight =
       this.statusPinnedHeight ?? this.processedHeight - BigInt(this.statusLagBlocks);
@@ -708,12 +921,14 @@ export class FakeWorld implements Transport, Scheduler {
   }
 
   async getRecentPrioritizationFees(accounts: readonly Address[]): Promise<readonly bigint[]> {
+    if (this.hung("getRecentPrioritizationFees")) return new Promise<never>(() => {});
     this.enter("getRecentPrioritizationFees");
     this.feeQueries.push(accounts);
     return [...this.fees];
   }
 
   async getMinimumBalanceForRentExemption(_dataSize: number): Promise<bigint> {
+    if (this.hung("getMinimumBalanceForRentExemption")) return new Promise<never>(() => {});
     this.enter("getMinimumBalanceForRentExemption");
     return this.rentExempt;
   }

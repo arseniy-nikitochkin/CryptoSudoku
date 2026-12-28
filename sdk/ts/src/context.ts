@@ -6,7 +6,7 @@
 import type { Address, TransactionSigner } from "@solana/kit";
 import { WalletRequiredError } from "./errors.ts";
 import type { LandingEnvironment, ProgressCallback } from "./landing.ts";
-import { createMarks, type Marks, withRetries } from "./retry.ts";
+import { type Budget, createMarks, type Marks, withRetries } from "./retry.ts";
 import type { SolutionStore } from "./stores.ts";
 import type { Scheduler, Transport } from "./transport.ts";
 
@@ -53,6 +53,8 @@ export interface SdkContext {
   readonly readTimeoutMs: number;
   /** The slots the running call has seen; set by `scope`. */
   readonly marks?: Marks;
+  /** The time the running call has spent repeating failed reads; set by `scope`. */
+  readonly budget?: Budget;
   nextTxId(): string;
 }
 
@@ -65,21 +67,26 @@ export interface SdkContext {
  * Scoping a context that is already scoped keeps its marks, so the slots seen
  * so far still bind.
  *
- * @param timeoutMs Overrides the limit of the repeating; `Infinity` never gives up.
+ * @param timeoutMs The time left to repeat failed reads, from now, for a call that knows its
+ * deadline (`commit` and `reveal`); by default the call's read time (`readTimeoutMs`) in all. The
+ * time is one budget for the call, shared by every scope made from this one.
  */
 export function scope(
   ctx: SdkContext,
   signal: AbortSignal | undefined,
-  timeoutMs: number = ctx.readTimeoutMs,
+  timeoutMs?: number,
 ): SdkContext {
   const marks: Marks = ctx.marks ?? createMarks();
+  const budget: Budget = ctx.budget ?? { spent: 0 };
+  const limit = timeoutMs === undefined ? ctx.readTimeoutMs : budget.spent + timeoutMs;
   const transport = withRetries(ctx.transport, {
     scheduler: ctx.scheduler,
     signal,
-    timeoutMs,
+    timeoutMs: limit,
+    budget,
     marks,
   });
-  return { ...ctx, marks, transport, env: { ...ctx.env, transport, marks } };
+  return { ...ctx, marks, budget, transport, env: { ...ctx.env, transport, marks } };
 }
 
 /**

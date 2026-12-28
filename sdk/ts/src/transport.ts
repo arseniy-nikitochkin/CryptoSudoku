@@ -76,6 +76,12 @@ export interface ReadOptions {
    * `contextSlot`; the SDK treats both as "not yet" and repeats the read.
    */
   readonly minContextSlot?: bigint;
+  /**
+   * Aborts the request: the SDK aborts it when the call is aborted and when the request has had no
+   * answer for 30 seconds. Optional to honour: a transport that ignores it is still left behind
+   * at once, and its late answer is dropped.
+   */
+  readonly signal?: AbortSignal;
 }
 
 /** The Clock sysvar. */
@@ -127,6 +133,8 @@ export interface SendOptions {
   readonly simulate?: boolean;
   /** The simulation must reflect this slot or a later one. */
   readonly minContextSlot?: bigint;
+  /** Aborts the request, as for `ReadOptions.signal`. A send without an answer counts as sent. */
+  readonly signal?: AbortSignal;
 }
 
 /** Whether the node ran its preflight simulation on a sent transaction. */
@@ -207,12 +215,16 @@ export class TransportSendError extends Error {
  * anything: an RPC node, LiteSVM, or a fake.
  */
 export interface Transport {
+  // Every method may be given an `AbortSignal` (as `signal`, or as the last argument): it aborts
+  // when the call is aborted and when the request has had no answer for 30 seconds. The SDK stops
+  // waiting at once either way, so a transport that ignores the signal stays valid.
+
   /**
    * The Clock sysvar at `commitment`. Every phase decision uses it (spec 7.2
    * "Chain time, not local time"): `confirmed` for the schedule and for
    * deciding to sign again, `finalized` for the reveal gate.
    */
-  getClock(commitment: Commitment): Promise<Read<ClockSnapshot>>;
+  getClock(commitment: Commitment, signal?: AbortSignal): Promise<Read<ClockSnapshot>>;
 
   /** One account at `options.commitment`, or null when it does not exist. */
   getAccount(address: Address, options: ReadOptions): Promise<Read<AccountSnapshot | null>>;
@@ -231,7 +243,7 @@ export interface Transport {
   ): Promise<Read<readonly AccountSnapshot[]>>;
 
   /** A recent blockhash at `commitment`, with the last block height it is valid at. */
-  getLatestBlockhash(commitment: Commitment): Promise<LatestBlockhash>;
+  getLatestBlockhash(commitment: Commitment, signal?: AbortSignal): Promise<LatestBlockhash>;
 
   /**
    * The finalized block height and the slot of that block. Used with
@@ -239,7 +251,7 @@ export interface Transport {
    * `lastValidBlockHeight` is below `blockHeight`, and a status query answered
    * at a `contextSlot` at or after `slot` finds nothing.
    */
-  getFinalizedBlock(): Promise<FinalizedBlock>;
+  getFinalizedBlock(signal?: AbortSignal): Promise<FinalizedBlock>;
 
   /**
    * Sends a fully signed transaction once. It must not retry on its own: the
@@ -270,17 +282,20 @@ export interface Transport {
    */
   getSignatureStatuses(
     signatures: readonly Signature[],
-    options: { readonly searchTransactionHistory: boolean },
+    options: { readonly searchTransactionHistory: boolean; readonly signal?: AbortSignal },
   ): Promise<SignatureStatuses>;
 
   /**
    * Recent prioritization fees, in micro-lamports per compute unit, one per
    * recent slot, for transactions that write to all of `accounts`. May be empty.
    */
-  getRecentPrioritizationFees(accounts: readonly Address[]): Promise<readonly bigint[]>;
+  getRecentPrioritizationFees(
+    accounts: readonly Address[],
+    signal?: AbortSignal,
+  ): Promise<readonly bigint[]>;
 
   /** The rent-exempt minimum for an account with `dataSize` bytes of data. */
-  getMinimumBalanceForRentExemption(dataSize: number): Promise<bigint>;
+  getMinimumBalanceForRentExemption(dataSize: number, signal?: AbortSignal): Promise<bigint>;
 }
 
 /** All waiting goes through this, so a test runs with no real waiting. */
@@ -290,6 +305,44 @@ export interface Scheduler {
    * reason as soon as `signal` aborts.
    */
   sleep(ms: number, signal?: AbortSignal): Promise<void>;
+  /**
+   * Optional. Bounds the wait for one request: resolves after about `ms` milliseconds, or rejects
+   * with the signal's reason as soon as `signal` aborts (the SDK aborts it when the request has
+   * answered, and ignores the rejection). The SDK calls it once for every request it makes
+   * (30 seconds for a read or a send without an answer, 5 seconds for the first send of a
+   * transaction), at the moment the request starts. It must not move a simulated clock by itself:
+   * a test decides when such a timer fires. A scheduler without it gets real timers.
+   */
+  timeout?(ms: number, signal?: AbortSignal): Promise<void>;
+}
+
+/** Resolves after `ms` of real time, or rejects with the signal's reason when it aborts. */
+function realTimeout(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason);
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    timer.unref?.();
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/** The timer that bounds a request: the scheduler's `timeout` when it has one, else a real timer. */
+export function requestTimeout(
+  scheduler: Scheduler,
+  ms: number,
+  signal?: AbortSignal,
+): Promise<void> {
+  return scheduler.timeout ? scheduler.timeout(ms, signal) : realTimeout(ms, signal);
 }
 
 /** A scheduler on real timers. */
