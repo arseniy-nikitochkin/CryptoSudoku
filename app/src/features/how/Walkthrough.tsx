@@ -241,7 +241,7 @@ function Rail({
               onClick={() => controller.select(i)}
               className={cn(
                 "group flex min-h-11 w-full flex-col gap-2 border-t-2 pt-2 text-left transition-[border-color] duration-(--dur-gentle)",
-                "@4xl/walk:flex-row @4xl/walk:items-baseline @4xl/walk:gap-3 @4xl/walk:border-t-0 @4xl/walk:border-l-2 @4xl/walk:py-3 @4xl/walk:pl-4",
+                "@4xl/walk:flex-row @4xl/walk:items-center @4xl/walk:gap-3 @4xl/walk:border-t-0 @4xl/walk:border-l-2 @4xl/walk:py-3 @4xl/walk:pl-4",
                 "focus-visible:outline-2 focus-visible:outline-accent focus-visible:outline-offset-2",
                 RAIL_LINE[status],
               )}
@@ -254,7 +254,10 @@ function Rail({
                     current ? "text-ink" : status === "todo" ? "text-ink-faint" : "text-ink-muted",
                   )}
                 />
-                <RailMark status={status} isNext={i === next} />
+                {/* A slot of one width for every mark, so the titles line up. */}
+                <span className="grid size-4 shrink-0 place-items-center">
+                  <RailMark status={status} isNext={i === next} />
+                </span>
               </span>
               <span
                 className={cn(
@@ -486,7 +489,7 @@ function Stage({
 
 /**
  * What comes next, at the end of a finished step. A step with choices to make
- * first (the schemes, the scheme to prove with) is opened; any other runs.
+ * first (the scheme the bounty accepts, the scheme to prove with) is opened; any other runs.
  */
 function NextBar({
   controller,

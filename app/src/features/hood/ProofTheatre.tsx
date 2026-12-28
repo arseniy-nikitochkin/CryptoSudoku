@@ -23,6 +23,7 @@ import { IconPause, IconPlay, IconReplay, IconSkipBack, IconX } from "../../ui/i
 import { SegmentedControl } from "../../ui/SegmentedControl.tsx";
 import { Tooltip } from "../../ui/Tooltip.tsx";
 import { CLOCK_SPEEDS, type ClockSpeed } from "./clock.ts";
+import { useDesign } from "./design-compare.ts";
 import { type HoodView, HoodViewProvider, NARROW_PX_PER_UNIT, TONE, VIEW_W } from "./draw/svg.tsx";
 import {
   type HonestyLabel,
@@ -167,10 +168,12 @@ export function ProofTheatre<D>({
       {controls || status || ctx.mode === "live" ? (
         // Sticks under the site header while the theatre is on screen, so a tall drawing
         // never puts the controls out of reach. A live run holds the bar's place with its
-        // status until the controls arrive, so nothing below moves when the run ends.
+        // status until the controls arrive, so nothing below moves when the run ends. Its band
+        // reaches past the column on both sides, so its content keeps an inset where the band
+        // shows against a tinted card, and still lines up with the stages below.
         <div
           data-hood-bar=""
-          className="@container/bar sticky top-(--header-h) z-10 flex min-h-14 items-center border-line border-b bg-canvas py-2"
+          className="@container/bar sticky top-(--header-h) z-10 -mx-3 flex min-h-14 items-center border-line border-b bg-canvas px-3 py-2"
         >
           {controls ? (
             <Controls controls={controls} system={track.system} stageControl={stageControl} />
@@ -300,7 +303,8 @@ function useFigureView(ref: RefObject<HTMLElement | null>): HoodView {
     const el = ref.current;
     if (!el || typeof ResizeObserver === "undefined") return;
     const apply = (width: number) => {
-      if (width <= 0) return;
+      // Also refuses NaN, from padding the browser reports as empty.
+      if (!(width > 0)) return;
       // Rounded down, so a text size floor computed from it is met on screen.
       const pxPerUnit = Math.floor((width / VIEW_W) * 50) / 50;
       const narrow = pxPerUnit < NARROW_PX_PER_UNIT;
@@ -629,86 +633,128 @@ function Controls({
   const compact = useCompact(ref);
   const nextSpeed = CLOCK_SPEEDS[(CLOCK_SPEEDS.indexOf(c.speed) + 1) % CLOCK_SPEEDS.length] ?? 1;
   const runLabel = c.playing ? "Pause" : "Play";
+  const { controls: placement } = useDesign();
+  const transport = (
+    <div className="flex shrink-0 items-center gap-x-2.5">
+      <div className="flex items-center gap-0.5">
+        <IconButton
+          label="Restart"
+          icon={<IconSkipBack size={17} />}
+          shortcut={KEYS.restart}
+          tooltipSide="bottom"
+          onClick={c.onRestart}
+        />
+        <IconButton
+          label="Previous stage"
+          icon={<IconChevronLeft size={18} />}
+          shortcut={KEYS.back}
+          tooltipSide="bottom"
+          disabled={c.pos <= 0}
+          onClick={c.onBack}
+        />
+        <Tooltip
+          side="bottom"
+          content={<ShortcutHint label={runLabel} keyName={KEYS.toggle.key} />}
+        >
+          <button
+            type="button"
+            aria-label={runLabel}
+            aria-pressed={c.playing}
+            aria-keyshortcuts={KEYS.toggle.aria}
+            onClick={c.onToggle}
+            className={cn(
+              "mx-1 inline-grid size-10 cursor-pointer place-items-center rounded-full text-canvas transition-quiet hover:opacity-90 active:translate-y-px pointer-coarse:size-11",
+              tone.bg,
+            )}
+          >
+            {c.playing ? (
+              <IconPause size={18} strokeWidth={2} />
+            ) : (
+              <IconPlay size={17} strokeWidth={2} />
+            )}
+          </button>
+        </Tooltip>
+        <IconButton
+          label="Next stage"
+          icon={<IconChevronRight size={18} />}
+          shortcut={KEYS.forward}
+          tooltipSide="bottom"
+          disabled={c.pos >= c.length - 1}
+          onClick={c.onForward}
+        />
+      </div>
+      {stageControl ? (
+        <>
+          <span aria-hidden="true" className="h-6 w-px shrink-0 bg-line" />
+          <StageButton controls={c} system={system} />
+        </>
+      ) : null}
+    </div>
+  );
+  const counter = (
+    <span
+      className="tabular hidden font-mono text-ink-faint text-xs @[23rem]/bar:inline"
+      aria-hidden="true"
+    >
+      {String(c.pos + 1).padStart(2, "0")} / {String(c.length).padStart(2, "0")}
+    </span>
+  );
+  const speed = compact ? (
+    <Tooltip side="bottom" content="Speed">
+      <button
+        type="button"
+        aria-label={`Speed ${speedLabel(c.speed)}, change to ${speedLabel(nextSpeed)}`}
+        onClick={() => c.onSpeed(nextSpeed)}
+        className="tabular inline-flex h-8 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-md border border-line px-2 font-mono text-ink-muted text-xs transition-quiet hover:bg-ink/[0.05] hover:text-ink pointer-coarse:h-11"
+      >
+        {speedLabel(c.speed)}
+      </button>
+    </Tooltip>
+  ) : (
+    <SegmentedControl
+      aria-label="Speed"
+      size="sm"
+      options={SPEED_OPTIONS}
+      value={String(c.speed) as `${ClockSpeed}`}
+      onChange={(v) => c.onSpeed(Number(v) as ClockSpeed)}
+    />
+  );
+  const divider = <span aria-hidden="true" className="h-6 w-px shrink-0 bg-line" />;
+  // Where the controls sit is one of the lab's design comparisons (spec 8); the DOM order
+  // follows the visual one, so Tab moves through them as they read.
+  if (placement === "center")
+    return (
+      <fieldset
+        ref={ref}
+        aria-label="Playback"
+        data-hood-controls={placement}
+        className="m-0 grid w-full min-w-0 grid-cols-[1fr_auto_1fr] items-center gap-x-3 border-0 p-0"
+      >
+        <div className="min-w-0 justify-self-start">{counter}</div>
+        {transport}
+        <div className="flex min-w-0 justify-self-end">{speed}</div>
+      </fieldset>
+    );
   return (
     <fieldset
       ref={ref}
       aria-label="Playback"
-      className="m-0 flex w-full min-w-0 items-center justify-between gap-x-3 border-0 p-0"
+      data-hood-controls={placement}
+      className="m-0 flex w-full min-w-0 items-center gap-x-3 border-0 p-0"
     >
-      <div className="flex min-w-0 items-center gap-x-2.5">
-        <div className="flex items-center gap-0.5">
-          <IconButton
-            label="Restart"
-            icon={<IconSkipBack size={17} />}
-            shortcut={KEYS.restart}
-            onClick={c.onRestart}
-          />
-          <IconButton
-            label="Previous stage"
-            icon={<IconChevronLeft size={18} />}
-            shortcut={KEYS.back}
-            disabled={c.pos <= 0}
-            onClick={c.onBack}
-          />
-          <Tooltip content={<ShortcutHint label={runLabel} keyName={KEYS.toggle.key} />}>
-            <button
-              type="button"
-              aria-label={runLabel}
-              aria-pressed={c.playing}
-              aria-keyshortcuts={KEYS.toggle.aria}
-              onClick={c.onToggle}
-              className={cn(
-                "mx-1 inline-grid size-10 cursor-pointer place-items-center rounded-full text-canvas transition-quiet hover:opacity-90 active:translate-y-px pointer-coarse:size-11",
-                tone.bg,
-              )}
-            >
-              {c.playing ? (
-                <IconPause size={18} strokeWidth={2} />
-              ) : (
-                <IconPlay size={17} strokeWidth={2} />
-              )}
-            </button>
-          </Tooltip>
-          <IconButton
-            label="Next stage"
-            icon={<IconChevronRight size={18} />}
-            shortcut={KEYS.forward}
-            disabled={c.pos >= c.length - 1}
-            onClick={c.onForward}
-          />
-        </div>
-        {stageControl ? (
-          <>
-            <span aria-hidden="true" className="h-6 w-px shrink-0 bg-line" />
-            <StageButton controls={c} system={system} />
-          </>
-        ) : null}
-        <span
-          className="tabular hidden font-mono text-ink-faint text-xs @[23rem]/bar:inline"
-          aria-hidden="true"
-        >
-          {String(c.pos + 1).padStart(2, "0")} / {String(c.length).padStart(2, "0")}
-        </span>
-      </div>
-      {compact ? (
-        <Tooltip content="Speed">
-          <button
-            type="button"
-            aria-label={`Speed ${speedLabel(c.speed)}, change to ${speedLabel(nextSpeed)}`}
-            onClick={() => c.onSpeed(nextSpeed)}
-            className="tabular inline-flex h-8 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-md border border-line px-2 font-mono text-ink-muted text-xs transition-quiet hover:bg-ink/[0.05] hover:text-ink pointer-coarse:h-11"
-          >
-            {speedLabel(c.speed)}
-          </button>
-        </Tooltip>
+      <div className="mr-auto min-w-0">{counter}</div>
+      {placement === "right-before-speed" ? (
+        <>
+          {transport}
+          {divider}
+          {speed}
+        </>
       ) : (
-        <SegmentedControl
-          aria-label="Speed"
-          size="sm"
-          options={SPEED_OPTIONS}
-          value={String(c.speed) as `${ClockSpeed}`}
-          onChange={(v) => c.onSpeed(Number(v) as ClockSpeed)}
-        />
+        <>
+          {speed}
+          {divider}
+          {transport}
+        </>
       )}
     </fieldset>
   );
@@ -734,7 +780,7 @@ function StageButton({
   const ended = !c.stageMoving && progress >= 1;
   const label = c.stageMoving ? "Pause stage" : ended ? "Replay stage" : "Play stage";
   return (
-    <Tooltip content={<ShortcutHint label={label} keyName={KEYS.stage.key} />}>
+    <Tooltip side="bottom" content={<ShortcutHint label={label} keyName={KEYS.stage.key} />}>
       <button
         type="button"
         aria-label={label}

@@ -153,11 +153,17 @@ describe("the clock", () => {
     expect(s).toMatchObject({ playing: true, elapsed: 400 });
   });
 
-  it("a jump while paused plays the landed stage from its beginning to its end; while playing the run goes on", () => {
-    const paused = reduceClock(fresh(), { type: "jump", pos: 2 });
-    expect(paused).toMatchObject({ pos: 2, elapsed: 0, playing: false, animating: true });
-    const playing = reduceClock(fresh(true), { type: "jump", pos: 2 });
-    expect(playing).toMatchObject({ pos: 2, elapsed: 0, playing: true, animating: false });
+  it("a jump, paused or playing, pauses the run and loops the landed stage from its beginning (spec 8)", () => {
+    for (const playing of [false, true]) {
+      const s = reduceClock(fresh(playing), { type: "jump", pos: 2 });
+      expect(s).toMatchObject({
+        pos: 2,
+        elapsed: 0,
+        playing: false,
+        animating: true,
+        looping: true,
+      });
+    }
   });
 
   it("restart plays from the first stage even when paused", () => {
@@ -217,6 +223,125 @@ describe("the clock", () => {
     let s = reduceClock(reduceClock(fresh(), { type: "speed", speed: 2 }), { type: "forward" });
     s = reduceClock(s, { type: "tick", ms: 250 });
     expect(s).toMatchObject({ pos: 1, elapsed: 500, playing: false, animating: true });
+  });
+
+  it("a jump pauses a playing run and loops the stage: from its beginning, animating, looping", () => {
+    const s = reduceClock(reduceClock(fresh(true), { type: "tick", ms: 300 }), {
+      type: "jump",
+      pos: 1,
+    });
+    expect(s).toMatchObject({
+      pos: 1,
+      elapsed: 0,
+      playing: false,
+      animating: true,
+      looping: true,
+      ended: false,
+    });
+  });
+
+  it("a looping stage plays to its end, rests, and starts again, never moving to another stage", () => {
+    let s = reduceClock(fresh(), { type: "jump", pos: 1 });
+    s = reduceClock(s, { type: "tick", ms: 1_999 });
+    expect(s).toMatchObject({ pos: 1, elapsed: 1_999, animating: true });
+    s = reduceClock(s, { type: "tick", ms: 1 });
+    expect(s.elapsed).toBe(2_000);
+    s = reduceClock(s, { type: "tick", ms: HOLD_MS - 1 });
+    expect(s).toMatchObject({ pos: 1, animating: true, looping: true });
+    expect(s.elapsed).toBeGreaterThanOrEqual(2_000);
+    s = reduceClock(s, { type: "tick", ms: 1 });
+    expect(s).toMatchObject({ pos: 1, elapsed: 0 });
+    s = reduceClock(s, { type: "tick", ms: (2_000 + HOLD_MS) * 7 + 500 });
+    expect(s).toMatchObject({ pos: 1, elapsed: 500, animating: true, looping: true, ended: false });
+  });
+
+  it("a jump to the looping stage starts it again from its beginning", () => {
+    let s = reduceClock(fresh(), { type: "jump", pos: 1 });
+    s = reduceClock(s, { type: "tick", ms: 1_200 });
+    s = reduceClock(s, { type: "jump", pos: 1 });
+    expect(s).toMatchObject({ pos: 1, elapsed: 0, looping: true, animating: true });
+  });
+
+  it("play, restart, a step and a jump elsewhere end the loop; pause does too", () => {
+    const looping = () => reduceClock(fresh(), { type: "jump", pos: 1 });
+    expect(reduceClock(looping(), { type: "play" })).toMatchObject({
+      looping: false,
+      playing: true,
+    });
+    expect(reduceClock(looping(), { type: "restart" })).toMatchObject({
+      looping: false,
+      pos: 0,
+      playing: true,
+    });
+    expect(reduceClock(looping(), { type: "forward" })).toMatchObject({
+      looping: false,
+      pos: 2,
+      animating: true,
+    });
+    expect(reduceClock(looping(), { type: "back" })).toMatchObject({
+      looping: false,
+      pos: 0,
+      animating: true,
+    });
+    expect(reduceClock(looping(), { type: "pause" })).toMatchObject({
+      looping: false,
+      animating: false,
+    });
+    expect(reduceClock(looping(), { type: "jump", pos: 2 })).toMatchObject({
+      looping: true,
+      pos: 2,
+      elapsed: 0,
+    });
+  });
+
+  it("a step from a loop plays the stage to its end and stops", () => {
+    let s = reduceClock(reduceClock(fresh(), { type: "jump", pos: 0 }), { type: "forward" });
+    s = reduceClock(s, { type: "tick", ms: 100_000 });
+    expect(s).toMatchObject({
+      pos: 1,
+      elapsed: 2_000,
+      animating: false,
+      playing: false,
+      looping: false,
+    });
+  });
+
+  it("the stage action pauses a loop, in its rest too, and continued or replayed it goes on looping", () => {
+    let s = reduceClock(fresh(), { type: "jump", pos: 1 });
+    s = reduceClock(s, { type: "tick", ms: 800 });
+    s = reduceClock(s, { type: "stage" });
+    expect(s).toMatchObject({ animating: false, elapsed: 800, looping: true });
+    s = reduceClock(s, { type: "stage" });
+    expect(s).toMatchObject({ animating: true, looping: true });
+    // In the rest.
+    s = reduceClock(s, { type: "tick", ms: 1_500 });
+    expect(s.elapsed).toBeGreaterThanOrEqual(2_000);
+    s = reduceClock(s, { type: "stage" });
+    expect(s).toMatchObject({ animating: false, looping: true, pos: 1 });
+    expect(stageProgress(s)).toBe(1);
+    // Replayed from its beginning: it goes on looping.
+    s = reduceClock(s, { type: "stage" });
+    expect(s).toMatchObject({ animating: true, looping: true, elapsed: 0 });
+    s = reduceClock(s, { type: "tick", ms: (2_000 + HOLD_MS) * 3 + 100 });
+    expect(s).toMatchObject({ pos: 1, elapsed: 100, animating: true });
+  });
+
+  it("with reduced motion a jump shows the stage whole at once, with no loop and the run paused", () => {
+    const s = reduceClock(fresh(true, true), { type: "jump", pos: 2 });
+    expect(s).toMatchObject({
+      pos: 2,
+      elapsed: 3_000,
+      playing: false,
+      animating: false,
+      looping: false,
+    });
+    expect(reduceClock(s, { type: "tick", ms: 100_000 }).elapsed).toBe(3_000);
+  });
+
+  it("reduced motion turned on while a loop runs shows the stage whole", () => {
+    let s = reduceClock(fresh(), { type: "jump", pos: 1 });
+    s = reduceClock(s, { type: "still", still: true });
+    expect(s).toMatchObject({ animating: false, elapsed: 2_000, pos: 1 });
   });
 
   it("a step while playing starts the stage from its beginning and keeps playing", () => {

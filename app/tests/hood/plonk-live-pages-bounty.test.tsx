@@ -22,7 +22,7 @@ import { createInput, puzzle } from "../helpers/sim.ts";
 import {
   control,
   drawingText,
-  railButton,
+  jumpAndHold,
   railStatuses,
   record,
   setReducedMotion,
@@ -171,12 +171,10 @@ describe("the solver page", () => {
       fireEvent.click(control("Previous stage") as HTMLElement);
     });
     expect(shownStage()).toBe("pairing");
-    await act(async () => {
-      fireEvent.click(railButton("round-3") as HTMLElement);
-    });
+    // A jump loops the landed stage from its beginning (spec 8, "Proof lab"); it is held there.
+    await jumpAndHold("round-3");
     expect(shownStage()).toBe("round-3");
-    // A paused jump plays the landed stage from its beginning to its end (spec 8, "Proof lab").
-    await waitFor(() => expect(railStatuses()["round-3"]).toBe("done"), { timeout: 30_000 });
+    expect(railStatuses()["round-3"]).toBe("active");
     expect(railStatuses().verdict).toBe("upcoming");
     expect(drawingText()?.desc).toMatch(/quotient t/);
   }, 150_000);

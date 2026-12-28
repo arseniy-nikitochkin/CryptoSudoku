@@ -18,7 +18,7 @@ import { createInput, puzzle } from "../helpers/sim.ts";
 import {
   control,
   expectFollowsTheRun,
-  railButton,
+  jumpAndHold,
   railStatuses,
   record,
   setReducedMotion,
@@ -138,11 +138,9 @@ describe("the solver page", () => {
       fireEvent.click(control("Previous stage") as HTMLElement);
     });
     expect(shownStage()).toBe("pairing");
-    await act(async () => {
-      fireEvent.click(railButton("constraints") as HTMLElement);
-    });
+    await jumpAndHold("constraints");
     expect(shownStage()).toBe("constraints");
-    expect(railStatuses().constraints).toBe("done");
+    expect(railStatuses().constraints).toBe("active");
     expect(railStatuses().verdict).toBe("upcoming");
   }, 90_000);
 });

@@ -23,6 +23,7 @@ import { createInput, puzzle } from "../helpers/sim.ts";
 import {
   control,
   drawingText,
+  jumpAndHold,
   railButton,
   railStatuses,
   record,
@@ -166,14 +167,14 @@ describe("the solver page", () => {
       fireEvent.click(control("Previous stage") as HTMLElement);
     });
     expect(shownStage()).toBe("final-transaction");
-    await act(async () => {
-      fireEvent.click(railButton("verify-queries") as HTMLElement);
-    });
+    // A jump loops the landed stage from its beginning (spec 8, "Proof lab"); it is held there.
+    await jumpAndHold("verify-queries");
     expect(shownStage()).toBe("verify-queries");
-    // A paused jump plays the landed stage from its beginning to its end (spec 8, "Proof lab").
-    await waitFor(() => expect(railStatuses()["verify-queries"]).toBe("done"), { timeout: 30_000 });
+    expect(railStatuses()["verify-queries"]).toBe("active");
     expect(railStatuses().verdict).toBe("upcoming");
-    expect(drawingText()?.desc).toMatch(/Steps 2 to 7 of 8/);
+    // Held at its beginning the drawing names its first batch; the list names the stage.
+    expect(railButton("verify-queries")?.textContent).toMatch(/Steps 2 to 7/);
+    expect(drawingText()?.desc).toMatch(/Verification step 2 of 8/);
   }, 150_000);
 
   it("a 9x9 board is drawn as a schematic of its own size: the run says 81 cells, and shows nothing of the 4x4 sample", async () => {
@@ -182,15 +183,11 @@ describe("the solver page", () => {
     await waitFor(() => expect(railStatuses().verdict).toBe("done"), { timeout: 90_000 });
     expect(finished).toEqual(["succeeded"]);
     await waitFor(() => expect(control("Previous stage")).not.toBeNull());
-    await act(async () => {
-      fireEvent.click(railButton("trace") as HTMLElement);
-    });
+    await jumpAndHold("trace");
     expect(drawingText()?.desc).toMatch(/81 rows/);
     expect(document.querySelector("[data-hood-summary]")?.textContent).toMatch(/81 rows/);
     expect(document.querySelector("[data-hood-summary]")?.textContent).not.toMatch(/16 rows/);
-    await act(async () => {
-      fireEvent.click(railButton("statement") as HTMLElement);
-    });
+    await jumpAndHold("statement");
     expect(drawingText()?.desc).toMatch(/9 by 9 solution/);
     expect(document.querySelector("[data-hood-system]")?.textContent).not.toContain(
       "Toy parameters",

@@ -13,7 +13,7 @@ import { mountApp } from "../helpers/app.tsx";
 import {
   control,
   expectFollowsTheRun,
-  railButton,
+  jumpAndHold,
   railStatuses,
   record,
   setReducedMotion,
@@ -96,9 +96,7 @@ describe("the How it works page", () => {
       fireEvent.click(control("Previous stage") as HTMLElement);
     });
     expect(shownStage()).toBe("pairing");
-    await act(async () => {
-      fireEvent.click(railButton("witness") as HTMLElement);
-    });
+    await jumpAndHold("witness");
     expect(shownStage()).toBe("witness");
   }, 120_000);
 
@@ -124,9 +122,7 @@ describe("the How it works page", () => {
       verdict: "failed",
     });
     expect(document.querySelector("[data-hood-stage-view]")?.textContent).toContain("No proof");
-    await act(async () => {
-      fireEvent.click(railButton("witness") as HTMLElement);
-    });
+    await jumpAndHold("witness");
     expect(document.querySelector("[data-hood-summary]")?.textContent).toMatch(
       /no valid proof can exist/,
     );

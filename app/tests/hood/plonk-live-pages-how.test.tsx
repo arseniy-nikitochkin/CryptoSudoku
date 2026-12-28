@@ -14,7 +14,7 @@ import { mountApp } from "../helpers/app.tsx";
 import {
   control,
   drawingText,
-  railButton,
+  jumpAndHold,
   railStatuses,
   record,
   setReducedMotion,
@@ -126,9 +126,7 @@ describe("the How it works page", () => {
       fireEvent.click(control("Previous stage") as HTMLElement);
     });
     expect(shownStage()).toBe("pairing");
-    await act(async () => {
-      fireEvent.click(railButton("gates") as HTMLElement);
-    });
+    await jumpAndHold("gates");
     expect(shownStage()).toBe("gates");
     expect(drawingText()?.desc).toMatch(/A table of \d+ gates/);
   }, 180_000);

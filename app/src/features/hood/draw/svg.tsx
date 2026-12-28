@@ -8,6 +8,7 @@
 import { createContext, type ReactNode, useContext, useId } from "react";
 import { cn } from "../../../lib/cn.ts";
 import { symbolOf } from "../../../sudoku/format.ts";
+import { useDesign } from "../design-compare.ts";
 import type { HoodSystem } from "../model.ts";
 import { clamp01, n2 } from "./geometry.ts";
 import { textWidth } from "./measure.ts";
@@ -359,6 +360,68 @@ export type ChipProps = {
 /** Width of a monospaced character, as a share of the font size. */
 const MONO_CHAR = 0.6;
 
+/**
+ * A value chip's box, in the design the lab's comparison has chosen (spec 8): a
+ * capsule, or flat, with square corners, its tint and no outline, and a mark at
+ * its left in the colour the outline had, so an active or refused chip still shows.
+ */
+export function ChipBox({
+  x,
+  y,
+  width,
+  height,
+  box,
+  dashed = false,
+}: {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  /** The capsule's classes: a fill and a stroke. */
+  box: string;
+  dashed?: boolean;
+}) {
+  const { chips } = useDesign();
+  const dash = dashed ? "2 3" : undefined;
+  if (chips === "capsule")
+    return (
+      <rect
+        x={n2(x)}
+        y={n2(y)}
+        width={n2(width)}
+        height={n2(height)}
+        rx={n2(height / 2)}
+        strokeWidth={1}
+        strokeDasharray={dash}
+        className={box}
+      />
+    );
+  const classes = box.split(/\s+/).filter(Boolean);
+  // A surface fill vanishes without its outline, so flat chips sit on the sunken tint.
+  const fill = classes
+    .filter((c) => !c.startsWith("stroke-"))
+    .map((c) => (c === "fill-surface" ? "fill-sunken" : c));
+  const stroke = classes.filter((c) => c.startsWith("stroke-"));
+  return (
+    <g>
+      <rect
+        x={n2(x)}
+        y={n2(y)}
+        width={n2(width)}
+        height={n2(height)}
+        rx={2}
+        className={fill.join(" ")}
+      />
+      <path
+        d={`M${n2(x + 1.5)} ${n2(y + 3)}V${n2(y + height - 3)}`}
+        strokeWidth={2}
+        strokeDasharray={dash}
+        className={stroke.join(" ")}
+      />
+    </g>
+  );
+}
+
 /** A small rounded box with a line of text. Its box grows with its text when the drawing is small. */
 export function Chip({
   x,
@@ -383,15 +446,7 @@ export function Chip({
   const left = anchor === "middle" ? x - (width - w) / 2 : x;
   return (
     <g opacity={opacity < 1 ? n2(opacity) : undefined}>
-      <rect
-        x={n2(left)}
-        y={n2(top)}
-        width={n2(width)}
-        height={n2(height)}
-        rx={n2(height / 2)}
-        strokeWidth={1}
-        className={box}
-      />
+      <ChipBox x={left} y={top} width={width} height={height} box={box} />
       <text
         x={n2(anchor === "middle" ? left + width / 2 : left + 10)}
         y={n2(top + height / 2)}
