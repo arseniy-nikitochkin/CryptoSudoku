@@ -5,7 +5,7 @@
  * be cut and retimed so the live view is tested at an exact moment.
  */
 
-import { act } from "@testing-library/react";
+import { act, fireEvent } from "@testing-library/react";
 import { expect, vi } from "vitest";
 import {
   type ChainEvent,
@@ -141,21 +141,59 @@ export async function advance(ms: number): Promise<void> {
 
 /**
  * Lets a stage that a step or a jump started play to its end, on the fake frame clock (spec 8,
- * "Proof lab": "A step or a jump starts the stage it lands on from its beginning ... While it is
- * paused, the drawing plays to its end and stops"). Does nothing while the run plays, whose
- * stages are meant to go on, or when no stage control is offered (reduced motion), where the
- * stage is whole at once.
+ * "Proof lab": a step "starts the stage it lands on from its beginning ... While it is paused, the
+ * drawing plays to its end and stops"; a jump plays the chosen stage in a loop). Does nothing while
+ * the run plays, whose stages are meant to go on, or when no stage control is offered (reduced
+ * motion), where the stage is whole at once.
+ *
+ * A stepped stage stops at its end. A looping stage never stops, so this waits for its drawing to
+ * reach the end (its status is done or failed, in the rest before it loops again) and then stops it there
+ * with the stage control, which leaves the stage whole and still.
  */
 export async function settle(): Promise<void> {
-  if (control("Pause")) return;
   for (let i = 0; i < 600; i++) {
     // A run that replaced this one meanwhile plays on its own: nothing to wait for.
     if (control("Pause")) return;
     const stage = document.querySelector<HTMLElement>("[data-hood-stage-control]");
     if (stage?.dataset.hoodStageControl !== "moving") return;
-    await advance(500);
+    // A stage that ends in failure is "failed" at its end, as one that succeeds is "done".
+    const status = document.querySelector<HTMLElement>("[data-hood-stage-view]")?.dataset.status;
+    if (status === "done" || status === "failed") {
+      await act(async () => {
+        fireEvent.click(stage);
+      });
+      return;
+    }
+    await advance(250);
   }
   throw new Error("the stage did not reach its end");
+}
+
+/**
+ * Jumps to a stage from the list, in a page that runs on real timers, and stops the loop the jump
+ * starts (spec 8, "Step and jump"). happy-dom's animation frames follow one another with no gap, so a
+ * loop left going keeps React busy and an awaited `act` never returns. The stage control pauses the
+ * stage where it is, and the stage is the one chosen.
+ */
+export async function jumpAndHold(id: string, toEnd = false): Promise<void> {
+  const rail = railButton(id);
+  if (!rail) throw new Error(`no stage ${id} in the list`);
+  // A plain click returns at once (its `act` is synchronous), with the loop started.
+  fireEvent.click(rail);
+  if (toEnd) {
+    // The stage plays to its end, where it is held.
+    await waitFor(
+      () =>
+        expect(["done", "failed"]).toContain(
+          document.querySelector<HTMLElement>("[data-hood-stage-view]")?.dataset.status,
+        ),
+      60_000,
+    );
+  }
+  await act(async () => {
+    const stage = document.querySelector<HTMLElement>("[data-hood-stage-control]");
+    if (stage?.dataset.hoodStageControl === "moving") fireEvent.click(stage);
+  });
 }
 
 /**

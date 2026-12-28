@@ -67,6 +67,14 @@ async function openLab() {
   return m;
 }
 
+/**
+ * Gets the run playing on a stage: restarts it and steps forward to the stage, the run still
+ * playing (a jump pauses the run, spec 8, so it cannot be used for a stage that is playing).
+ */
+async function playStage(id: string) {
+  await click(control("Restart"));
+  for (let i = 0; i < ids.indexOf(id); i++) await click(control("Next stage"));
+}
 const click = async (el: HTMLElement | null) => {
   if (!el) throw new Error("no such control");
   await act(async () => {
@@ -150,8 +158,7 @@ describe("the STARK lab with reduced motion", () => {
     setReducedMotion(true);
     await openLab();
     // A stage of the trace, whose drawing is built up row by row when motion is allowed.
-    await click(control("Play"));
-    await click(railButton("trace"));
+    await playStage("trace");
     await advance(100);
     expect(shownStage()).toBe("trace");
     expect(shownStatus()).toBe("active");
@@ -191,8 +198,7 @@ describe("the STARK lab with reduced motion", () => {
     const moving: string[] = [];
     // The last stage is the verdict, where playing starts again from the first: it is not played here.
     for (const id of ids.slice(0, -1)) {
-      await click(control("Play"));
-      await click(railButton(id));
+      await playStage(id);
       await advance(100);
       expect(shownStage(), id).toBe(id);
       expect(shownStatus(), id).toBe("active");
@@ -212,8 +218,7 @@ describe("the STARK lab with reduced motion", () => {
     await openLab();
     const moving: string[] = [];
     for (const id of ids.slice(0, -1)) {
-      if (control("Play")) await click(control("Play"));
-      await click(railButton(id));
+      if (control("Play")) await playStage(id);
       await advance(100);
       const early = svgMarkup();
       await advance(2_500);

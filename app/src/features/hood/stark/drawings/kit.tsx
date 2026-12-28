@@ -14,7 +14,13 @@
 import { type ReactNode, useId } from "react";
 import { cn } from "../../../../lib/cn.ts";
 import { textWidth, wrapText } from "../../draw/measure.ts";
-import { type HoodPanel, HoodViewProvider, MIN_TEXT_PX, useHoodView } from "../../draw/svg.tsx";
+import {
+  ChipBox,
+  type HoodPanel,
+  HoodViewProvider,
+  MIN_TEXT_PX,
+  useHoodView,
+} from "../../draw/svg.tsx";
 import type { TranscriptEvent } from "../transcript.ts";
 import { clamp01, easeOut, n2, span } from "./geometry.ts";
 import type { StarkStageStatus } from "./props.ts";
@@ -421,16 +427,7 @@ export function Chip({
   const top = y - (height - h) / 2;
   return (
     <g opacity={opacity < 1 ? n2(opacity) : undefined}>
-      <rect
-        x={n2(left)}
-        y={n2(top)}
-        width={n2(width)}
-        height={n2(height)}
-        rx={n2(height / 2)}
-        strokeWidth={1}
-        strokeDasharray={dashed ? "2 3" : undefined}
-        className={box}
-      />
+      <ChipBox x={left} y={top} width={width} height={height} box={box} dashed={dashed} />
       <text
         x={n2(left + width / 2)}
         y={n2(top + height / 2)}

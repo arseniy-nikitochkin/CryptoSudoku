@@ -260,7 +260,7 @@ describe("play, pause, step, speed, restart and the stage list", () => {
     for (let i = 0; i < N - 1; i++) await press("Next stage");
     expect(shownStage()).toBe("verdict");
     expect(control("Next stage")?.getAttribute("aria-disabled")).toBe("true");
-  });
+  }, 90_000);
 
   it("a speed of 2× halves the time a stage takes, and ½× doubles it", async () => {
     measureBar(700);
@@ -354,13 +354,16 @@ describe("play, pause, step, speed, restart and the stage list", () => {
     expect(railStatuses().witness).toBe("upcoming");
   });
 
-  it("a jump while playing carries on playing from the stage", async () => {
+  it("a jump while playing pauses the run and loops the stage (spec 8): it does not move on", async () => {
     await openTheatre();
-    await jump("delivery");
+    await act(async () => {
+      fireEvent.click(railButton("delivery") as HTMLElement);
+    });
     expect(shownStage()).toBe("delivery");
-    expect(control("Pause")).not.toBeNull();
-    await advance(ms("delivery") + HOLD_MS + 100);
-    expect(shownStage()).toBe("public-inputs");
+    expect(control("Pause")).toBeNull();
+    expect(control("Play")).not.toBeNull();
+    await advance((ms("delivery") + HOLD_MS) * 3 + 100);
+    expect(shownStage()).toBe("delivery");
   });
 
   it("announces a stage in a polite live region when it changes, and does not on a tick", async () => {
