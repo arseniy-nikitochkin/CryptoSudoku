@@ -231,6 +231,34 @@ export async function createBounty(
       // The caller needs the address and the id to look for this bounty, and to call again with
       // the same id (spec 7.2 "How a call ends").
       if (error instanceof OutcomeUnknownError) throw error.forCreate(derived.address, id);
+      // A failure of the create: another call with this id may have landed first. When a Bounty
+      // is at the address now, the error says so, with the address.
+      if (
+        error instanceof TransactionFailedError &&
+        (error.stage === "preflight" || error.stage === "execution")
+      ) {
+        let exists = false;
+        try {
+          // A landed failure binds the read to the slot it ran in. An abort here does not hide the
+          // failure: the original error is thrown.
+          const there = await readSnapshot(
+            ctx.transport,
+            derived.address,
+            "confirmed",
+            error.slot ?? undefined,
+          );
+          exists = there !== null && there.owner === ctx.program;
+        } catch {
+          // Unreadable, or aborted: the failure of the create stands.
+        }
+        if (exists) {
+          throw new BountyExistsError(derived.address, id, {
+            signature: error.signature,
+            landed: error.landed,
+            cause: error,
+          });
+        }
+      }
       throw error;
     }
   });
@@ -411,7 +439,13 @@ async function runCommit(
   };
 
   // The guard on committing again (spec 7.2): a Submission of this instance in state Committed.
-  const { submission } = await readSubmission(ctx, input.bounty, solver, "confirmed", landedSlot);
+  const { submission, contextSlot: submissionSlot } = await readSubmission(
+    ctx,
+    input.bounty,
+    solver,
+    "confirmed",
+    landedSlot,
+  );
   const entry: StoredSolution = {
     ...identityKeyed,
     solution: new Uint8Array(input.solution),
@@ -441,6 +475,17 @@ async function runCommit(
     }
     if (bytesEqual(submission.commitment, commitment)) {
       await put();
+      // This commit is on the chain: the slot of the read that found it is recorded as the slot it
+      // landed by (it landed at or before it), so a later reveal knows a commit landed here.
+      root.landedCommits.set(
+        key,
+        laterSlot(root.landedCommits.get(key), submissionSlot) ?? submissionSlot,
+      );
+      try {
+        await storeUsed.clearPending(identityKeyed, [], submissionSlot);
+      } catch {
+        // The record stays missing, which is the safe side.
+      }
       return {
         alreadyCommitted: true,
         commitment,
@@ -997,9 +1042,16 @@ async function runReveal(
     ) {
       let again: Awaited<ReturnType<typeof readSubmission>> | null = null;
       try {
-        again = await readSubmission(ctx, input.bounty, solver, "confirmed");
-      } catch (readError) {
-        if (readError instanceof AbortedError) throw readError;
+        // A landed failure binds the read to the slot it ran in.
+        again = await readSubmission(
+          ctx,
+          input.bounty,
+          solver,
+          "confirmed",
+          error.slot ?? undefined,
+        );
+      } catch {
+        // Unreadable, or aborted: the failure stands.
       }
       const attempts = error.signature === null ? [] : [error.signature];
       if (again !== null && again.submission === null) {

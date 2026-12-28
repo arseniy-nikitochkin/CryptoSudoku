@@ -222,15 +222,18 @@ function createContext(client: object, config: SudokuBountyConfig): SdkContext {
 }
 
 function buildInstructionApi(root: SdkContext): SudokuBountyInstructions {
-  // Reads repeat on failure like those of the actions (spec 7.2 "Failed reads").
-  const ctx = scope(root, undefined);
+  // Reads repeat on failure like those of the actions (spec 7.2 "Failed reads"), with one read
+  // budget for each call of a function, not one for the client's life.
+  const fresh = () => scope(root, undefined);
   return {
     async createBounty(input) {
+      const ctx = fresh();
       const { identity } = ctx.signers();
       const built = await buildCreate(ctx, input, identity, input.id ?? randomId());
       return built;
     },
     async commit(input) {
+      const ctx = fresh();
       const { identity } = ctx.signers();
       const bounty = await readBounty(ctx, input.bounty, "confirmed");
       let commitment = input.commitment;
@@ -244,6 +247,7 @@ function buildInstructionApi(root: SdkContext): SudokuBountyInstructions {
       return buildCommit(ctx, bounty, identity, commitment);
     },
     async reveal(input) {
+      const ctx = fresh();
       const { payer, identity } = ctx.signers();
       const bounty = await readBounty(ctx, input.bounty, "finalized");
       const clock = await readClock(ctx, "finalized");
@@ -274,6 +278,7 @@ function buildInstructionApi(root: SdkContext): SudokuBountyInstructions {
       return buildReveal(ctx, bounty, submission, identity, input.solution, claimPart);
     },
     async claim(input) {
+      const ctx = fresh();
       const { payer, identity } = ctx.signers();
       const bounty = await readBounty(ctx, input.bounty, "confirmed");
       const solver = input.solver ?? identity.address;
@@ -285,11 +290,13 @@ function buildInstructionApi(root: SdkContext): SudokuBountyInstructions {
       return buildClaim(await buildClaimPart(ctx, bounty, submission, signer, payer));
     },
     async closeBounty(input) {
+      const ctx = fresh();
       const { payer, identity } = ctx.signers();
       const bounty = await readBounty(ctx, input.bounty, "confirmed");
       return buildClose(ctx, bounty, identity, payer, await readVaultBalance(ctx, bounty));
     },
     async recoverRent(input) {
+      const ctx = fresh();
       const { identity } = ctx.signers();
       const { submission } = await readSubmission(ctx, input.bounty, identity.address, "confirmed");
       if (submission === null) {

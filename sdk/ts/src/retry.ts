@@ -252,16 +252,21 @@ async function guarded<T>(
   budget: Budget | null,
   timeoutError: () => Error,
   call: (signal: AbortSignal) => Promise<T>,
+  extra?: AbortSignal,
 ): Promise<T> {
-  if (signal?.aborted) throw new AbortedError({ cause: signal.reason });
+  const outer = [signal, extra].filter((s): s is AbortSignal => s !== undefined);
+  const aborted = outer.find((s) => s.aborted);
+  if (aborted) throw new AbortedError({ cause: aborted.reason });
   const stop = new AbortController();
-  const combined = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal;
-  let onAbortCleanup: () => void = () => {};
+  const { signal: combined, dispose } = anySignal([...outer, stop.signal]);
+  const listeners: [AbortSignal, () => void][] = [];
   try {
     return await new Promise<T>((resolve, reject) => {
-      const abort = () => reject(new AbortedError({ cause: signal?.reason }));
-      signal?.addEventListener("abort", abort, { once: true });
-      onAbortCleanup = () => signal?.removeEventListener("abort", abort);
+      for (const s of outer) {
+        const abort = () => reject(new AbortedError({ cause: s.reason }));
+        s.addEventListener("abort", abort, { once: true });
+        listeners.push([s, abort]);
+      }
       call(combined).then(resolve, reject);
       requestTimeout(scheduler, REQUEST_TIMEOUT_MS, stop.signal).then(
         () => {
@@ -272,9 +277,38 @@ async function guarded<T>(
       );
     });
   } finally {
-    onAbortCleanup();
+    for (const [s, abort] of listeners) s.removeEventListener("abort", abort);
+    dispose();
     stop.abort();
   }
+}
+
+/**
+ * A signal that aborts when any of `signals` does, and a `dispose` that removes what was added to
+ * them. `AbortSignal.any` where it exists (it is missing in Safari before 17.4); otherwise a
+ * controller that listens to each of them, until `dispose` is called.
+ */
+function anySignal(signals: readonly AbortSignal[]): { signal: AbortSignal; dispose: () => void } {
+  if (typeof AbortSignal.any === "function") {
+    return { signal: AbortSignal.any([...signals]), dispose: () => {} };
+  }
+  const controller = new AbortController();
+  const listeners: [AbortSignal, () => void][] = [];
+  for (const s of signals) {
+    if (s.aborted) {
+      controller.abort(s.reason);
+      break;
+    }
+    const onAbort = () => controller.abort(s.reason);
+    s.addEventListener("abort", onAbort, { once: true });
+    listeners.push([s, onAbort]);
+  }
+  return {
+    signal: controller.signal,
+    dispose: () => {
+      for (const [s, onAbort] of listeners) s.removeEventListener("abort", onAbort);
+    },
+  };
 }
 
 /**
@@ -360,9 +394,30 @@ export function withRetries(transport: Transport, policy: RetryPolicy): Transpor
         null,
         () => new TransportSendError("network", "No answer within 30 seconds."),
         (signal) => original.sendTransaction(transaction, signature, { ...options, signal }),
+        options?.signal,
       ),
     getSignatureStatuses: (signatures, options) =>
-      run((signal) => original.getSignatureStatuses(signatures, { ...options, signal })),
+      run(async (signal) => {
+        const { minContextSlot, ...asked } = options;
+        const answer = await original.getSignatureStatuses(signatures, { ...asked, signal });
+        // With `minContextSlot` an answer is kept when it shows a transaction confirmed or
+        // finalized (evidence of its own), or finds nothing at or after that slot. Any other, an
+        // older one or one that shows only `processed`, is a failed read.
+        if (minContextSlot === undefined) return answer;
+        const landed = answer.statuses.some(
+          (status) =>
+            status?.confirmationStatus === "confirmed" ||
+            status?.confirmationStatus === "finalized",
+        );
+        if (landed) return answer;
+        if (answer.statuses.some((status) => status !== null)) {
+          throw new TransportReadError(
+            "unavailable",
+            "The node shows the transaction only as processed.",
+          );
+        }
+        return checkSlot(minContextSlot, answer);
+      }),
     getRecentPrioritizationFees: (accounts) =>
       run((signal) => original.getRecentPrioritizationFees(accounts, signal)),
     getMinimumBalanceForRentExemption: (dataSize) =>

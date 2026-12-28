@@ -336,19 +336,36 @@ export class InvalidAccountError extends SudokuBountyError {
 
 /**
  * `createBounty` was given an `id` whose Bounty already exists at its address: it may be the
- * bounty an earlier call whose outcome was unknown was creating. Nothing was sent (spec 7.2
- * "How a call ends").
+ * bounty an earlier call whose outcome was unknown was creating. Once the call has seen it, it
+ * signs nothing more (spec 7.2 "How a call ends").
  */
 export class BountyExistsError extends SudokuBountyError {
   readonly bounty: Address;
   readonly id: bigint;
-  constructor(bounty: Address, id: bigint) {
+  /** The signature of the failed create when the Bounty appeared only after it was signed; else null. */
+  readonly signature: Signature | null;
+  /** Whether that failed create landed (and paid its fee); false when nothing was signed. */
+  readonly landed: boolean;
+  /**
+   * @param failed Given when the Bounty was found only after a create was signed and failed: the
+   * error of that transaction is the `cause`, and a fee may have been paid.
+   */
+  constructor(
+    bounty: Address,
+    id: bigint,
+    failed?: { signature: Signature | null; landed: boolean; cause: unknown },
+  ) {
     super(
       "bounty-exists",
-      `An account already exists at ${bounty}, the address of id ${id}. Nothing was sent. If an earlier create with this id was unknown, this may be that bounty: read it with getStatus.`,
+      failed === undefined
+        ? `An account already exists at ${bounty}, the address of id ${id}, so no new create was signed. If an earlier create with this id was unknown, this may be that bounty: read it with getStatus.`
+        : `An account already exists at ${bounty}, the address of id ${id}, and this create failed${failed.landed ? " after it landed, so its fee was paid" : ""}. It may be the bounty an earlier create with this id made: read it with getStatus.`,
+      failed === undefined ? undefined : { cause: failed.cause },
     );
     this.bounty = bounty;
     this.id = id;
+    this.signature = failed?.signature ?? null;
+    this.landed = failed?.landed ?? false;
   }
 }
 
@@ -474,6 +491,8 @@ export class TransactionFailedError extends SudokuBountyError {
    * index is in an instruction that follows it (spec 7.2 "How a call ends").
    */
   readonly anchorIndex: number | null;
+  /** The slot the transaction landed in, when `landed` is true; null otherwise. */
+  readonly slot: bigint | null;
   /** The program's error, by name and code, when the failure is one. */
   readonly programError: { readonly name: string; readonly code: number } | null;
   constructor(
@@ -484,10 +503,12 @@ export class TransactionFailedError extends SudokuBountyError {
       stage: TransactionFailedError["stage"];
       failure: TransactionFailure | null;
       anchorIndex?: number | null;
+      slot?: bigint | null;
       cause?: unknown;
     },
   ) {
     super("transaction-failed", message, { cause: details.cause });
+    this.slot = details.slot ?? null;
     this.anchorIndex = details.anchorIndex ?? null;
     this.signature = details.signature;
     this.landed = details.landed;

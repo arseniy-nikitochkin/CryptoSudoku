@@ -282,7 +282,16 @@ export interface Transport {
    */
   getSignatureStatuses(
     signatures: readonly Signature[],
-    options: { readonly searchTransactionHistory: boolean; readonly signal?: AbortSignal },
+    options: {
+      readonly searchTransactionHistory: boolean;
+      readonly signal?: AbortSignal;
+      /**
+       * Asked of the retrying wrapper only, never sent to a node (the RPC has no such option): an
+       * answer below this slot is repeated like a failed read, within the call's read budget,
+       * unless it shows a status at confirmed or finalized. A transport receives the options without it.
+       */
+      readonly minContextSlot?: bigint;
+    },
   ): Promise<SignatureStatuses>;
 
   /**
@@ -331,7 +340,6 @@ function realTimeout(ms: number, signal?: AbortSignal): Promise<void> {
       signal?.removeEventListener("abort", onAbort);
       resolve();
     }, ms);
-    timer.unref?.();
     signal?.addEventListener("abort", onAbort, { once: true });
   });
 }

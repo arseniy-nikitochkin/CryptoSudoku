@@ -85,7 +85,7 @@ import {
   startingPrice,
 } from "./fees.ts";
 import { COMPUTE_BUDGET_PROGRAM } from "./programs.ts";
-import { floorOf, type Marks, withRetries } from "./retry.ts";
+import { DEFAULT_READ_TIMEOUT_MS, floorOf, isRetrying, type Marks, withRetries } from "./retry.ts";
 import {
   type Commitment,
   percentile75,
@@ -299,6 +299,24 @@ function throwIfAborted(signal: AbortSignal | undefined): void {
   if (signal?.aborted) throw signal.reason ?? new Error("aborted");
 }
 
+/**
+ * The environment with a transport that repeats failed reads (spec 7.2 "Failed reads"). A transport
+ * that is wrapped already keeps its own policy, budget and marks; a plain one is wrapped here, for
+ * `readTimeoutMs` (default two minutes) in all.
+ */
+function repeatingReads(environment: LandingEnvironment, signal: AbortSignal | undefined) {
+  if (isRetrying(environment.transport)) return environment;
+  return {
+    ...environment,
+    transport: withRetries(environment.transport, {
+      scheduler: environment.scheduler,
+      signal,
+      timeoutMs: environment.readTimeoutMs ?? DEFAULT_READ_TIMEOUT_MS,
+      ...(environment.marks === undefined ? {} : { marks: environment.marks }),
+    }),
+  };
+}
+
 /** A read made by the landing loop failed after the transport's repeats. */
 async function read<T>(signal: AbortSignal | undefined, action: () => Promise<T>): Promise<T> {
   throwIfAborted(signal);
@@ -369,7 +387,13 @@ async function resolve(
   let expiredAt: bigint | null = null;
   for (let round = 0; ; round++) {
     const answer = await read(signal, () =>
-      transport.getSignatureStatuses([attempt.signature], { searchTransactionHistory: true }),
+      transport.getSignatureStatuses([attempt.signature], {
+        searchTransactionHistory: true,
+        // While the expiry waits for its proof, an answer that neither finds nothing at or after it
+        // nor shows the transaction confirmed is a failed read: repeated within the call's read
+        // time, then the call ends unresolved.
+        ...(expiredAt === null ? {} : { minContextSlot: expiredAt }),
+      }),
     );
     if (answer.contextSlot > highSlot) highSlot = answer.contextSlot;
     const status = answer.statuses[0] ?? null;
@@ -378,26 +402,30 @@ async function resolve(
       if (status.confirmationStatus === "confirmed" || status.confirmationStatus === "finalized") {
         return { kind: "landed", status };
       }
-    } else {
-      if (expiredAt !== null && answer.contextSlot >= expiredAt) return { kind: "expired" };
-      const slotsSaySo = blocksLeft !== null && highSlot - finalizedSlot >= blocksLeft;
-      if (expiredAt === null && (elapsed >= nextFinalizedRead || slotsSaySo)) {
-        const finalized = await read(signal, () => transport.getFinalizedBlock());
-        if (finalized.slot > highSlot) highSlot = finalized.slot;
-        finalizedSlot = finalized.slot;
-        blocksLeft = attempt.lastValidBlockHeight - finalized.blockHeight;
-        if (blocksLeft < 0n) {
-          expiredAt = finalized.slot;
-          if (answer.contextSlot >= expiredAt) return { kind: "expired" };
-        }
-        // The trigger is set anew from the blocks still left.
-        nextFinalizedRead =
-          blocksLeft > 0n
-            ? elapsed + Math.min(MAX_QUIET_MS, Number(blocksLeft) * MIN_BLOCK_MS)
-            : elapsed + environment.pollMs;
-      }
-      await hooks.onNoStatus?.(round);
+    } else if (expiredAt !== null && answer.contextSlot >= expiredAt) {
+      return { kind: "expired" };
     }
+    // Not confirmed yet: the expiry is looked for, also while a node shows the transaction as
+    // processed (a processed status can stay for ever on a node that is behind). Only an answer
+    // that finds nothing proves it.
+    const slotsSaySo = blocksLeft !== null && highSlot - finalizedSlot >= blocksLeft;
+    if (expiredAt === null && (elapsed >= nextFinalizedRead || slotsSaySo)) {
+      const finalized = await read(signal, () => transport.getFinalizedBlock());
+      if (finalized.slot > highSlot) highSlot = finalized.slot;
+      finalizedSlot = finalized.slot;
+      blocksLeft = attempt.lastValidBlockHeight - finalized.blockHeight;
+      if (blocksLeft < 0n) {
+        expiredAt = finalized.slot;
+        if (status === null && answer.contextSlot >= expiredAt) return { kind: "expired" };
+      }
+      // The trigger is set anew from the blocks still left.
+      nextFinalizedRead =
+        blocksLeft > 0n
+          ? elapsed + Math.min(MAX_QUIET_MS, Number(blocksLeft) * MIN_BLOCK_MS)
+          : elapsed + environment.pollMs;
+    }
+    // Resends go out only while there is no status.
+    if (status === null) await hooks.onNoStatus?.(round);
     await environment.scheduler.sleep(environment.pollMs, signal);
     elapsed += environment.pollMs;
   }
@@ -559,9 +587,10 @@ function withoutSigner(
  * `deadlineError` and `beforeSend` throw.
  */
 export async function landTransaction(
-  environment: LandingEnvironment,
+  given: LandingEnvironment,
   spec: LandingSpec,
 ): Promise<Landed> {
+  const environment = repeatingReads(given, spec.signal);
   const { transport } = environment;
   const attempts: SignedAttempt[] = [];
   const { signal, onProgress, txId, label } = spec;
@@ -824,14 +853,22 @@ export async function landTransaction(
     };
     let simulationFailed: TransportSendError | null = null;
     let counted = false;
+    // Once the version has landed or expired nothing about its sends is reported any more, and the
+    // sends still outstanding are given up (their answers cannot change the outcome).
+    let closed = false;
+    const sends = new AbortController();
+    const sendReport = (event: ProgressReport) => {
+      if (!closed) report(onProgress, event);
+    };
     const firstSend = (async () => {
       try {
         const seen = environment.marks ? floorOf(environment.marks, "confirmed") : 0n;
         const sent = await transport.sendTransaction(signed, signature, {
           simulate: true,
+          signal: sends.signal,
           ...(seen > 0n ? { minContextSlot: seen } : {}),
         });
-        report(onProgress, { type: "sent", txId, signature, preflight: sent.preflight });
+        sendReport({ type: "sent", txId, signature, preflight: sent.preflight });
       } catch (error) {
         if (
           error instanceof TransportSendError &&
@@ -843,7 +880,7 @@ export async function landTransaction(
           if (!counted) simulationFailed = error;
           return;
         }
-        report(onProgress, { type: "sent", txId, signature, preflight: "unknown" });
+        sendReport({ type: "sent", txId, signature, preflight: "unknown" });
       }
     })();
     {
@@ -890,18 +927,23 @@ export async function landTransaction(
           if (spec.canResend && !(await spec.canResend())) return;
           // Not awaited: an earlier send that gets no answer does not hold back the next resend
           // or the status polls, and a resend that fails changes nothing (the status decides).
-          transport.sendTransaction(signed, signature, { simulate: false }).then(
-            () => {
-              resends++;
-              report(onProgress, { type: "resent", txId, signature, resend: resends });
-            },
-            () => {},
-          );
+          transport
+            .sendTransaction(signed, signature, { simulate: false, signal: sends.signal })
+            .then(
+              () => {
+                resends++;
+                sendReport({ type: "resent", txId, signature, resend: resends });
+              },
+              () => {},
+            );
         },
       });
     } catch (error) {
+      closed = true;
       throw unknown(error instanceof ReadFailure ? (error.cause ?? error) : error);
     }
+    closed = true;
+    sends.abort();
     if (resolution.kind === "expired") {
       report(onProgress, {
         type: "expired",
@@ -935,7 +977,14 @@ export async function landTransaction(
     if (status.err !== null) {
       const wrapped = new TransactionFailedError(
         `The transaction landed with an error: ${status.err.summary}`,
-        { signature, landed: true, stage: "execution", failure: status.err, anchorIndex },
+        {
+          signature,
+          landed: true,
+          stage: "execution",
+          failure: status.err,
+          anchorIndex,
+          slot: status.slot,
+        },
       );
       report(onProgress, {
         type: "failed",
@@ -1017,10 +1066,11 @@ async function watchFinalization(
  * still unresolved.
  */
 export async function settleAttempts(
-  environment: LandingEnvironment,
+  given: LandingEnvironment,
   attempts: readonly SignedAttempt[],
   signal: AbortSignal | undefined,
 ): Promise<{ landed: boolean; slot: bigint | null }> {
+  const environment = repeatingReads(given, signal);
   let landed = false;
   let slot: bigint | null = null;
   for (const attempt of attempts) {

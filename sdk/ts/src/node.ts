@@ -25,8 +25,8 @@ function isCode(error: unknown, code: string): boolean {
  * Writes `text` to `temporary` and forces it to disk, so that what is renamed or linked into place
  * is whole: a crash leaves the old file or the new one, never half of one.
  */
-async function writeDurably(temporary: string, text: string): Promise<void> {
-  const handle = await open(temporary, "w", 0o600);
+async function writeDurably(temporary: string, text: string, flags = "w"): Promise<void> {
+  const handle = await open(temporary, flags, 0o600);
   try {
     await handle.writeFile(text, "utf8");
     await handle.sync();
@@ -42,7 +42,11 @@ async function writeDurably(temporary: string, text: string): Promise<void> {
  * taken, so an existing entry is never overwritten; updates of pending commits rename it over the
  * entry. A file that cannot be read as an entry (a crash or a full disk left it truncated) does
  * not block a new entry of the same identity: it is renamed aside to `<name>.unreadable-<n>`, never
- * deleted, and `list` skips it. Two processes updating the same entry at once are not coordinated.
+ * deleted, and `list` skips it. On a file system
+ * without hard links the entry's file is created directly (exclusively, never over another), so
+ * the entry is visible while it is being written: a reader in that moment sees a file that is not
+ * yet an entry, which `list` skips and a concurrent `put` of the same identity would set aside.
+ * Two processes updating the same entry at once are not coordinated.
  * Entries contain the plaintext solution: protect the directory.
  *
  * @param directory Where the files go.
@@ -83,7 +87,16 @@ export function createFileSolutionStore(directory: string): SolutionStore {
       return true;
     } catch (error) {
       if (isCode(error, "EEXIST")) return false;
-      throw error;
+      // A file system without hard links: create the entry's file exclusively instead ("wx" fails
+      // when the name is taken). A crash in the middle leaves a truncated file, which `put` sets
+      // aside like any file that is not an entry.
+      try {
+        await writeDurably(target, text, "wx");
+        return true;
+      } catch (fallback) {
+        if (isCode(fallback, "EEXIST")) return false;
+        throw fallback;
+      }
     } finally {
       await unlink(temporary).catch(() => {});
     }
