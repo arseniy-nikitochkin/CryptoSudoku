@@ -235,6 +235,8 @@ Each milestone names its proof. A milestone is done when the proof exists in the
 | M9 | Web app, publicly hosted (8) | A public URL. A manual walkthrough with a real wallet on devnet, recorded step by step, covering every screen, action and warning of section 8, including paying an unpaid winner and recovering rent |
 | M10 | README, limitations and pre-mainnet list (14), change log (16). A red team of the client side | A fresh-context verifier builds and runs the tests from a clean clone using only the README, and follows its deploy steps against a local validator with a fresh program keypair. The developer follows the devnet, IDL and hosting steps. A fresh-context red team of the SDKs, the CLI and the app against the threat rows that depend on clients (3, 20, 21) and the warnings of section 8, with every finding fixed or listed |
 
+**In progress elsewhere.** M9 is being built on branch `web-app`, in the worktree `.claude/worktrees/web-app`, from 2026-12-23, ahead of M6 to M8. Until the SDK and the devnet program exist, its chain actions run against the in-browser simulation of spec section 8; they are then wired to the SDK, and the walkthrough of M9 is done on devnet.
+
 ### 3.2 Phase 2: proof schemes
 
 Phase 2 starts after M10. M12 comes before any phase 2 program code.
