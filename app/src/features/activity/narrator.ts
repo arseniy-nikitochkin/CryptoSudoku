@@ -29,6 +29,7 @@ import {
   type TxLabel,
 } from "../../chain/index.ts";
 import { formatDuration, formatInteger, formatUnits, shortenAddress } from "../../lib/format.ts";
+import { verifyStepTopic } from "../proof/figures.ts";
 import type {
   ActivityState,
   CheckView,
@@ -823,8 +824,14 @@ function stepStarted(
     }
     case "verify-proof": {
       const steps = num(d.steps);
+      const units = num(d.computeUnits);
+      const limit = num(d.stepLimit);
+      const why =
+        units !== null && limit !== null
+          ? ` The preview assumes about ${formatInteger(units)} compute units, a placeholder above the 1,400,000 one transaction allows, so each step uses at most ${formatInteger(limit)}.`
+          : "";
       return line(
-        `Verification is spread over ${steps ?? "several"} transactions. Illustrative design (spec 15.4).`,
+        `Verification is spread over ${steps ?? "several"} transactions.${why} Illustrative design (spec 8, 15.7).`,
         "neutral",
         "stage",
         ["provisional"],
@@ -1219,7 +1226,7 @@ export function narrate(entry: LogEntry, ctx: NarratorContext): Narration | null
     case "verify.step":
       if (event.stage === "sending")
         return line(
-          `Verification step ${event.index + 1} of ${event.total} is sent: about ${formatInteger(event.computeUnits)} placeholder compute units.`,
+          `Verification step ${event.index + 1} of ${event.total} is sent: ${verifyStepTopic(event.index, event.total).toLowerCase()}, about ${formatInteger(event.computeUnits)} placeholder compute units.`,
           "neutral",
           "detail",
           ["provisional", "stub"],

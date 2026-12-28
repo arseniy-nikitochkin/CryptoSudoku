@@ -55,7 +55,10 @@ export interface StubPlaceholders {
   readonly serialiseMs: number;
   /** Compute units the stub verifier reports in total. */
   readonly verifyComputeUnits: number;
-  /** Chunked delivery only: transactions the verification is spread over. */
+  /**
+   * Transactions the verification is spread over: 1 when inline, else the
+   * total compute over {@link VERIFY_STEP_COMPUTE_LIMIT}, rounded up.
+   */
   readonly verifyTransactions: number;
   /**
    * Chunked delivery only: proof bytes per upload transaction. Spec 15.7 says
@@ -125,6 +128,20 @@ const unknown = (unit: FigureUnit, note: string): Figure => ({
   measured: false,
   note,
 });
+
+/**
+ * The most compute one verification step of a chunked proof may use, which
+ * leaves room for the rest of its transaction (spec 8).
+ */
+export const VERIFY_STEP_COMPUTE_LIMIT = 1_200_000;
+
+/** Verification steps for a total compute: as few as keep each step within the limit. */
+export function verifyStepsFor(totalComputeUnits: number): number {
+  return Math.max(1, Math.ceil(totalComputeUnits / VERIFY_STEP_COMPUTE_LIMIT));
+}
+
+/** Placeholder total of the STARK stub's verifier: the target of Mosaic's FRI-STARK verifier (spec 8, 15.7). */
+const STARK_VERIFY_COMPUTE = 9_400_000;
 
 const NO_BROWSER_TIME = unknown(
   "seconds",
@@ -388,12 +405,12 @@ export const SCHEMES: readonly SchemeInfo[] = [
         "kilobytes to about a hundred kilobytes; a 64-step Fibonacci proof is about 99 KB (15.7)",
       ),
       verifyCompute: range(
-        1_100_000,
-        1_300_000,
+        STARK_VERIFY_COMPUTE,
+        STARK_VERIFY_COMPUTE,
         "compute-units",
-        "spec 15.4",
+        "spec 15.7",
         true,
-        "after a multi-transaction upload, in two examples",
+        "the target of Mosaic's unfinished FRI-STARK verifier, assumed for want of a measurement: neither a Plonky3 figure nor one for this statement. The two examples of 15.4 that verify in one transaction after their upload, 1.1 to 1.3 million, verify other statements",
       ),
       transactions: range(
         null,
@@ -415,13 +432,14 @@ export const SCHEMES: readonly SchemeInfo[] = [
       witnessMs: 300,
       proveMs: 6_000,
       serialiseMs: 200,
-      verifyComputeUnits: 1_200_000,
-      verifyTransactions: 4,
+      verifyComputeUnits: STARK_VERIFY_COMPUTE,
+      verifyTransactions: verifyStepsFor(STARK_VERIFY_COMPUTE),
       chunkBytes: 960,
     },
     notes: [
       "A time-boxed experiment (15.4 step 3); the chunked path is designed only if it starts, so the preview only illustrates it.",
       "The stub's 24,000-byte proof is a placeholder chosen to keep the animation short.",
+      "Chunks are needed for the proof's size, over 1,232 bytes. The preview also assumes its verification needs more than one transaction's 1.4 million compute units, so it verifies in steps.",
     ],
   },
 ];
