@@ -15,7 +15,7 @@ import { mountApp } from "../helpers/app.tsx";
 import {
   control,
   drawingText,
-  railButton,
+  jumpAndHold,
   railStatuses,
   record,
   setReducedMotion,
@@ -126,9 +126,7 @@ describe("the How it works page", () => {
       fireEvent.click(control("Previous stage") as HTMLElement);
     });
     expect(shownStage()).toBe("final-transaction");
-    await act(async () => {
-      fireEvent.click(railButton("upload") as HTMLElement);
-    });
+    await jumpAndHold("upload");
     expect(shownStage()).toBe("upload");
     expect(drawingText()?.desc).toMatch(/25 chunks/);
   }, 180_000);

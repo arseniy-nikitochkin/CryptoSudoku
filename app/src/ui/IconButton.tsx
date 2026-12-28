@@ -14,6 +14,8 @@ export type IconButtonProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, "chi
   tooltip?: boolean;
   /** A keyboard shortcut: its name for `aria-keyshortcuts`, and the key shown in the tooltip. */
   shortcut?: { readonly aria: string; readonly key: string } | undefined;
+  /** Where the tooltip opens; above by default. */
+  tooltipSide?: "top" | "bottom";
   ref?: Ref<HTMLButtonElement>;
 };
 
@@ -25,6 +27,7 @@ export function IconButton({
   variant = "ghost",
   tooltip = true,
   shortcut,
+  tooltipSide = "top",
   className,
   type = "button",
   disabled,
@@ -58,7 +61,10 @@ export function IconButton({
   );
   if (!tooltip) return button;
   return (
-    <Tooltip content={shortcut ? <ShortcutHint label={label} keyName={shortcut.key} /> : label}>
+    <Tooltip
+      side={tooltipSide}
+      content={shortcut ? <ShortcutHint label={label} keyName={shortcut.key} /> : label}
+    >
       {button}
     </Tooltip>
   );

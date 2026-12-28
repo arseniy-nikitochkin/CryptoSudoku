@@ -59,9 +59,13 @@ export function StaticRail({ steps }: { steps: readonly WalkStep[] }) {
       {steps.map((step, i) => (
         <li
           key={step.id}
-          className="flex min-h-11 flex-col gap-2 border-line border-t-2 pt-2 @4xl/walk:flex-row @4xl/walk:items-baseline @4xl/walk:gap-3 @4xl/walk:border-t-0 @4xl/walk:border-l-2 @4xl/walk:py-3 @4xl/walk:pl-4"
+          className="flex min-h-11 flex-col gap-2 border-line border-t-2 pt-2 @4xl/walk:flex-row @4xl/walk:items-center @4xl/walk:gap-3 @4xl/walk:border-t-0 @4xl/walk:border-l-2 @4xl/walk:py-3 @4xl/walk:pl-4"
         >
-          <StepNumeral index={i} className="text-ink-faint text-lg @4xl/walk:text-2xl" />
+          {/* The live rail's numeral and mark slot, so nothing moves when the walkthrough starts. */}
+          <span className="flex items-center gap-2">
+            <StepNumeral index={i} className="text-ink-faint text-lg @4xl/walk:text-2xl" />
+            <span aria-hidden="true" className="size-4 shrink-0" />
+          </span>
           <span className="truncate text-ink-muted text-xs @4xl/walk:whitespace-normal @4xl/walk:text-sm">
             <span className="@4xl/walk:hidden">{step.short}</span>
             <span className="hidden @4xl/walk:inline">{step.title}</span>

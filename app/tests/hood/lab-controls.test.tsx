@@ -187,7 +187,7 @@ describe("a step or a jump", () => {
     expect(shownStage()).toBe("witness");
   });
 
-  it("while paused, a step back and a jump also play the landed stage from its beginning to its end", async () => {
+  it("while paused, a step back plays the landed stage from its beginning to its end, and a jump loops it", async () => {
     await open();
     await pausedOnSecond();
     await click(control("Previous stage"));
@@ -197,17 +197,18 @@ describe("a step or a jump", () => {
     await advance(ms("statement") + 500);
     expect(shownStatus()).toBe("done");
     expect(stageState()).toBe("ended");
+    // A jump loops the stage rather than stopping it at its end (spec 8); see lab-loop.test.tsx.
     await click(railButton("pairing"));
     expect(shownStage()).toBe("pairing");
     expect(shownStatus()).toBe("active");
     expect(stageState()).toBe("moving");
     expect(playing()).toBe(false);
     await advance(ms("pairing") + 500);
-    expect(stageState()).toBe("ended");
+    expect(stageState()).toBe("moving");
     expect(shownStage()).toBe("pairing");
   });
 
-  it("while playing, the run goes on from the landed stage, to the next ones", async () => {
+  it("while playing, a step goes on from the landed stage to the next ones, and a jump pauses the run", async () => {
     await open();
     await click(control("Next stage"));
     expect(playing()).toBe(true);
@@ -216,10 +217,10 @@ describe("a step or a jump", () => {
     await advance(ms("witness") + HOLD_MS + 100);
     expect(shownStage()).toBe(ids[2]);
     await click(railButton(ids[5] as string));
-    expect(playing()).toBe(true);
+    expect(playing()).toBe(false);
     expect(shownStage()).toBe(ids[5]);
-    await advance(ms(ids[5] as string) + HOLD_MS + 100);
-    expect(shownStage()).toBe(ids[6]);
+    await advance((ms(ids[5] as string) + HOLD_MS) * 2 + 100);
+    expect(shownStage()).toBe(ids[5]);
   });
 
   it("there is no back from the first stage and no forward from the last", async () => {
@@ -232,6 +233,8 @@ describe("a step or a jump", () => {
     expect(shownStage()).toBe("statement");
     await click(railButton("verdict"));
     await advance(ms("verdict") + 500);
+    // The jump loops the stage: stop it in its rest, whole.
+    await click(stageControl());
     expect(control("Next stage")?.getAttribute("aria-disabled")).toBe("true");
     await click(control("Next stage"));
     expect(shownStage()).toBe("verdict");

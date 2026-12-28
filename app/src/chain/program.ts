@@ -176,7 +176,7 @@ const programErrors: readonly [ProgramErrorName, ErrorInfo["group"], string][] =
   [
     "UnsupportedMode",
     "accounts",
-    "The bounty's admission mode, or its accepted schemes, are not handled here.",
+    "The bounty's admission mode, or its proof scheme, is not handled here.",
   ],
   [
     "InvalidBoard",
