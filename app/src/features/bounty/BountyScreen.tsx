@@ -1,4 +1,6 @@
 import { Suspense, useEffect, useEffectEvent, useRef, useState } from "react";
+import { fromHex, toHex } from "../../chain/commitment.ts";
+import { ChainError } from "../../chain/errors.ts";
 import type { BountyView } from "../../chain/types.ts";
 import { Section, Split } from "../../layout/Page.tsx";
 import { cn } from "../../lib/cn.ts";
@@ -9,6 +11,7 @@ import { parseBoard } from "../../sudoku/format.ts";
 import { findConflicts } from "../../sudoku/rules.ts";
 import { Address } from "../../ui/Address.tsx";
 import { BOARD_FIT } from "../../ui/BoardSkeleton.tsx";
+import { Button } from "../../ui/Button.tsx";
 import { Countdown } from "../../ui/Countdown.tsx";
 import { Stat, StatGrid } from "../../ui/Stat.tsx";
 import { Surface } from "../../ui/Surface.tsx";
@@ -36,6 +39,7 @@ import { amountText, keyDeadline, PhaseBadge, PreviewMark } from "./present.tsx"
 import { RepeatCommitWarning } from "./RepeatCommitWarning.tsx";
 import { SignerGate } from "./SignerGate.tsx";
 import { SolverAction, SolverActionSkeleton, SolverNotices, SolverResult } from "./SolverPanel.tsx";
+import { StaleNotice } from "./StaleNotice.tsx";
 import { SkipTools } from "./TestingTools.tsx";
 import { WarningList } from "./WarningList.tsx";
 import { WinnersList } from "./WinnersList.tsx";
@@ -66,9 +70,11 @@ export function BountyScreen({ view }: { view: BountyView }) {
   const [repeat, setRepeat] = useState<{
     readonly solution: Uint8Array;
     readonly replaces: Uint8Array;
-    readonly seq: number;
+    readonly seq: number | null;
     readonly forCells: Uint8Array;
     readonly signer: string;
+    /** True when the chain held another commitment than the app expected (spec 8). */
+    readonly found: boolean;
   } | null>(null);
   const asking =
     repeat !== null && repeat.forCells === editor.cells && repeat.signer === signer?.address
@@ -87,7 +93,14 @@ export function BountyScreen({ view }: { view: BountyView }) {
   const sub = solver.data?.submission ?? null;
   const submissionKey = sub ? `${sub.state}:${sub.seq}:${sub.commitment.join(",")}` : "none";
   const clearFailedCommit = useEffectEvent(() => {
-    if (actions.commit.state.status === "failed") actions.commit.reset();
+    const state = actions.commit.state;
+    // A `submission-changed` stays until the person presses Commit again: its message says
+    // the commit was not sent, and a refreshed panel must not read as if it had been.
+    if (
+      state.status === "failed" &&
+      !(state.error instanceof ChainError && state.error.detail.kind === "submission-changed")
+    )
+      actions.commit.reset();
   });
   // biome-ignore lint/correctness/useExhaustiveDependencies: `submissionKey` is not read; its change is what clears the failure
   useEffect(() => {
@@ -187,16 +200,70 @@ export function BountyScreen({ view }: { view: BountyView }) {
           seq: committed.seq,
           forCells: editor.cells,
           signer: signer.address,
+          found: false,
         });
         return;
       }
     }
-    await actions.commit.run(solution, committed?.commitment ?? null);
+    await runCommit(solution, committed?.commitment ?? null);
   };
+  // The solution of the last commit sent, to ask again when the SDK finds another commitment.
+  const lastCommit = useRef<{
+    solution: Uint8Array;
+    cells: Uint8Array;
+    signer: string;
+    bounty: string;
+  } | null>(null);
+  const runCommit = async (solution: Uint8Array, replaces: Uint8Array | null) => {
+    if (!signer) return;
+    lastCommit.current = {
+      solution,
+      cells: editor.cells,
+      signer: signer.address,
+      bounty: account.address,
+    };
+    await actions.commit.run(solution, replaces);
+  };
+  // `submission-changed` can come when the read lagged, also with no warning shown: ask for the
+  // commitment the error carries, and send only after the solver confirms that one (spec 8).
+  const commitState = actions.commit.state;
+  const onChanged = useEffectEvent((error: { commitment: string | null }) => {
+    const last = lastCommit.current;
+    // The warning is for the board that was sent, for the same account on the same bounty. When
+    // the board was edited since, or the account changed, the failure stays on screen instead:
+    // it says nothing was sent and to press Commit, which shows the warning for the board then.
+    if (
+      !last ||
+      error.commitment === null ||
+      !signer ||
+      last.signer !== signer.address ||
+      last.bounty !== account.address ||
+      last.cells !== editor.cells
+    )
+      return;
+    actions.commit.reset();
+    const current = solver.data?.submission ?? null;
+    setRepeat({
+      solution: last.solution,
+      replaces: fromHex(error.commitment),
+      seq: current && toHex(current.commitment) === error.commitment ? current.seq : null,
+      forCells: last.cells,
+      signer: signer.address,
+      found: true,
+    });
+  });
+  useEffect(() => {
+    if (
+      commitState.status === "failed" &&
+      commitState.error instanceof ChainError &&
+      commitState.error.detail.kind === "submission-changed"
+    )
+      onChanged(commitState.error.detail);
+  }, [commitState]);
   const confirmRepeat = async () => {
     const confirmed = asking;
     setRepeat(null);
-    if (confirmed) await actions.commit.run(confirmed.solution, confirmed.replaces);
+    if (confirmed) await runCommit(confirmed.solution, confirmed.replaces);
   };
   const reveal = async () => {
     if (solver.data?.solutionStored) {
@@ -303,41 +370,49 @@ export function BountyScreen({ view }: { view: BountyView }) {
             <div className="flex flex-col gap-3 border-line border-t pt-6">
               {!signer ? (
                 <SignerGate action="take part" />
-              ) : solver.error ? (
-                <ErrorNotice error={solver.error} />
+              ) : solver.error && !solver.data ? (
+                <div className="flex flex-col items-start gap-3">
+                  <ErrorNotice error={solver.error} />
+                  <Button variant="quiet" size="sm" onClick={solver.retry}>
+                    Try again
+                  </Button>
+                </div>
               ) : solver.data ? (
-                <SolverAction
-                  status={solver.data}
-                  now={now}
-                  actions={actions}
-                  onCommit={() => void commit()}
-                  onReveal={() => void reveal()}
-                  boardProblem={boardCheck.problem?.message ?? null}
-                  unavailable={unavailable}
-                  repeatWarning={
-                    asking ? (
-                      <RepeatCommitWarning
-                        seq={asking.seq}
-                        onConfirm={() => void confirmRepeat()}
-                        onCancel={() => setRepeat(null)}
+                <>
+                  <StaleNotice error={solver.error} onRetry={solver.retry} />
+                  <SolverAction
+                    status={solver.data}
+                    now={now}
+                    actions={actions}
+                    onCommit={() => void commit()}
+                    onReveal={() => void reveal()}
+                    boardProblem={boardCheck.problem?.message ?? null}
+                    unavailable={unavailable}
+                    repeatWarning={
+                      asking ? (
+                        <RepeatCommitWarning
+                          seq={asking.seq}
+                          onConfirm={() => void confirmRepeat()}
+                          onCancel={() => setRepeat(null)}
+                        />
+                      ) : null
+                    }
+                    proof={
+                      <ProveAction
+                        bounty={account.address}
+                        boxSide={account.boxSide}
+                        unavailable={unavailable}
+                        acceptedSchemes={
+                          solver.data.nextAction.kind === "prove"
+                            ? solver.data.nextAction.acceptedSchemes
+                            : []
+                        }
+                        state={actions.prove.state}
+                        onSubmit={(scheme) => void submitProof(scheme)}
                       />
-                    ) : null
-                  }
-                  proof={
-                    <ProveAction
-                      bounty={account.address}
-                      boxSide={account.boxSide}
-                      unavailable={unavailable}
-                      acceptedSchemes={
-                        solver.data.nextAction.kind === "prove"
-                          ? solver.data.nextAction.acceptedSchemes
-                          : []
-                      }
-                      state={actions.prove.state}
-                      onSubmit={(scheme) => void submitProof(scheme)}
-                    />
-                  }
-                />
+                    }
+                  />
+                </>
               ) : (
                 <SolverActionSkeleton />
               )}

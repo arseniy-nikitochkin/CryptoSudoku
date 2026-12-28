@@ -2,7 +2,9 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { BountyScreen } from "../features/bounty/BountyScreen.tsx";
 import { ErrorState } from "../features/bounty/ErrorState.tsx";
 import { useBounty } from "../features/bounty/hooks.ts";
-import { NotActingState } from "../features/devnet/NotActingState.tsx";
+import { StaleNotice } from "../features/bounty/StaleNotice.tsx";
+import { EndpointState } from "../features/devnet/EndpointState.tsx";
+import { useEndpointProblem } from "../features/devnet/endpoint.ts";
 import { useNetwork } from "../features/wallet/gateway.ts";
 import { Page } from "../layout/Page.tsx";
 import { pageHead } from "../lib/head.ts";
@@ -20,12 +22,15 @@ export const Route = createFileRoute("/bounties/$bountyId")({
 /**
  * One bounty. Everything about it is chain data, so the server renders the
  * layout with placeholders of the final size, and the browser fills it in.
- * The devnet preview reads no bounty (spec 8), and says so.
+ * On devnet, while the endpoint is not confirmed as devnet's, it reads nothing
+ * and says why. A failed refresh keeps the bounty on screen and says it is not
+ * up to date (spec 8 "Refreshing").
  */
 function BountyPage() {
   const { bountyId } = Route.useParams();
   const bounty = useBounty(bountyId);
   const network = useNetwork();
+  const endpointProblem = useEndpointProblem();
   return (
     <Page>
       <Link
@@ -35,9 +40,9 @@ function BountyPage() {
         <IconChevronLeft size={16} />
         Open bounties
       </Link>
-      {network === "devnet" ? (
-        <NotActingState name="bounty" what="Bounties" />
-      ) : bounty.error ? (
+      {endpointProblem !== null ? (
+        <EndpointState name="bounty" />
+      ) : bounty.error && bounty.data === undefined ? (
         <ErrorState
           name="bounty"
           title="This bounty could not be read"
@@ -47,23 +52,34 @@ function BountyPage() {
       ) : bounty.data === undefined ? (
         <BountyPageSkeleton bountyId={bountyId} />
       ) : bounty.data === null ? (
-        <EmptyState
-          name="bounty"
-          figure="box"
-          title="There is no bounty at this address"
-          actions={
-            <ButtonLink to="/bounties" variant="quiet">
-              See open bounties
-            </ButtonLink>
-          }
-        >
-          <p>
-            The simulation keeps its world in this browser. If it was reset, or the link came from
-            another browser, the bounty is not here.
-          </p>
-        </EmptyState>
+        <>
+          <StaleNotice error={bounty.error} onRetry={bounty.retry} />
+          <EmptyState
+            name="bounty"
+            figure="box"
+            title={
+              network === "devnet"
+                ? "The latest read did not show a bounty here"
+                : "There is no bounty at this address"
+            }
+            actions={
+              <ButtonLink to="/bounties" variant="quiet">
+                See open bounties
+              </ButtonLink>
+            }
+          >
+            <p>
+              {network === "devnet"
+                ? "A bounty created a moment ago can take some seconds to appear. This page keeps reading, and shows the bounty as soon as it is there."
+                : "The simulation keeps its world in this browser. If it was reset, or the link came from another browser, the bounty is not here."}
+            </p>
+          </EmptyState>
+        </>
       ) : (
-        <BountyScreen view={bounty.data} />
+        <>
+          <StaleNotice error={bounty.error} onRetry={bounty.retry} />
+          <BountyScreen view={bounty.data} />
+        </>
       )}
     </Page>
   );

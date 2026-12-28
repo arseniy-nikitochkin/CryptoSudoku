@@ -6,7 +6,7 @@
 
 import { QUOTIENT_CHUNKS, TRACE_LENGTH } from "../params.ts";
 import { STARK_TITLES } from "../titles.ts";
-import { RIBBON_HEIGHT, RibbonRow, ribbonPanel } from "./commitment.tsx";
+import { RibbonRow, useRibbonFrame } from "./commitment.tsx";
 import { countIn, easeInOut, easeOut, lerp, n2, span } from "./geometry.ts";
 import {
   Chip,
@@ -50,6 +50,7 @@ export function describeQuotient(props: StarkDrawingProps): string {
 export function QuotientDrawing(props: StarkDrawingProps) {
   const { run, frame } = props;
   const p = shownProgress(props);
+  const ribbonFrame = useRibbonFrame();
   const q = run?.prover?.quotient ?? null;
   const mode = modeFor(run, q !== null);
   const cLde = q?.composition.onLde ?? schematic(64);
@@ -131,7 +132,7 @@ export function QuotientDrawing(props: StarkDrawingProps) {
         className="fill-ink-faint"
         opacity={span(a, 0.85, 1)}
       >
-        bars: C on the 64 coset points
+        Bars: C on the 64 coset points
       </Label>
     </g>
   );
@@ -204,7 +205,7 @@ export function QuotientDrawing(props: StarkDrawingProps) {
           className="fill-ink-faint"
           opacity={span(b, 0.8, 1)}
         >
-          {`remainder ${q.remainder.every((r) => r === 0) ? "0" : "≠ 0"}`}
+          {`Remainder ${q.remainder.every((r) => r === 0) ? "0" : "≠ 0"}`}
         </Label>
       ) : null}
       {qCoef.map((v, k) => {
@@ -279,7 +280,7 @@ export function QuotientDrawing(props: StarkDrawingProps) {
           64 salted rows (Q₀, Q₁, Q₂)(x)
         </Label>
         <Chip x={X0 + 106} y={224} w={150} h={18} size={9.5} box={`${STARK.soft} ${STARK.stroke}`}>
-          {q ? `root ${shortHex(q.tree.root, 6, 4)}` : "quotient root"}
+          {q ? `Root ${shortHex(q.tree.root, 6, 4)}` : "Quotient root"}
         </Chip>
       </g>
     ) : null;
@@ -301,7 +302,7 @@ export function QuotientDrawing(props: StarkDrawingProps) {
       title={STARK_TITLES.quotient}
       desc={describeQuotient(props)}
       mode={mode}
-      height={RIBBON_HEIGHT}
+      height={ribbonFrame.height}
       panels={[
         { key: "head", box: [16, 18, 300, 54], node: head },
         { key: "chart", box: [18, 62, 462, 112], node: chart },
@@ -309,7 +310,7 @@ export function QuotientDrawing(props: StarkDrawingProps) {
         { key: "c", box: [16, 126, 232, 174], node: cStrip },
         { key: "q", box: [226, 126, 462, 258], node: qPart },
         ...(commit ? [{ key: "commit", box: [16, 194, 262, 254] as const, node: commit }] : []),
-        ribbonPanel(ribbonNode),
+        ribbonFrame.panel(ribbonNode),
       ]}
     >
       {head}

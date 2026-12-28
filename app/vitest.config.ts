@@ -10,5 +10,6 @@ export default defineConfig({
     include: ["src/**/*.test.{ts,tsx}", "tests/**/*.test.{ts,tsx}"],
     passWithNoTests: true,
     css: false,
+    setupFiles: ["tests/helpers/simulationByDefault.ts"],
   },
 });

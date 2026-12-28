@@ -1,0 +1,14 @@
+{
+  "extends": "../sdk/ts/tsconfig.json",
+  "compilerOptions": {
+    "composite": true,
+    "noEmit": false,
+    "emitDeclarationOnly": true,
+    "declaration": true,
+    "rootDir": "../sdk/ts/src",
+    "outDir": "node_modules/.cache/tsc/sdk",
+    "tsBuildInfoFile": "node_modules/.cache/tsc/sdk.tsbuildinfo"
+  },
+  "include": ["../sdk/ts/src"],
+  "references": [{ "path": "./tsconfig.client.json" }]
+}

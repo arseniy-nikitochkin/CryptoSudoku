@@ -1,6 +1,6 @@
 import { useEffect, useSyncExternalStore } from "react";
 import type { ChainGateway, NetworkName } from "../../chain/index.ts";
-import { preloadable } from "../../lib/preload.ts";
+import { type Preload, preloadable } from "../../lib/preload.ts";
 
 /*
  * The app's access to the chain gateway (spec 8). The gateway keeps its world
@@ -14,32 +14,34 @@ import { preloadable } from "../../lib/preload.ts";
  * in this browser's `localStorage` (spec 8 "Network"). The server renders the
  * simulation; the browser restores the remembered network after hydration,
  * through `useSyncExternalStore`'s server snapshot. The gateway is the
- * selected network's. Until the TypeScript SDK (M7) and the devnet deployment
- * (M8) exist, devnet is the preview: balances and the clock only, nothing sent.
+ * selected network's: the in-browser simulation, or the SDK's adapter on devnet.
  */
 
 /** A network the app can run on, as the switch shows it. */
 export interface NetworkOption {
   readonly network: NetworkName;
   readonly available: boolean;
-  /** A short tag beside the name, such as "preview". */
+  /** A short tag beside the name. */
   readonly tag: string | null;
   /** Why it cannot be selected, or what selecting it means. */
   readonly reason: string | null;
 }
 
-/** What the devnet preview is, in one sentence (spec 8 "Devnet preview before M7 and M8"). */
-export const DEVNET_PREVIEW_NOTE =
-  "A preview of devnet: this version of the app does not act on devnet yet, so nothing is sent.";
+/** What devnet is, in one sentence: every screen on it says so (spec 8 "Devnet"). */
+export const DEVNET_NOTE = "Devnet is a test network: its SOL and tokens have no value.";
 
-/** The preview's note once the endpoint is confirmed as devnet: then it says what is real. */
-export const DEVNET_PREVIEW_NOTE_CONFIRMED =
-  "A preview of devnet: the wallet, its SOL balance and the chain's clock are real. This version of the app does not act on devnet yet, so nothing is sent.";
+/**
+ * The network a first visit opens, and what the server renders: devnet
+ * (spec 8 "Network"). A stored value counts only when it is one of the two
+ * names. Places that mean "the default" use this; places that mean the
+ * simulation itself name it.
+ */
+export const DEFAULT_NETWORK: NetworkName = "devnet";
 
-/** The networks, in the order a switch shows them (spec 8 "A network switch offers the simulation and the devnet preview"). */
+/** The networks, in the order a switch shows them: devnet first (spec 8 "Network"). */
 export const NETWORK_OPTIONS: readonly NetworkOption[] = [
+  { network: "devnet", available: true, tag: null, reason: DEVNET_NOTE },
   { network: "simulation", available: true, tag: null, reason: null },
-  { network: "devnet", available: true, tag: "preview", reason: DEVNET_PREVIEW_NOTE },
 ];
 
 /** The `localStorage` key of the selected network. */
@@ -49,22 +51,22 @@ function isNetworkName(value: unknown): value is NetworkName {
   return value === "simulation" || value === "devnet";
 }
 
-/** The network remembered in this browser; the simulation on the server and when none is. */
+/** The network remembered in this browser; the default on the server and when none is. */
 function readStoredNetwork(): NetworkName {
-  if (typeof window === "undefined") return "simulation";
+  if (typeof window === "undefined") return DEFAULT_NETWORK;
   try {
     const value = window.localStorage.getItem(NETWORK_STORAGE_KEY);
     const option = NETWORK_OPTIONS.find((o) => o.network === value);
-    return isNetworkName(value) && option?.available ? value : "simulation";
+    return isNetworkName(value) && option?.available ? value : DEFAULT_NETWORK;
   } catch {
-    return "simulation";
+    return DEFAULT_NETWORK;
   }
 }
 
 function writeStoredNetwork(value: NetworkName): void {
   try {
-    if (value === "simulation") window.localStorage.removeItem(NETWORK_STORAGE_KEY);
-    else window.localStorage.setItem(NETWORK_STORAGE_KEY, value);
+    // Both choices are stored: a visitor who chose the default is not one who never chose.
+    window.localStorage.setItem(NETWORK_STORAGE_KEY, value);
   } catch {
     // Storage can be refused; the choice then lasts until the page closes.
   }
@@ -110,10 +112,11 @@ export function subscribeNetwork(listener: () => void): () => void {
 export function selectNetwork(next: NetworkName): void {
   const option = NETWORK_OPTIONS.find((o) => o.network === next);
   if (!option?.available) throw new Error(option?.reason ?? `${next} is not available.`);
+  // Choosing the network that is selected already is a choice too, and is remembered.
+  writeStoredNetwork(next);
   if (next === network) return;
   const previous = network;
   network = next;
-  writeStoredNetwork(next);
   loading = null;
   loadedCallbacks.clear();
   set({ gateway: null, error: null });
@@ -127,16 +130,36 @@ export function selectNetwork(next: NetworkName): void {
   for (const listener of [...networkListeners]) listener();
 }
 
-/** The selected network, for screens; "simulation" on the server. */
+/** The selected network, for screens; the default on the server. */
 export function useNetwork(): NetworkName {
-  return useSyncExternalStore(subscribeNetwork, getNetwork, () => "simulation");
+  return useSyncExternalStore(subscribeNetwork, getNetwork, () => DEFAULT_NETWORK);
+}
+
+/**
+ * On devnet, resolves once the endpoint's genesis hash is confirmed as devnet's, and rejects when
+ * it is another cluster's or cannot be read: no devnet gateway is created before (spec 8 "Genesis
+ * hash"). Light: the check's module and the error class are imported on demand.
+ */
+async function confirmedFor(selected: NetworkName): Promise<void> {
+  if (selected !== "devnet") return;
+  const { checkDevnetEndpoint, endpointProblem } = await import("../devnet/endpoint.ts");
+  const endpoint = await checkDevnetEndpoint();
+  if (endpoint.status === "devnet") return;
+  const { ChainError } = await import("../../chain/errors.ts");
+  throw new ChainError({
+    kind: "client-check",
+    check: "endpoint-not-devnet",
+    raw: endpointProblem(endpoint) ?? "The RPC endpoint is not confirmed as devnet.",
+    instruction: null,
+  });
 }
 
 /** Creates the selected network's gateway once and publishes it; later calls share the same load. */
 export function loadGateway(): Promise<ChainGateway> {
   if (state.gateway) return Promise.resolve(state.gateway);
   const selected = network;
-  loading ??= import("../../chain/index.ts")
+  loading ??= confirmedFor(selected)
+    .then(() => import("../../chain/index.ts"))
     .then(({ getChainGateway }) => getChainGateway(selected))
     .then(
       (gateway): ChainGateway | Promise<ChainGateway> => {
@@ -169,8 +192,15 @@ export function getLoadedGateway(): ChainGateway | null {
   return state.gateway;
 }
 
-/** The chain chunk, warmed while idle and on intent. Does not create the world. */
-export const chainChunk = preloadable(() => import("../../chain/simulated/simulated-gateway.ts"));
+/**
+ * The selected network's gateway chunk, warmed while idle and on intent. Does not create a
+ * gateway: a visitor on devnet never fetches the simulation's code this way.
+ */
+const chainChunks: Record<NetworkName, Preload> = {
+  devnet: preloadable(() => import("../../chain/devnet/devnet-gateway.ts")),
+  simulation: preloadable(() => import("../../chain/simulated/simulated-gateway.ts")),
+};
+export const chainChunk: Preload = () => chainChunks[getNetwork()]();
 
 /**
  * Creates the world ahead of use, for controls that lead to chain data. Give it to

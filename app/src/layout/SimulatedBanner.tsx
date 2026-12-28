@@ -61,7 +61,7 @@ function StripAction({ onClick, children }: { onClick: () => void; children: str
   );
 }
 
-/** The devnet preview's note, which also says when the endpoint is not devnet and the preview is off. */
+/** The devnet note: what devnet is, or why the endpoint is not used. */
 function DevnetNote() {
   const endpoint = useDevnetEndpoint();
   switch (endpoint.status) {
@@ -69,11 +69,11 @@ function DevnetNote() {
       return (
         <Strip
           animate
-          label="Devnet preview"
+          label="Devnet"
           dot={<Dot className="bg-ink-faint" />}
-          title="Devnet preview off"
+          title="Devnet"
           short="the RPC endpoint is not devnet"
-          long="The configured RPC endpoint is not devnet, so the preview reads nothing and offers no account."
+          long="The configured RPC endpoint is not devnet, so nothing is read from it or sent through it."
           action={
             <StripAction onClick={() => selectNetwork("simulation")}>
               Use the simulated chain
@@ -85,11 +85,11 @@ function DevnetNote() {
       return (
         <Strip
           animate
-          label="Devnet preview"
+          label="Devnet"
           dot={<Dot className="bg-ink-faint" />}
-          title="Devnet preview"
+          title="Devnet"
           short="the RPC endpoint did not answer"
-          long="The RPC endpoint did not answer, so it is not yet confirmed as devnet. Nothing is read until it is."
+          long="The RPC endpoint did not answer, so it is not yet confirmed as devnet. Nothing is read or sent until it is."
           action={<StripAction onClick={() => void checkDevnetEndpoint()}>Try again</StripAction>}
         />
       );
@@ -97,23 +97,23 @@ function DevnetNote() {
       return (
         <Strip
           animate
-          label="Devnet preview"
+          label="Devnet"
           dot={<Dot className="bg-success" live />}
-          title="Devnet preview"
-          short="real balance and clock, nothing is sent"
-          long="Your wallet, its SOL balance and the chain's clock are real. This version of the app does not act on devnet yet, so nothing is sent."
+          title="Devnet"
+          short="test network, SOL and tokens have no value"
+          long="Solana's test network. Its SOL and tokens have no value."
         />
       );
     default:
-      // What is real is said only once the endpoint is confirmed as devnet.
+      // What devnet is can be said at once; that the endpoint is devnet only once it is confirmed.
       return (
         <Strip
           animate
-          label="Devnet preview"
+          label="Devnet"
           dot={<Dot className="bg-ink-faint" />}
-          title="Devnet preview"
-          short="checking the endpoint, nothing is sent"
-          long="Checking that the RPC endpoint is devnet. This version of the app does not act on devnet yet, so nothing is sent."
+          title="Devnet"
+          short="checking the endpoint, SOL and tokens have no value"
+          long="Checking that the RPC endpoint is devnet. SOL and tokens on devnet have no value."
         />
       );
   }
@@ -121,9 +121,9 @@ function DevnetNote() {
 
 /**
  * The persistent marker of where chain actions run (spec 8): every screen of
- * the simulation says it is simulated, and every screen of the devnet preview
- * says it is a preview that reads devnet and sends nothing. The server renders
- * the simulation's note; a browser that remembers devnet swaps it in after
+ * the simulation says it is simulated, and every screen on devnet says it is
+ * devnet, where SOL and tokens have no value. The server renders the
+ * simulation's note; a browser that remembers devnet swaps it in after
  * hydration.
  */
 export function SimulatedBanner() {

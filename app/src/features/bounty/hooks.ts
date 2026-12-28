@@ -1,4 +1,5 @@
 import { useEffect, useEffectEvent, useState } from "react";
+import { ChainError } from "../../chain/errors.ts";
 import type { ChainGateway } from "../../chain/gateway.ts";
 import type {
   Address,
@@ -9,6 +10,7 @@ import type {
   SolverStatus,
 } from "../../chain/types.ts";
 import type { BoxSide } from "../../sudoku/board.ts";
+import { useReadsAllowed } from "../devnet/endpoint.ts";
 import { loadGateway, useGatewayState } from "../wallet/gateway.ts";
 
 /*
@@ -16,6 +18,10 @@ import { loadGateway, useGatewayState } from "../wallet/gateway.ts";
  * a chain operation finishes or the clock moves, and when the clock crosses a
  * time the data depends on (a deadline). Refetches are throttled. The server
  * renders `undefined`, which screens show as skeletons at their final size.
+ * On devnet nothing is read until the endpoint is confirmed as devnet's (spec 8
+ * "Genesis hash"): the key waits, so the screen keeps its skeleton, or says why.
+ * A failed refresh keeps the data and sets the error beside it: screens show
+ * both (spec 8 "Refreshing").
  *
  * A query's key is scoped by the network of the gateway it reads, so one
  * network's data never shows on another: after a network change the old
@@ -25,6 +31,9 @@ import { loadGateway, useGatewayState } from "../wallet/gateway.ts";
 
 /** Shortest time between two refetches of one query, in ms. */
 const THROTTLE_MS = 700;
+
+/** No refresh for this long after an answer that limits the request rate and names no time. */
+const RATE_LIMIT_HOLD_MS = 10_000;
 
 const EMPTY_QUERY = { key: null, data: undefined, error: null } as const;
 
@@ -78,6 +87,8 @@ export function useChainQuery<T>(
     let running = false;
     let again = false;
     let lastRun = 0;
+    // After an answer that limits the request rate, no refresh starts before this time (spec 8).
+    let holdUntil = 0;
     let seenUnix = 0;
     let seenFinal = 0;
     let boundaries: readonly number[] = [];
@@ -102,6 +113,12 @@ export function useChainQuery<T>(
             setState({ key: scoped, data, error: null });
           } catch (error) {
             if (!alive) return;
+            if (
+              error instanceof ChainError &&
+              error.detail.kind === "network" &&
+              error.detail.reason === "rate-limited"
+            )
+              holdUntil = Date.now() + RATE_LIMIT_HOLD_MS;
             setState((previous) => ({
               key: scoped,
               data: previous.key === scoped ? previous.data : undefined,
@@ -116,7 +133,7 @@ export function useChainQuery<T>(
 
     const schedule = () => {
       if (timer !== undefined) return;
-      const wait = Math.max(0, THROTTLE_MS - (Date.now() - lastRun));
+      const wait = Math.max(0, THROTTLE_MS - (Date.now() - lastRun), holdUntil - Date.now());
       timer = window.setTimeout(() => {
         timer = undefined;
         void load();
@@ -153,7 +170,8 @@ export function useChainQuery<T>(
   if ((gateway === null || scoped === null) && state.key !== null) setState(EMPTY_QUERY);
   const current = state.key === scoped ? state : null;
   const retry = () => {
-    setState((previous) => ({ ...previous, error: null }));
+    // With data on screen the error stays until the new answer is there: no flicker.
+    setState((previous) => (previous.data !== undefined ? previous : { ...previous, error: null }));
     if (!gateway) {
       loadGateway().catch(() => {
         // The error is in the gateway store, and shows again.
@@ -190,20 +208,9 @@ function nextActionBoundaries(next: SolverNextAction): number[] {
   }
 }
 
-/**
- * Whether program accounts are read through the gateway now. The devnet
- * preview (a devnet gateway that cannot act) reads none (spec 8), so its
- * lists and bounty pages wait on a null key: they read nothing, and nothing
- * polls the clock for them.
- */
-function useProgramReads(): boolean {
-  const { gateway } = useGatewayState();
-  return !(gateway !== null && gateway.network === "devnet" && !gateway.available);
-}
-
 /** Bounties taking commits (or, for the proof-mode preview, still open). */
 export function useBounties(boxSide: BoxSide | undefined): Query<readonly BountyView[]> {
-  const reads = useProgramReads();
+  const reads = useReadsAllowed();
   return useChainQuery(
     reads ? `bounties:${boxSide ?? "all"}` : null,
     (gateway) =>
@@ -211,17 +218,17 @@ export function useBounties(boxSide: BoxSide | undefined): Query<readonly Bounty
         phase: ["commit", "open"],
         ...(boxSide !== undefined ? { boxSide } : {}),
       }),
-    { boundaries: (views) => views.flatMap(bountyBoundaries) },
+    { boundaries: (views) => views.flatMap(bountyBoundaries), loadGateway: reads },
   );
 }
 
 /** One bounty: null when the address holds none. */
 export function useBounty(address: string): Query<BountyView | null> {
-  const reads = useProgramReads();
+  const reads = useReadsAllowed();
   return useChainQuery(
     reads ? `bounty:${address}` : null,
     (gateway) => gateway.getBounty(address as Address),
-    { boundaries: (view) => (view ? bountyBoundaries(view) : []) },
+    { boundaries: (view) => (view ? bountyBoundaries(view) : []), loadGateway: reads },
   );
 }
 
@@ -230,20 +237,24 @@ export function useSolverStatus(
   address: string,
   solver: Address | null,
 ): Query<SolverStatus | null> {
+  const reads = useReadsAllowed();
   return useChainQuery(
-    solver ? `solver:${address}:${solver}` : null,
+    reads && solver ? `solver:${address}:${solver}` : null,
     (gateway) => gateway.getSolverStatus(address as Address, solver as Address),
-    { boundaries: (status) => (status ? nextActionBoundaries(status.nextAction) : []) },
+    {
+      boundaries: (status) => (status ? nextActionBoundaries(status.nextAction) : []),
+      loadGateway: reads,
+    },
   );
 }
 
 /** Bounties the signer created, closed ones included. */
 export function useMyBounties(creator: Address | null): Query<readonly BountyView[]> {
-  const reads = useProgramReads();
+  const reads = useReadsAllowed();
   return useChainQuery(
     reads && creator ? `mine:${creator}` : null,
     (gateway) => gateway.listBounties({ creator: creator as Address, includeClosed: true }),
-    { boundaries: (views) => views.flatMap(bountyBoundaries) },
+    { boundaries: (views) => views.flatMap(bountyBoundaries), loadGateway: reads },
   );
 }
 
@@ -255,7 +266,7 @@ export type SubmissionRow = {
 
 /** The signer's submissions, each with its bounty. */
 export function useMySubmissions(solver: Address | null): Query<readonly SubmissionRow[]> {
-  const reads = useProgramReads();
+  const reads = useReadsAllowed();
   return useChainQuery(
     reads && solver ? `submissions:${solver}` : null,
     async (gateway) => {
@@ -267,7 +278,10 @@ export function useMySubmissions(solver: Address | null): Query<readonly Submiss
         })),
       );
     },
-    { boundaries: (rows) => rows.flatMap((row) => nextActionBoundaries(row.status.nextAction)) },
+    {
+      boundaries: (rows) => rows.flatMap((row) => nextActionBoundaries(row.status.nextAction)),
+      loadGateway: reads,
+    },
   );
 }
 
@@ -288,5 +302,8 @@ export function useBalances(
 
 /** SOL and the tokens the gateway knows. */
 export function useAssets(): Query<readonly Asset[]> {
-  return useChainQuery("assets", (gateway) => gateway.listAssets());
+  const reads = useReadsAllowed();
+  return useChainQuery(reads ? "assets" : null, (gateway) => gateway.listAssets(), {
+    loadGateway: reads,
+  });
 }

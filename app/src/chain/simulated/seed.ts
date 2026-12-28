@@ -464,7 +464,7 @@ export async function seedWorld(world: WorldState, clock: SimClock): Promise<voi
     commitDeadline: end + 3 * 86_400,
     revealDeadline: end + 3 * 86_400,
     mode: 1,
-    schemes: maskOf([0, 1, 4, 5]),
+    schemes: maskOf([0]),
   });
   t.at(7_000);
   await seedProof(world, clock, fern, proofBounty, 0);

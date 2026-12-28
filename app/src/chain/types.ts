@@ -109,7 +109,9 @@ export interface TokenAsset {
   readonly kind: "spl-token" | "token-2022";
   readonly mint: Address;
   readonly tokenProgram: Address;
+  /** On devnet the shortened address unless `wellKnown`: a mint's own name proves nothing (spec 8 "Tokens"). */
   readonly symbol: string;
+  /** On devnet empty unless `wellKnown`. */
   readonly name: string;
   readonly decimals: number;
   /** Set when the mint can freeze token accounts (spec 5.6 "Freeze authority"); the app warns (spec 8). */
@@ -430,7 +432,9 @@ export type SolverOutcome =
   /** Verified, but not among the N lowest sequence numbers. */
   | "not-a-winner"
   /** Never revealed before the deadline, or can no longer win. */
-  | "missed";
+  | "missed"
+  /** The submission this browser saw is closed and the chain no longer tells how it ended (spec 8 "Devnet"). */
+  | "closed-unknown";
 
 /** The solver's next allowed action and when it opens (spec 7.2, 8). Times are unix seconds. */
 export type SolverNextAction =
@@ -443,7 +447,7 @@ export type SolverNextAction =
       readonly kind: "close-submission";
       readonly reason: "missed-reveal" | "cannot-win" | "not-a-winner" | "stale" | "winner-record";
     }
-  /** Proof mode: prove and submit with one of the accepted schemes. Provisional. */
+  /** Proof mode: prove and submit with the bounty's scheme. Provisional. */
   | {
       readonly kind: "prove";
       readonly closesAt: number;
@@ -503,11 +507,11 @@ export interface SolverStatus {
   readonly winnerRecord: WinnerRecordAccount | null;
   readonly seq: number | null;
   readonly isWinner: boolean;
-  /** The payout, where known. */
+  /** The payout, where known. `slot` and `signature` are null when the chain no longer tells them (spec 8 "Devnet"). */
   readonly paid: {
     readonly amount: bigint;
-    readonly slot: number;
-    readonly signature: string;
+    readonly slot: number | null;
+    readonly signature: string | null;
   } | null;
   readonly outcome: SolverOutcome;
   readonly nextAction: SolverNextAction;

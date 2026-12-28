@@ -1,24 +1,23 @@
 /**
  * The activity dock's content (spec 8 "Showing what happens on-chain"): the
- * live operations of the app's simulated chain, newest first, each opening
- * into its narration, transactions and checks; and a one-line peek. Loaded
- * lazily by `layout/ActivityDock.tsx`; it renders skeletons until the
+ * live operations of the selected network's gateway, newest first, each
+ * opening into its narration, transactions and checks; and a one-line peek.
+ * Loaded lazily by `layout/ActivityDock.tsx`; it renders skeletons until the
  * gateway has loaded in the browser.
  *
- * In the devnet preview the dock shows its own state: nothing is sent on
- * devnet in this version, so there is no activity to show and no clock
- * controls, with the reason every disabled action gives (spec 8 "Devnet
- * preview before M7 and M8"). It asks for no gateway there; a simulation
- * already running keeps running in the background.
+ * The clock controls, faults, bots and test tokens belong to the simulation
+ * alone. On devnet, while the endpoint is not confirmed as devnet's, the dock
+ * asks for no gateway and says why.
  */
 
 import { type ReactNode, useState } from "react";
-import { Button } from "../../ui/Button.tsx";
+import type { NetworkName } from "../../chain/index.ts";
 import { EmptyState } from "../../ui/EmptyState.tsx";
 import { SegmentedControl } from "../../ui/SegmentedControl.tsx";
 import { Skeleton } from "../../ui/Skeleton.tsx";
-import { ACTIONS_UNAVAILABLE_REASON } from "../bounty/availability.ts";
-import { selectNetwork, useNetwork } from "../wallet/gateway.ts";
+import { EndpointState } from "../devnet/EndpointState.tsx";
+import { useEndpointProblem, useReadsAllowed } from "../devnet/endpoint.ts";
+import { useNetwork } from "../wallet/gateway.ts";
 import { ActivityContext, useClock } from "./context.ts";
 import { useActivityState, useAssetSymbols, useChainGateway } from "./hooks.ts";
 import {
@@ -52,12 +51,23 @@ const WHO_OPTIONS = [
 /** The dock's content: the narrator and the transaction pipeline. */
 export default function ActivityPanel({ view }: ActivityPanelProps) {
   const network = useNetwork();
-  const gateway = useChainGateway(network === "simulation" ? "simulation" : null);
+  const problem = useEndpointProblem();
+  // On devnet nothing is asked of the endpoint until it is confirmed (spec 8 "Genesis hash").
+  const allowed = useReadsAllowed();
+  const gateway = useChainGateway(allowed ? network : null);
   const stores = gateway ? storesFor(gateway) : null;
   const state = useActivityState(stores?.activity ?? null);
   const symbols = useAssetSymbols(gateway);
   const context = { clock: stores?.clock ?? null, symbols };
-  if (network === "devnet") return view === "peek" ? <DevnetPeek /> : <DevnetFull />;
+  if (problem !== null) {
+    return view === "peek" ? (
+      <p data-peek="endpoint" className="truncate text-ink text-sm">
+        The RPC endpoint is not confirmed as devnet.
+      </p>
+    ) : (
+      <EndpointState name="activity" size="compact" />
+    );
+  }
   return (
     <ActivityContext value={context}>
       {view === "peek" ? (
@@ -66,8 +76,9 @@ export default function ActivityPanel({ view }: ActivityPanelProps) {
         <Full
           state={state}
           ready={gateway !== null}
+          network={network}
           controls={
-            gateway?.simulation && stores ? (
+            network !== "simulation" ? null : gateway?.simulation && stores ? (
               <SimControls sim={gateway.simulation} activity={stores.activity} />
             ) : (
               <Skeleton className="h-[5.25rem] w-full rounded-lg" />
@@ -76,37 +87,6 @@ export default function ActivityPanel({ view }: ActivityPanelProps) {
         />
       )}
     </ActivityContext>
-  );
-}
-
-/** The peek in the devnet preview: nothing is sent, so nothing moves. */
-function DevnetPeek() {
-  return (
-    <p data-peek="devnet-preview" className="truncate text-ink text-sm">
-      Nothing is sent on devnet in this version.
-    </p>
-  );
-}
-
-/** The open dock in the devnet preview: no activity, no clock controls, and why. */
-function DevnetFull() {
-  return (
-    <EmptyState
-      name="activity-devnet-preview"
-      figure="track"
-      size="compact"
-      title="Nothing is sent on devnet in this version"
-      actions={
-        <Button variant="quiet" size="sm" onClick={() => selectNetwork("simulation")}>
-          Switch to the simulated chain
-        </Button>
-      }
-    >
-      <p>
-        {ACTIONS_UNAVAILABLE_REASON} The devnet preview reads your balance and the chain's clock,
-        sends no transaction, and has no clock controls.
-      </p>
-    </EmptyState>
   );
 }
 
@@ -132,10 +112,12 @@ function Peek({ state, ready }: { state: ActivityState; ready: boolean }) {
 function Full({
   state,
   ready,
+  network,
   controls,
 }: {
   state: ActivityState;
   ready: boolean;
+  network: NetworkName;
   controls: ReactNode;
 }) {
   const [who, setWho] = useState<Who>("everyone");
@@ -157,7 +139,7 @@ function Full({
         />
       </div>
       {!ready ? (
-        <OperationsSkeleton />
+        <OperationsSkeleton network={network} />
       ) : visible.length === 0 ? (
         <Empty who={who} />
       ) : (
@@ -201,11 +183,11 @@ function Empty({ who }: { who: Who }) {
 
 const SKELETON_ROWS = ["a", "b", "c", "d"] as const;
 
-function OperationsSkeleton() {
+function OperationsSkeleton({ network }: { network: NetworkName }) {
   return (
     <div aria-busy="true" className="flex flex-col gap-2">
       <span role="status" className="sr-only">
-        Loading the simulated chain
+        {network === "devnet" ? "Reading devnet" : "Loading the simulated chain"}
       </span>
       {SKELETON_ROWS.map((key) => (
         <div

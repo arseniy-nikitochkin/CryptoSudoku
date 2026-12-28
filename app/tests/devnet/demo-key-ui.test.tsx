@@ -10,6 +10,7 @@
 import { cleanup, fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, mountApp, settle, until } from "../helpers/app.tsx";
+import { rememberNetwork } from "../helpers/defaultNetwork.ts";
 import { DEVNET_GENESIS, ENOUGH, installMockRpc, type MockRpc } from "../helpers/devnetRpc.ts";
 import { createFakeIdb, type FakeIdb } from "../helpers/fakeIdb.ts";
 
@@ -111,6 +112,7 @@ describe("the demo key is offered only where it can be kept", () => {
   });
 
   it("is not offered on the simulation, where the demo key is the simulated one", async () => {
+    rememberNetwork("simulation");
     await mountApp("/bounties");
     await openMenu();
     expect(document.querySelector("[data-demo-key]")).toBeNull();
@@ -229,7 +231,7 @@ describe("a wallet remembered from an earlier visit", () => {
     remember(DEVNET_SIGNER_KEY, "devnet");
     await mountDevnet("/me");
     await until(() =>
-      expect(document.querySelector('[data-network-note="Devnet preview"]')).not.toBeNull(),
+      expect(document.querySelector('[data-network-note="Devnet"]')).not.toBeNull(),
     );
     await settle(200);
     // The button says Connect and acts for nobody.
@@ -250,6 +252,7 @@ describe("a wallet remembered from an earlier visit", () => {
   });
 
   it("on the simulation it is shown as disconnected too", async () => {
+    rememberNetwork("simulation");
     remember(SIGNER_KEY, "simulation");
     await mountApp("/bounties");
     await settle(150);

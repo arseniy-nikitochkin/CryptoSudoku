@@ -6,6 +6,7 @@ import { type PayWinnersResult, useCreatorActions } from "./actions.ts";
 import { useActionsUnavailable } from "./availability.ts";
 import { ErrorNotice } from "./ErrorNotice.tsx";
 import { amountText } from "./present.tsx";
+import { UnavailableNote } from "./UnavailableNote.tsx";
 
 /**
  * What the creator can do now, from `BountyStatus.creatorAction` (spec 5.3
@@ -53,14 +54,25 @@ export function CreatorAction({
 
 /** Every claim's result: who was paid, and who failed with what. */
 function PayResult({ result }: { result: PayWinnersResult }) {
+  const undecided = result.unknown.length > 0;
   return (
     <div className="flex flex-col gap-1" data-pay-result="">
       <p className="text-ink-muted text-sm">
         {result.paid.length === 0
-          ? "Nobody was paid."
+          ? undecided
+            ? ""
+            : "Nobody was paid."
           : `Paid ${result.paid.length} winner${result.paid.length === 1 ? "" : "s"}: ${result.paid.map((s) => shortenAddress(s, 4)).join(", ")}.`}{" "}
         {result.closed ? "The bounty is closed." : ""}
       </p>
+      {result.unknown.map((u) => (
+        <div key={u.solver} className="flex flex-col gap-0.5" data-pay-unknown={u.solver}>
+          <p className="text-ink-muted text-xs">
+            Outcome not known: <span className="font-mono">{shortenAddress(u.solver, 4)}</span>
+          </p>
+          <ErrorNotice error={u.error} />
+        </div>
+      ))}
       {result.failed.map((f) => (
         <div key={f.solver} className="flex flex-col gap-0.5" data-pay-failed={f.solver}>
           <p className="text-ink-muted text-xs">
@@ -93,11 +105,7 @@ function CreatorStep({
 }) {
   const action = view.status.creatorAction;
   const asset = view.asset;
-  const reason = unavailable ? (
-    <p className="text-ink-muted text-xs" data-unavailable="">
-      {unavailable}
-    </p>
-  ) : null;
+  const reason = <UnavailableNote reason={unavailable} />;
   switch (action.kind) {
     case "close":
       return (
@@ -122,7 +130,9 @@ function CreatorStep({
                 : "This returns the prizes nobody won. The bounty closes once every winner is paid."}
             </p>
           )}
-          {close.state.status === "failed" ? <ErrorNotice error={close.state.error} /> : null}
+          <div role="status">
+            {close.state.status === "failed" ? <ErrorNotice error={close.state.error} /> : null}
+          </div>
         </div>
       );
     case "pay-winners":
@@ -144,7 +154,9 @@ function CreatorStep({
               The refund is done. Paying the winners lets the bounty close.
             </p>
           )}
-          {pay.state.status === "failed" ? <ErrorNotice error={pay.state.error} /> : null}
+          <div role="status">
+            {pay.state.status === "failed" ? <ErrorNotice error={pay.state.error} /> : null}
+          </div>
         </div>
       );
     case "wait":

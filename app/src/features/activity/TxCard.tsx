@@ -226,7 +226,9 @@ function Attempts({ tx }: { tx: TxView }) {
               {a.expired
                 ? `expired at slot ${slotText(a.expired.slot)}`
                 : a.sent
-                  ? `valid to slot ${slotText(a.lastValidSlot)}`
+                  ? a.lastValidSlot === null
+                    ? "sent"
+                    : `valid to slot ${slotText(a.lastValidSlot)}`
                   : "signing"}
             </span>
           </li>

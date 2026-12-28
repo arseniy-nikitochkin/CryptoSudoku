@@ -10,16 +10,18 @@ import {
   type ReactNode,
   type RefObject,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
 } from "react";
 import { cn } from "../../lib/cn.ts";
 import { Badge, PROOF_SYSTEM_LABELS } from "../../ui/Badge.tsx";
-import { IconButton } from "../../ui/IconButton.tsx";
-import { IconCheck, IconChevronLeft, IconChevronRight } from "../../ui/icons.tsx";
-import { IconPause, IconPlay, IconReplay, IconX } from "../../ui/icons-extra.tsx";
+import { IconButton, ShortcutHint } from "../../ui/IconButton.tsx";
+import { IconCheck, IconChevronLeft, IconChevronRight, IconInfo } from "../../ui/icons.tsx";
+import { IconPause, IconPlay, IconReplay, IconSkipBack, IconX } from "../../ui/icons-extra.tsx";
 import { SegmentedControl } from "../../ui/SegmentedControl.tsx";
+import { Tooltip } from "../../ui/Tooltip.tsx";
 import { CLOCK_SPEEDS, type ClockSpeed } from "./clock.ts";
 import { type HoodView, HoodViewProvider, NARROW_PX_PER_UNIT, TONE, VIEW_W } from "./draw/svg.tsx";
 import {
@@ -40,11 +42,17 @@ export interface TheatreControls {
   /** Position in the run, from 0, and the run's length. */
   readonly pos: number;
   readonly length: number;
+  /** The current stage's drawing is moving, through the run or on its own. */
+  readonly stageMoving: boolean;
+  /** How far the current stage's drawing has played, 0 to 1. */
+  readonly stageProgress: number;
   onToggle(): void;
   onBack(): void;
   onForward(): void;
   onRestart(): void;
   onSpeed(speed: ClockSpeed): void;
+  /** Pause the current stage, resume it, or play it again once it has ended. */
+  onStage(): void;
 }
 
 /** Props of {@link ProofTheatre}. */
@@ -64,14 +72,14 @@ export type ProofTheatreProps<D> = {
   badges?: ReactNode;
   /** A line under the theatre, such as the live run's honesty line. */
   footer?: ReactNode;
-  /** A line above the controls, such as "Waiting for the transaction's result". */
+  /** A line in the bar while there are no controls, such as "Waiting for the transaction's result". */
   status?: ReactNode;
   className?: string | undefined;
 };
 
 const SPEED_OPTIONS = CLOCK_SPEEDS.map((s) => ({
   value: String(s) as `${ClockSpeed}`,
-  label: s === 0.5 ? "½×" : `${s}×`,
+  label: speedLabel(s),
 }));
 
 /** The words of an honesty label (spec 8). */
@@ -119,6 +127,9 @@ export function ProofTheatre<D>({
   const prevFrame = previous === null ? null : (frames[previous] ?? null);
   const figureRef = useRef<HTMLElement>(null);
   const view = useFigureView(figureRef);
+  const rootRef = useRef<HTMLElement>(null);
+  const stageControl = !reducedMotion;
+  useTheatreKeys(ctx.mode === "lab" ? "page" : "theatre", rootRef, controls ?? null, stageControl);
   if (!stage) return null;
   const n = stages.length;
   // Announced when the stage or its status changes, never on a tick: the text holds no progress.
@@ -127,11 +138,18 @@ export function ProofTheatre<D>({
   const facts = stage.facts?.(ctx) ?? [];
   const notes = stage.notes?.(ctx) ?? [];
   return (
+    // A click or tap outside a control puts focus on the view, where every shortcut acts (spec 8).
     <section
+      ref={rootRef}
+      tabIndex={-1}
+      onPointerDown={(e) => {
+        if (e.target instanceof Element && e.target.closest(INTERACTIVE)) return;
+        rootRef.current?.focus({ preventScroll: true });
+      }}
       aria-label={`Under the hood: ${PROOF_SYSTEM_LABELS[track.system]}`}
       data-hood-system={track.system}
       data-hood-mode={ctx.mode}
-      className={cn("@container/hood flex scroll-mb-28 flex-col gap-6", className)}
+      className={cn("@container/hood flex scroll-mb-28 flex-col gap-6 outline-none", className)}
     >
       <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <span className="flex min-w-0 items-center gap-2.5">
@@ -145,6 +163,31 @@ export function ProofTheatre<D>({
         </span>
         {badges ? <span className="flex flex-wrap items-center gap-1.5">{badges}</span> : null}
       </header>
+
+      {controls || status || ctx.mode === "live" ? (
+        // Sticks under the site header while the theatre is on screen, so a tall drawing
+        // never puts the controls out of reach. A live run holds the bar's place with its
+        // status until the controls arrive, so nothing below moves when the run ends.
+        <div
+          data-hood-bar=""
+          className="@container/bar sticky top-(--header-h) z-10 flex min-h-14 items-center border-line border-b bg-canvas py-2"
+        >
+          {controls ? (
+            <Controls controls={controls} system={track.system} stageControl={stageControl} />
+          ) : (
+            <p className="flex items-center gap-2.5 text-ink-muted text-sm">
+              <span
+                aria-hidden="true"
+                className={cn(
+                  "size-1.5 shrink-0 rounded-full motion-safe:animate-pulse",
+                  TONE[track.system].bg,
+                )}
+              />
+              {status ?? "Following the run. Step through it once it ends."}
+            </p>
+          )}
+        </div>
+      ) : null}
 
       <div className="grid gap-6 @[64rem]/hood:grid-cols-[12.5rem_minmax(0,1fr)] @[64rem]/hood:gap-10">
         <Rail track={track} frames={frames} current={current} onJump={onJump} canJump={canJump} />
@@ -209,15 +252,18 @@ export function ProofTheatre<D>({
                 </ul>
               ) : null}
               {honesty.length > 0 ? (
-                <ul aria-label="About these values" className="flex flex-wrap gap-1.5">
+                <ul
+                  aria-label="About these values"
+                  className="flex flex-col gap-1.5 border-line border-t pt-4 text-ink-muted text-xs leading-relaxed"
+                >
                   {honesty.map((h) => (
-                    <li key={honestyText(h)} data-honesty={h.kind} className="max-w-full">
-                      <Badge
-                        appearance="outline"
-                        className="h-auto! min-h-5 whitespace-normal! px-2 py-0.5 text-2xs"
-                      >
-                        {honestyText(h)}
-                      </Badge>
+                    <li key={honestyText(h)} data-honesty={h.kind} className="flex gap-2">
+                      <IconInfo
+                        size={13}
+                        aria-hidden="true"
+                        className="mt-0.5 shrink-0 text-ink-faint"
+                      />
+                      <span className="min-w-0">{honestyText(h)}</span>
                     </li>
                   ))}
                 </ul>
@@ -227,8 +273,6 @@ export function ProofTheatre<D>({
         </div>
       </div>
 
-      {status ? <div className="text-ink-muted text-sm">{status}</div> : null}
-      {controls ? <Controls controls={controls} system={track.system} /> : null}
       {footer ? (
         <div className="border-line border-t pt-4 text-ink-muted text-xs leading-relaxed">
           {/* Kept off the right edge, where the floating activity button and toast sit. */}
@@ -361,8 +405,8 @@ function Rail<D>({
               <span
                 aria-hidden="true"
                 className={cn(
-                  "tabular font-mono text-[0.625rem] leading-none @[64rem]/hood:hidden",
-                  isCurrent ? "text-ink" : "text-ink-faint",
+                  "tabular font-mono text-[0.625rem] leading-none transition-quiet @[64rem]/hood:hidden",
+                  isCurrent ? "text-ink" : "text-ink-faint group-hover:text-ink",
                 )}
               >
                 {String(i + 1).padStart(2, "0")}
@@ -371,12 +415,12 @@ function Rail<D>({
               <Node status={frame.status} toneBg={tone.bg} toneBorder={tone.border} />
               <span
                 className={cn(
-                  "hidden min-w-0 text-left text-sm leading-snug @[64rem]/hood:block",
+                  "hidden min-w-0 text-left text-sm leading-snug transition-quiet @[64rem]/hood:block",
                   isCurrent
                     ? "font-medium text-ink"
                     : frame.status === "upcoming" || frame.status === "not-reached"
-                      ? "text-ink-faint"
-                      : "text-ink-muted",
+                      ? "text-ink-faint group-hover:text-ink-muted"
+                      : "text-ink-muted group-hover:text-ink",
                 )}
               >
                 {stage.title}
@@ -411,7 +455,8 @@ function Rail<D>({
                   onClick={() => onJump?.(i)}
                   className={cn(
                     inner,
-                    "transition-quiet hover:bg-sunken/70 @[64rem]/hood:-mx-2 @[64rem]/hood:w-[calc(100%+1rem)] @[64rem]/hood:px-2",
+                    "group cursor-pointer transition-quiet @[64rem]/hood:-mx-2 @[64rem]/hood:w-[calc(100%+1rem)] @[64rem]/hood:px-2",
+                    isCurrent ? "@[64rem]/hood:bg-ink/[0.07]" : "hover:bg-ink/[0.05]",
                   )}
                 >
                   {body}
@@ -466,7 +511,218 @@ function Node({
 
 // ---------------------------------------------------------------- controls
 
+/** The theatre's keys (spec 8, "Proof lab"), by action. */
+const KEYS = {
+  toggle: { aria: "Space", key: "Space" },
+  back: { aria: "ArrowLeft", key: "←" },
+  forward: { aria: "ArrowRight", key: "→" },
+  stage: { aria: "R", key: "R" },
+  restart: { aria: "Home", key: "Home" },
+} as const;
+
+/** Where typing goes, so no shortcut fires. */
+const TYPING =
+  'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="combobox"]';
+/** Controls that move with the arrow keys and Home themselves. */
+const OWN_ARROWS =
+  '[role="radiogroup"], [role="tablist"], [role="grid"], [role="listbox"], [role="menu"], [role="slider"], [role="spinbutton"]';
+/** What a click or tap uses itself, so it keeps its own focus. */
+const INTERACTIVE =
+  'button, a[href], input, select, textarea, label, summary, [role="button"], [tabindex]:not([tabindex="-1"])';
+/** Controls that Space presses. */
+const OWN_SPACE =
+  'button, a[href], summary, [role="button"], [role="radio"], [role="checkbox"], [role="switch"], [role="tab"], [role="menuitem"], [role="option"], [role="gridcell"]';
+
+/**
+ * The shortcuts: Space plays or pauses the run, the arrows step, R handles the
+ * current stage and Home restarts. On the lab's page they work anywhere; in a
+ * live run only inside the theatre, because the board beside it takes the same
+ * keys. None fires while focus is where typing goes, on a control that uses the
+ * key itself, or while a dialog is open.
+ */
+function useTheatreKeys(
+  scope: "page" | "theatre",
+  rootRef: RefObject<HTMLElement | null>,
+  controls: TheatreControls | null,
+  stageControl: boolean,
+) {
+  const onKey = useEffectEvent((e: KeyboardEvent) => {
+    const c = controls;
+    // A shortcut takes the key alone; held modifiers and composition keep the key's usual action.
+    if (!c || e.defaultPrevented || e.isComposing) return;
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const target = e.target instanceof Element ? e.target : null;
+    if (target?.closest(TYPING) || document.querySelector("dialog[open]")) return;
+    const arrowsTaken = target?.closest(OWN_ARROWS) != null;
+    // R by its character, or by its physical key on other layouts, as on the board.
+    const key = e.key === "r" || e.key === "R" || e.code === "KeyR" ? "r" : e.key;
+    switch (key) {
+      case " ":
+        if (target?.closest(OWN_SPACE) || e.repeat) return;
+        c.onToggle();
+        break;
+      case "ArrowLeft":
+        if (arrowsTaken || c.pos <= 0) return;
+        c.onBack();
+        break;
+      case "ArrowRight":
+        if (arrowsTaken || c.pos >= c.length - 1) return;
+        c.onForward();
+        break;
+      case "Home":
+        if (arrowsTaken || e.repeat) return;
+        c.onRestart();
+        break;
+      case "r":
+        // A character key: only with focus in the view, never page-wide (WCAG 2.1.4).
+        if (!stageControl || e.repeat || !(target && rootRef.current?.contains(target))) return;
+        c.onStage();
+        break;
+      default:
+        return;
+    }
+    e.preventDefault();
+  });
+  useEffect(() => {
+    const target = scope === "page" ? document : rootRef.current;
+    if (!target) return;
+    const listener = (e: Event) => onKey(e as KeyboardEvent);
+    target.addEventListener("keydown", listener);
+    return () => target.removeEventListener("keydown", listener);
+  }, [scope, rootRef]);
+}
+
+/** Below this width the bar swaps the speed's three buttons for one that cycles. */
+const COMPACT_BAR_PX = 488;
+
+/** Whether the bar is too narrow for its full row. Wide where nothing measures. */
+function useCompact(ref: RefObject<HTMLElement | null>): boolean {
+  const [compact, setCompact] = useState(false);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const apply = () => setCompact(el.getBoundingClientRect().width < COMPACT_BAR_PX);
+    apply();
+    const observer = new ResizeObserver(apply);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [ref]);
+  return compact;
+}
+
+function speedLabel(speed: ClockSpeed): string {
+  return speed === 0.25 ? "¼×" : speed === 0.5 ? "½×" : `${speed}×`;
+}
+
 function Controls({
+  controls: c,
+  system,
+  stageControl,
+}: {
+  controls: TheatreControls;
+  system: HoodTrack<unknown>["system"];
+  /** Offered unless motion is reduced, when every stage already shows whole. */
+  stageControl: boolean;
+}) {
+  const tone = TONE[system];
+  const ref = useRef<HTMLFieldSetElement>(null);
+  const compact = useCompact(ref);
+  const nextSpeed = CLOCK_SPEEDS[(CLOCK_SPEEDS.indexOf(c.speed) + 1) % CLOCK_SPEEDS.length] ?? 1;
+  const runLabel = c.playing ? "Pause" : "Play";
+  return (
+    <fieldset
+      ref={ref}
+      aria-label="Playback"
+      className="m-0 flex w-full min-w-0 items-center justify-between gap-x-3 border-0 p-0"
+    >
+      <div className="flex min-w-0 items-center gap-x-2.5">
+        <div className="flex items-center gap-0.5">
+          <IconButton
+            label="Restart"
+            icon={<IconSkipBack size={17} />}
+            shortcut={KEYS.restart}
+            onClick={c.onRestart}
+          />
+          <IconButton
+            label="Previous stage"
+            icon={<IconChevronLeft size={18} />}
+            shortcut={KEYS.back}
+            disabled={c.pos <= 0}
+            onClick={c.onBack}
+          />
+          <Tooltip content={<ShortcutHint label={runLabel} keyName={KEYS.toggle.key} />}>
+            <button
+              type="button"
+              aria-label={runLabel}
+              aria-pressed={c.playing}
+              aria-keyshortcuts={KEYS.toggle.aria}
+              onClick={c.onToggle}
+              className={cn(
+                "mx-1 inline-grid size-10 cursor-pointer place-items-center rounded-full text-canvas transition-quiet hover:opacity-90 active:translate-y-px pointer-coarse:size-11",
+                tone.bg,
+              )}
+            >
+              {c.playing ? (
+                <IconPause size={18} strokeWidth={2} />
+              ) : (
+                <IconPlay size={17} strokeWidth={2} />
+              )}
+            </button>
+          </Tooltip>
+          <IconButton
+            label="Next stage"
+            icon={<IconChevronRight size={18} />}
+            shortcut={KEYS.forward}
+            disabled={c.pos >= c.length - 1}
+            onClick={c.onForward}
+          />
+        </div>
+        {stageControl ? (
+          <>
+            <span aria-hidden="true" className="h-6 w-px shrink-0 bg-line" />
+            <StageButton controls={c} system={system} />
+          </>
+        ) : null}
+        <span
+          className="tabular hidden font-mono text-ink-faint text-xs @[23rem]/bar:inline"
+          aria-hidden="true"
+        >
+          {String(c.pos + 1).padStart(2, "0")} / {String(c.length).padStart(2, "0")}
+        </span>
+      </div>
+      {compact ? (
+        <Tooltip content="Speed">
+          <button
+            type="button"
+            aria-label={`Speed ${speedLabel(c.speed)}, change to ${speedLabel(nextSpeed)}`}
+            onClick={() => c.onSpeed(nextSpeed)}
+            className="tabular inline-flex h-8 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-md border border-line px-2 font-mono text-ink-muted text-xs transition-quiet hover:bg-ink/[0.05] hover:text-ink pointer-coarse:h-11"
+          >
+            {speedLabel(c.speed)}
+          </button>
+        </Tooltip>
+      ) : (
+        <SegmentedControl
+          aria-label="Speed"
+          size="sm"
+          options={SPEED_OPTIONS}
+          value={String(c.speed) as `${ClockSpeed}`}
+          onChange={(v) => c.onSpeed(Number(v) as ClockSpeed)}
+        />
+      )}
+    </fieldset>
+  );
+}
+
+/** The ring's radius in its 36-unit box, and its length. */
+const RING_R = 15.5;
+const RING_LENGTH = 2 * Math.PI * RING_R;
+
+/**
+ * The current stage's control: a ring that fills as its drawing plays, around
+ * pause while it moves, play when it was paused part way, and replay at its end.
+ */
+function StageButton({
   controls: c,
   system,
 }: {
@@ -474,52 +730,45 @@ function Controls({
   system: HoodTrack<unknown>["system"];
 }) {
   const tone = TONE[system];
+  const progress = Math.min(1, Math.max(0, c.stageProgress));
+  const ended = !c.stageMoving && progress >= 1;
+  const label = c.stageMoving ? "Pause stage" : ended ? "Replay stage" : "Play stage";
   return (
-    <fieldset
-      aria-label="Playback"
-      className="m-0 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-3 border-0 border-line border-t p-0 pt-4"
-    >
-      <div className="flex items-center gap-1">
-        <IconButton label="Restart" icon={<IconReplay size={17} />} onClick={c.onRestart} />
-        <IconButton
-          label="Previous stage"
-          icon={<IconChevronLeft size={18} />}
-          disabled={c.pos <= 0}
-          onClick={c.onBack}
-        />
-        <button
-          type="button"
-          aria-label={c.playing ? "Pause" : "Play"}
-          aria-pressed={c.playing}
-          onClick={c.onToggle}
-          className={cn(
-            "mx-1 inline-grid size-10 place-items-center rounded-full text-canvas transition-quiet hover:opacity-90 active:translate-y-px pointer-coarse:size-11",
-            tone.bg,
-          )}
+    <Tooltip content={<ShortcutHint label={label} keyName={KEYS.stage.key} />}>
+      <button
+        type="button"
+        aria-label={label}
+        aria-keyshortcuts={KEYS.stage.aria}
+        data-hood-stage-control={c.stageMoving ? "moving" : ended ? "ended" : "paused"}
+        onClick={c.onStage}
+        className="relative inline-grid size-10 shrink-0 cursor-pointer place-items-center rounded-full text-ink-muted transition-quiet hover:bg-ink/[0.05] hover:text-ink pointer-coarse:size-11"
+      >
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 36 36"
+          className="absolute inset-0 size-full -rotate-90"
         >
-          {c.playing ? (
-            <IconPause size={18} strokeWidth={2} />
-          ) : (
-            <IconPlay size={17} strokeWidth={2} />
-          )}
-        </button>
-        <IconButton
-          label="Next stage"
-          icon={<IconChevronRight size={18} />}
-          disabled={c.pos >= c.length - 1}
-          onClick={c.onForward}
-        />
-      </div>
-      <span className="tabular font-mono text-ink-faint text-xs" aria-hidden="true">
-        {String(c.pos + 1).padStart(2, "0")} / {String(c.length).padStart(2, "0")}
-      </span>
-      <SegmentedControl
-        aria-label="Speed"
-        size="sm"
-        options={SPEED_OPTIONS}
-        value={String(c.speed) as `${ClockSpeed}`}
-        onChange={(v) => c.onSpeed(Number(v) as ClockSpeed)}
-      />
-    </fieldset>
+          <circle cx="18" cy="18" r={RING_R} fill="none" strokeWidth="2" className="stroke-line" />
+          <circle
+            cx="18"
+            cy="18"
+            r={RING_R}
+            fill="none"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeDasharray={RING_LENGTH}
+            strokeDashoffset={RING_LENGTH * (1 - progress)}
+            className={cn(tone.stroke, progress <= 0 && "opacity-0")}
+          />
+        </svg>
+        {c.stageMoving ? (
+          <IconPause size={14} strokeWidth={2} />
+        ) : ended ? (
+          <IconReplay size={14} strokeWidth={2} />
+        ) : (
+          <IconPlay size={13} strokeWidth={2} />
+        )}
+      </button>
+    </Tooltip>
   );
 }

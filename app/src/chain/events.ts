@@ -124,7 +124,8 @@ export interface OperationStarted extends EventBase {
 export interface OperationFinished extends EventBase {
   readonly type: "operation.finished";
   readonly kind: OperationKind;
-  readonly outcome: "succeeded" | "failed" | "cancelled";
+  /** "unknown": signed, and not known whether it landed (`outcome-unknown`). Simulation: never. */
+  readonly outcome: "succeeded" | "failed" | "cancelled" | "unknown";
   readonly error: ChainErrorDetail | null;
   /** Results, e.g. `seq`, `prize`, `refunded`, `closed`. */
   readonly result: EventParams | null;
@@ -245,8 +246,8 @@ export interface TxBuilt extends EventBase {
   /** Base fee plus priority fee. */
   readonly feeLamports: bigint;
   readonly feePayer: Address;
-  /** Last slot at which the blockhash is valid. */
-  readonly lastValidSlot: number;
+  /** Last slot at which the blockhash is valid; null on a real network, which gives a block height. */
+  readonly lastValidSlot: number | null;
 }
 
 /** Adapter: optional. */
@@ -273,8 +274,8 @@ export interface TxSent extends EventBase {
   readonly txId: string;
   readonly attempt: number;
   readonly signature: string;
-  /** "passed": the RPC's preflight simulation accepted it. "skipped": sent unchecked. */
-  readonly preflight: "passed" | "skipped";
+  /** "passed": the RPC's preflight simulation accepted it. "skipped": sent unchecked. "unknown": the node did not say. */
+  readonly preflight: "passed" | "skipped" | "unknown";
 }
 
 /** Adapter: required (progress report "processed"). */
@@ -284,7 +285,8 @@ export interface TxProcessed extends EventBase {
   readonly signature: string;
   /** Slot it landed in. */
   readonly landedSlot: number;
-  readonly computeUnits: number;
+  /** Null when the network does not report it. */
+  readonly computeUnits: number | null;
   readonly feeLamports: bigint;
 }
 
@@ -310,7 +312,8 @@ export interface TxExpired extends EventBase {
   readonly txId: string;
   readonly attempt: number;
   readonly signature: string;
-  readonly lastValidSlot: number;
+  /** Null on a real network, which gives a block height, not a slot. */
+  readonly lastValidSlot: number | null;
 }
 
 /** Adapter: required on each resend (progress report). */
@@ -323,7 +326,8 @@ export interface TxResent extends EventBase {
   /** The raised priority fee (spec 7.2 "Landing transactions"). */
   readonly priorityFeeMicroLamports: number;
   readonly feeLamports: bigint;
-  readonly lastValidSlot: number;
+  /** Null on a real network, which gives a block height, not a slot. */
+  readonly lastValidSlot: number | null;
   readonly reason: "expired";
 }
 

@@ -114,6 +114,10 @@ export function InstructionChecks({
     (c) => c.status === "pass" || c.status === "inferred-pass",
   ).length;
   const run = row.checks[0]?.run ?? null;
+  // On a real network the checks are not reported one by one; they are read off the result.
+  const inferred = row.checks.some(
+    (c) => c.status === "inferred-pass" || c.status === "inferred-fail",
+  );
 
   const rows = checkRows(spec.checks, reported, failedId, neverRan, txFailed);
 
@@ -150,6 +154,12 @@ export function InstructionChecks({
       {spec.provisional ? (
         <p className="text-ink-muted text-xs">
           Provisional checks of the proof-mode preview, in the illustrative order of plan 2.3.
+        </p>
+      ) : null}
+      {inferred ? (
+        <p className="text-ink-muted text-xs" data-inferred="">
+          These checks are inferred from the result: the network reports only that the transaction
+          landed, or the error it failed with, not each check.
         </p>
       ) : null}
       <ol className="flex flex-col">

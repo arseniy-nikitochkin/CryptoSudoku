@@ -15,11 +15,7 @@ import {
   SAMPLE_WALLET_B,
   SAMPLE_WRONG_SOLUTION,
 } from "../../src/features/hood/sample.ts";
-import {
-  BN254_R,
-  type ConstraintRow,
-  type Groth16Data,
-} from "../../src/features/hood/tracks/groth16/math.ts";
+import type { ConstraintRow, Groth16Data } from "../../src/features/hood/tracks/groth16/math.ts";
 import { groth16Track } from "../../src/features/hood/tracks/groth16/track.ts";
 
 /** The sample, written out here: the track's sample must be this board. */
@@ -29,9 +25,14 @@ const SOLUTION = [2, 4, 1, 3, 1, 3, 2, 4, 4, 1, 3, 2, 3, 2, 4, 1];
 const prepare = (variation: "valid" | "wrong-solution" | "copied-proof") =>
   groth16Track.prepare(labInput(variation));
 
+/** BLS12-381's scalar field, written here as hex (spec 15.4: Groth16 runs over BLS12-381). */
+const BLS12_381_R = 0x73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001n;
+/** BN254's scalar field, which PLONK uses and Groth16 no longer does. */
+const BN254_R = 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001n;
+
 /** a · b = c on the numbers, whatever the row's own flag says; the wallet's row is modulo r. */
 const holds = (r: ConstraintRow) =>
-  r.group === "wallet" ? (r.a * r.b) % BN254_R === r.c % BN254_R : r.a * r.b === r.c;
+  r.group === "wallet" ? (r.a * r.b) % BLS12_381_R === r.c % BLS12_381_R : r.a * r.b === r.c;
 
 describe("the sample", () => {
   it("is the 4x4 board with six givens and its one solution, which fits the givens and the rules", () => {
@@ -135,6 +136,14 @@ describe("the constraints of the sample, recomputed", () => {
     // The proof was made for wallet A: the sender's element differs from the prover's.
     expect(copied.wallet).not.toBe(copied.senderWallet);
     expect(data.wallet).toBe(copied.wallet);
+  });
+
+  it("the wallet's constraint holds modulo BLS12-381's r, the Groth16 curve, and not modulo BN254's r", async () => {
+    data = (await prepare("valid")) as Groth16Data;
+    const row = data.rows.find((r) => r.group === "wallet") as ConstraintRow;
+    expect(row.c).toBeLessThan(BLS12_381_R);
+    expect((row.a * row.b) % BLS12_381_R).toBe(row.c);
+    expect((row.a * row.b) % BN254_R).not.toBe(row.c % BN254_R);
   });
 
   it("the witness holds the constant one, the public inputs and the cells", async () => {

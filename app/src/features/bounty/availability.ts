@@ -1,24 +1,24 @@
-import { useSyncExternalStore } from "react";
-import { getNetwork, subscribeNetwork, useGatewayIfLoaded } from "../wallet/gateway.ts";
+import { endpointProblem, useDevnetEndpoint, useSelectedNetwork } from "../devnet/endpoint.ts";
+import { useGatewayIfLoaded } from "../wallet/gateway.ts";
 
-/**
- * Why chain actions cannot run on the selected network (spec 8 "Devnet
- * preview before M7 and M8"), in the words every disabled control shows.
- */
-export const ACTIONS_UNAVAILABLE_REASON =
-  "This version of the app does not act on devnet yet. Use the simulated chain meanwhile.";
+/** Said while the endpoint's genesis hash is being read (spec 8 "Devnet", "Genesis hash"). */
+const CHECKING = "Checking that the RPC endpoint is devnet. Nothing is sent until it is confirmed.";
+
+/** Said when the selected network's gateway cannot act. */
+const NOT_AVAILABLE = "Actions are not available on this network right now.";
 
 /**
  * The reason chain actions are disabled on the selected network, or null when
- * they run. The devnet preview's gateway reports `available === false`; until
- * the selected network's gateway has loaded, only the simulation counts as
- * able to act, so that no control is offered on devnet even for a moment.
- * Puzzle generation and auto-fill do not ask: they stay available.
+ * they run. On devnet nothing is sent until the endpoint's genesis hash is
+ * confirmed as devnet's; after that, the loaded gateway says whether it can
+ * act. Puzzle generation and auto-fill do not ask: they stay available.
  */
 export function useActionsUnavailable(): string | null {
-  const network = useSyncExternalStore(subscribeNetwork, getNetwork, () => "simulation" as const);
+  const network = useSelectedNetwork();
+  const endpoint = useDevnetEndpoint();
   const gateway = useGatewayIfLoaded();
-  const available =
-    gateway !== null && gateway.network === network ? gateway.available : network === "simulation";
-  return available ? null : ACTIONS_UNAVAILABLE_REASON;
+  if (network === "devnet" && endpoint.status !== "devnet")
+    return endpointProblem(endpoint) ?? CHECKING;
+  if (gateway !== null && gateway.network === network && !gateway.available) return NOT_AVAILABLE;
+  return null;
 }

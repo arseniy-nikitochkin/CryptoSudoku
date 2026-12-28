@@ -24,6 +24,7 @@ import {
   railButton,
   railStatuses,
   setReducedMotion,
+  settle,
   shownStage,
   shownStatus,
   shownSvg,
@@ -85,6 +86,7 @@ const press = async (name: string) => {
   await act(async () => {
     fireEvent.click(el);
   });
+  await settle();
 };
 const jump = async (id: string) => {
   const b = railButton(id);
@@ -92,6 +94,7 @@ const jump = async (id: string) => {
   await act(async () => {
     fireEvent.click(b);
   });
+  await settle();
 };
 const pause = async () => {
   if (control("Pause")) await press("Pause");
@@ -108,7 +111,7 @@ async function switchTo(variation: string, id: string, ready: RegExp) {
   await waitFor(async () => {
     await pause();
     await jump(id);
-    if (!ready.test(summary()))
+    if (!ready.test(summary()) || shownStage() !== id || control("Pause"))
       throw new Error(`the ${variation} run has not replaced the one before`);
   });
   await pause();

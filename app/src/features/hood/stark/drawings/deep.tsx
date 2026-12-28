@@ -5,7 +5,7 @@
  */
 
 import { STARK_TITLES } from "../titles.ts";
-import { RIBBON_HEIGHT, RibbonRow, ribbonPanel } from "./commitment.tsx";
+import { RibbonRow, useRibbonFrame } from "./commitment.tsx";
 import { bezierPath, easeOut, n2, span, stagger, wire } from "./geometry.ts";
 import {
   Chip,
@@ -13,11 +13,18 @@ import {
   Eyebrow,
   Label,
   modeFor,
+  Para,
+  paraBottom,
   ribbonFor,
   STARK,
   StarkSvg,
   share,
+  textAt,
+  textWidth,
+  useNarrow,
+  usePanelScale,
   X0,
+  X1,
 } from "./kit.tsx";
 import { type StarkDrawingProps, shownProgress } from "./props.ts";
 
@@ -26,6 +33,38 @@ const CHIP_W = 112;
 const ROW0 = 62;
 const PITCH = 17;
 const SUM: readonly [number, number] = [284, 150];
+/** The openings' and the combination's regions as drawn wide; their feet move down when text needs room. */
+const TERMS_BOX = [16, 52, 320, 240] as const;
+const D_BOX = [318, 104, 462, 258] as const;
+const NOTE_X = SUM[0] + 40;
+const NOTE_Y = SUM[1] + 62;
+const NOTE_W = X1 - 4 - NOTE_X;
+const DEEP_NOTE =
+  "If an opened value were wrong, its quotient would not be a polynomial, and FRI would catch it.";
+
+/**
+ * The openings' chips at the size their text renders: as wide as the widest,
+ * as tall as their text needs, spaced by their height, starting under the
+ * formula, with each weight and wire after the chip.
+ */
+function termRows(texts: readonly string[], pxPerUnit: number) {
+  const size = textAt(9, pxPerUnit);
+  const mono = { mono: true } as const;
+  const chipW = Math.max(CHIP_W, ...texts.map((t) => textWidth(t, size, mono) + 12));
+  const chipH = Math.max(14, size * 1.6);
+  const pitch = Math.max(PITCH, chipH + 2);
+  const wireX = CHIP_X + chipW + 6 + textWidth("λ¹⁰", size, mono) + 6;
+  const row0 = Math.max(ROW0, 48 + textAt(9.5, pxPerUnit) * 0.3 + 3 + chipH / 2);
+  return {
+    chipW,
+    chipH,
+    pitch,
+    wireX,
+    row0,
+    bottom: row0 + (texts.length - 1) * pitch + chipH / 2,
+  };
+}
+
 const SUPER = ["⁰", "¹", "²", "³", "⁴", "⁵", "⁶", "⁷", "⁸", "⁹", "¹⁰"];
 const SCHEMATIC_LABELS = [
   "v(ζ)",
@@ -58,6 +97,14 @@ export function DeepDrawing(props: StarkDrawingProps) {
   const terms =
     deep?.terms ??
     SCHEMATIC_LABELS.map((label) => ({ label, opened: 0, coefficient: 0, point: 0 }));
+  const rows = termRows(
+    terms.map((t) => (deep ? `${t.label} = ${t.opened}` : t.label)),
+    usePanelScale(TERMS_BOX),
+  );
+  const noteEnd = paraBottom(DEEP_NOTE, NOTE_Y, NOTE_W, textAt(9.5, usePanelScale(D_BOX)), 1.3);
+  // Wide, the ribbon moves down when the chips or the note reach below its chips' tops.
+  const ribbonDrop = useNarrow() ? 0 : Math.max(0, rows.bottom + 4 - 258, noteEnd + 4 - 258);
+  const ribbonFrame = useRibbonFrame(ribbonDrop);
   const chips = span(p, 0.06, 0.3);
   const wires = span(p, 0.3, 0.6);
   const sum = easeOut(span(p, 0.56, 0.66));
@@ -82,16 +129,16 @@ export function DeepDrawing(props: StarkDrawingProps) {
   const termsNode = (
     <g>
       {terms.map((t, k) => {
-        const y = ROW0 + k * PITCH;
+        const y = rows.row0 + k * rows.pitch;
         const c = easeOut(stagger(chips, k, terms.length, 0, 1));
         const w = stagger(wires, k, terms.length, 0, 1, 0.8);
         return (
           <g key={t.label}>
             <Chip
               x={CHIP_X}
-              y={y - 7}
-              w={CHIP_W}
-              h={14}
+              y={y - rows.chipH / 2}
+              w={rows.chipW}
+              h={rows.chipH}
               size={9}
               opacity={c}
               box="fill-surface stroke-line"
@@ -100,7 +147,7 @@ export function DeepDrawing(props: StarkDrawingProps) {
               {deep ? `${t.label} = ${t.opened}` : t.label}
             </Chip>
             <Label
-              x={CHIP_X + CHIP_W + 6}
+              x={CHIP_X + rows.chipW + 6}
               y={y + 3}
               size={9}
               className="fill-ink-faint"
@@ -110,7 +157,7 @@ export function DeepDrawing(props: StarkDrawingProps) {
               {`λ${SUPER[k] ?? ""}`}
             </Label>
             <DrawPath
-              d={bezierPath(wire([CHIP_X + CHIP_W + 26, y], [SUM[0] - 13, SUM[1]], 0.6))}
+              d={bezierPath(wire([rows.wireX, y], [SUM[0] - 13, SUM[1]], 0.6))}
               t={w}
               strokeWidth={0.8}
               className={deep ? STARK.stroke : "stroke-line-strong"}
@@ -156,7 +203,7 @@ export function DeepDrawing(props: StarkDrawingProps) {
           D(x)
         </Label>
         <Label x={SUM[0] + 40} y={SUM[1] - 20} size={9.5} className="fill-ink-faint">
-          {deep ? `degree ${deep.polynomial.degree}, below 16` : "degree below the trace length"}
+          {deep ? `Degree ${deep.polynomial.degree}, below 16` : "Degree below the trace length"}
         </Label>
       </g>
       <path
@@ -209,23 +256,17 @@ export function DeepDrawing(props: StarkDrawingProps) {
       >
         16 coefficient slots
       </Label>
-      {[
-        "If an opened value were",
-        "wrong, its quotient would",
-        "not be a polynomial, and",
-        "FRI would catch it.",
-      ].map((line, k) => (
-        <Label
-          key={line}
-          x={SUM[0] + 40}
-          y={SUM[1] + 62 + k * 13}
-          size={9.5}
-          className="fill-ink-muted"
-          opacity={span(p, 0.86, 0.96)}
-        >
-          {line}
-        </Label>
-      ))}
+      <Para
+        x={NOTE_X}
+        y={NOTE_Y}
+        width={NOTE_W}
+        size={9.5}
+        lineHeight={1.3}
+        className="fill-ink-muted"
+        opacity={span(p, 0.86, 0.96)}
+      >
+        {DEEP_NOTE}
+      </Para>
     </g>
   );
 
@@ -234,6 +275,7 @@ export function DeepDrawing(props: StarkDrawingProps) {
       items={ribbon}
       t={p}
       at={[0.0]}
+      shift={ribbonDrop}
       drawn={mode === "drawn" ? "The stub combines nothing: drawn, not computed." : null}
     />
   );
@@ -245,12 +287,16 @@ export function DeepDrawing(props: StarkDrawingProps) {
       title={STARK_TITLES.deep}
       desc={describeDeep(props)}
       mode={mode}
-      height={RIBBON_HEIGHT}
+      height={ribbonFrame.height}
       panels={[
         { key: "head", box: [16, 18, 320, 54], node: head },
-        { key: "terms", box: [16, 52, 320, 240], node: termsNode },
-        { key: "d", box: [318, 104, 462, 258], node: dNode },
-        ribbonPanel(ribbonNode),
+        {
+          key: "terms",
+          box: [16, 52, 320, Math.max(TERMS_BOX[3], Math.ceil(rows.bottom + 4))],
+          node: termsNode,
+        },
+        { key: "d", box: [318, 104, 462, Math.max(D_BOX[3], Math.ceil(noteEnd + 4))], node: dNode },
+        ribbonFrame.panel(ribbonNode),
       ]}
     >
       {head}

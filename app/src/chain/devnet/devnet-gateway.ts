@@ -1,24 +1,34 @@
 /**
- * The devnet `ChainGateway` as a preview (spec 8 "Devnet preview before M7
- * and M8"): until the TypeScript SDK (M7) and the devnet deployment (M8)
- * exist, it reads the chain's clock and SOL balances from the configured RPC
- * endpoint and nothing else. It reads no account owned by the Sudoku Bounty
- * program and sends no transaction: listings, bounty reads and every action
- * reject with `NotWiredError`, and `available` stays false. M9 replaces it
- * with an adapter over the SDK that maps the SDK's progress reports onto the
- * same events (spec 7.2).
+ * The devnet `ChainGateway` (spec 8 "Devnet"): an adapter over the
+ * TypeScript SDK, at the SDK's program address.
  *
- * Every read waits for the endpoint's genesis hash to be devnet's, and
- * rejects when it is not (spec 8: the preview runs only on devnet). The clock
- * is the Clock sysvar read at confirmed and at finalized commitment. It is polled only while something listens and the page is
- * visible; `getClock` answers from the last reading while it is fresh, so
- * that screens which read the clock before each query do not each cost a
- * request.
+ * Nothing is read from the program, signed or sent until the endpoint's
+ * genesis hash is devnet's: every read and action waits for that check, and so
+ * does every request of the transport the SDK is given. The app's own reads,
+ * the chain's clock and SOL balances, go through Kit's RPC client: the Clock
+ * sysvar at confirmed and at finalized commitment, polled only while something
+ * listens and the page is visible; `getClock` answers from the last reading
+ * while it is fresh, so that screens which read the clock before each query do
+ * not each cost a request.
+ *
+ * The modules: `session.ts` (SDK clients, store, records), `reads.ts` (the
+ * shared cached reads and the refresh rule), `views.ts` (the SDK's status as
+ * the app's views), `actions.ts` (actions, locks, records), `progress.ts`
+ * (progress reports as events), `error-map.ts` (errors), `signer.ts` (the
+ * demo key's check), `tokens.ts` (mints), `transport.ts` (the wrapped
+ * transport).
  */
 
-import type { Address } from "@solana/kit";
+import type { Address, Commitment } from "@solana/kit";
+import type { Scheduler, Transport } from "@sudoku-bounty/sdk";
 import { ChainError, NotWiredError } from "../errors.ts";
-import { type ChainEvent, createEmitter, type Unsubscribe } from "../events.ts";
+import {
+  type ChainEvent,
+  type ChainEventInput,
+  createEmitter,
+  EventLog,
+  type Unsubscribe,
+} from "../events.ts";
 import type {
   ActionOptions,
   BountyFilter,
@@ -28,6 +38,7 @@ import type {
   CloseSubmissionResult,
   CommitResult,
   CreateBountyInput,
+  CreateBountyOptions,
   CreateBountyResult,
   ExternalChange,
   ProveAndSubmitResult,
@@ -43,7 +54,10 @@ import {
   type SolverStatus,
   type TokenAsset,
 } from "../types.ts";
+import { DevnetActions } from "./actions.ts";
 import { checkEndpoint, type EndpointCluster } from "./cluster.ts";
+import { type ErrorContext, toChainError } from "./error-map.ts";
+import { DevnetReads } from "./reads.ts";
 import {
   type ClockReading,
   type DevnetPreviewRpc,
@@ -53,13 +67,15 @@ import {
   readSignal,
   toReadError,
 } from "./rpc.ts";
+import { DevnetSession, defaultSession } from "./session.ts";
+import { Tokens, WELL_KNOWN_DEVNET_MINTS } from "./tokens.ts";
 
 /** Solana's target slot time, used until two readings give a measured one. */
 const DEFAULT_MS_PER_SLOT = 400;
 
 /** Options of {@link createDevnetGateway}. */
 export interface DevnetGatewayOptions {
-  /** The RPC client. Defaults to the one for the configured endpoint (`RPC_URL`). */
+  /** The RPC client of the app's own reads. Defaults to the one for the configured endpoint (`RPC_URL`). */
   readonly rpc?: DevnetPreviewRpc;
   /** How often the clock is read while something listens to it, in ms. Default 5,000. */
   readonly clockPollMs?: number;
@@ -69,51 +85,213 @@ export interface DevnetGatewayOptions {
   readonly readTimeoutMs?: number;
   /** Says which cluster the endpoint serves. Defaults to reading its genesis hash (`checkEndpoint`). */
   readonly checkEndpoint?: () => Promise<EndpointCluster>;
+  /** Reads the Clock sysvar. Defaults to `rpc`. */
+  readonly readClock?: (commitment: Commitment, signal: AbortSignal) => Promise<ClockReading>;
+  /** Reads a SOL balance at confirmed commitment. Defaults to `rpc`. */
+  readonly readBalance?: (owner: Address, signal: AbortSignal) => Promise<bigint>;
+  /**
+   * The SDK's network, timers, storage (null: memory only) and program
+   * address. When none of these nor `checkEndpoint` is given, the gateway uses
+   * the session over the configured endpoint, kept for the page's life.
+   */
+  readonly transport?: Transport;
+  readonly scheduler?: Scheduler;
+  readonly storage?: Storage | null;
+  readonly programAddress?: Address;
 }
 
-/** The devnet gateway before M7 and M8: balances and the clock only. */
+function notDevnet(cluster: EndpointCluster): ChainError {
+  return new ChainError({
+    kind: "network",
+    reason: "rpc-error",
+    raw: `The RPC endpoint is not devnet: its genesis hash is ${cluster.genesisHash}.`,
+    txId: null,
+    mayHaveLanded: false,
+  });
+}
+
+/** The gate of the default session: the configured endpoint is devnet. */
+async function configuredEndpointIsDevnet(): Promise<void> {
+  const cluster = await checkEndpoint(getPreviewRpc());
+  if (!cluster.devnet) throw notDevnet(cluster);
+}
+
+/** The devnet gateway over the SDK. */
 export class DevnetGateway implements ChainGateway {
   readonly network = "devnet" as const;
   readonly simulated = false;
-  readonly available = false;
+  readonly available = true;
   readonly simulation = null;
 
   private readonly emitter = createEmitter<ChainEvent>();
-  private readonly rpc: DevnetPreviewRpc;
+  private readonly log = new EventLog<ChainEvent>();
   private readonly clockPollMs: number;
   private readonly clockFreshMs: number;
   private readonly readTimeoutMs: number;
   private readonly checkEndpoint: () => Promise<EndpointCluster>;
+  private readonly readClockAt: (
+    commitment: Commitment,
+    signal: AbortSignal,
+  ) => Promise<ClockReading>;
+  private readonly readBalanceOf: (owner: Address, signal: AbortSignal) => Promise<bigint>;
   private readonly abort = new AbortController();
   private readonly clockListeners = new Set<(clock: ChainClock) => void>();
+  private readonly changeListeners = new Set<(change: ExternalChange) => void>();
+  private readonly session: DevnetSession;
+  private readonly tokens: Tokens;
+  private readonly reads: DevnetReads;
+  private readonly actions: DevnetActions;
   private disposed = false;
+  private used = false;
+  private seq = 0;
   private latest: ChainClock | null = null;
   private reading: Promise<ChainClock> | null = null;
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private msPerSlot = DEFAULT_MS_PER_SLOT;
 
   constructor(options: DevnetGatewayOptions = {}) {
-    this.rpc = options.rpc ?? getPreviewRpc();
+    const rpc = options.rpc ?? getPreviewRpc();
     this.clockPollMs = options.clockPollMs ?? 5_000;
     this.clockFreshMs = options.clockFreshMs ?? 2_000;
     this.readTimeoutMs = options.readTimeoutMs ?? 15_000;
-    const rpc = this.rpc;
     this.checkEndpoint = options.checkEndpoint ?? (() => checkEndpoint(rpc));
+    this.readClockAt =
+      options.readClock ?? ((commitment, signal) => readClockSysvar(rpc, commitment, signal));
+    this.readBalanceOf =
+      options.readBalance ?? ((owner, signal) => readBalance(rpc, owner, signal));
+    const own =
+      options.transport !== undefined ||
+      options.scheduler !== undefined ||
+      options.storage !== undefined ||
+      options.programAddress !== undefined ||
+      options.checkEndpoint !== undefined;
+    this.session = own
+      ? new DevnetSession({
+          gate: () => this.assertDevnet(),
+          ...(options.transport ? { transport: options.transport } : {}),
+          ...(options.scheduler ? { scheduler: options.scheduler } : {}),
+          ...(options.storage !== undefined ? { storage: options.storage } : {}),
+          ...(options.programAddress ? { programAddress: options.programAddress } : {}),
+        })
+      : defaultSession(configuredEndpointIsDevnet);
+    this.tokens = new Tokens(() => this.session.reader);
+    this.reads = new DevnetReads({
+      session: this.session,
+      tokens: this.tokens,
+      gate: () => this.use(),
+      clock: () => this.getClock(),
+      mapError: (error, bounty, solver) => this.readError(error, bounty, solver),
+      emitChange: (change) => {
+        for (const listener of [...this.changeListeners]) listener(change);
+      },
+      shouldPoll: () => this.changeListeners.size > 0 && this.visible(),
+    });
+    this.actions = new DevnetActions({
+      session: this.session,
+      reads: this.reads,
+      tokens: this.tokens,
+      signal: this.abort.signal,
+      gate: () => this.use(),
+      emit: (event) => this.emit(event),
+      latestSlot: () => this.latest?.slot ?? 0,
+    });
   }
 
   /** Resolves when the endpoint is devnet; rejects with a `ChainError` otherwise. */
   private async assertDevnet(): Promise<void> {
     const cluster = await this.checkEndpoint();
-    if (!cluster.devnet) {
-      throw new ChainError({
-        kind: "network",
-        reason: "rpc-error",
-        raw: `The RPC endpoint is not devnet: its genesis hash is ${cluster.genesisHash}.`,
-        txId: null,
-        mayHaveLanded: false,
+    if (!cluster.devnet) throw notDevnet(cluster);
+  }
+
+  /**
+   * The gate before every program read and every action. The first time the
+   * gateway is used, stored solutions the spec allows deleting are pruned.
+   */
+  private async use(): Promise<void> {
+    if (this.disposed) throw new ChainError({ kind: "cancelled" });
+    try {
+      await this.assertDevnet();
+    } catch (error) {
+      throw toReadError(error, this.disposed);
+    }
+    if (!this.used) {
+      this.used = true;
+      this.session.reader.pruneSolutions().catch(() => {
+        // Kept: pruning is tried again after an action.
       });
     }
   }
+
+  private readError(error: unknown, bounty: Address | null, solver: Address | null): ChainError {
+    if (this.disposed) return new ChainError({ kind: "cancelled" });
+    const context: ErrorContext = {
+      action: null,
+      program: this.session.program,
+      signer: solver,
+      bounty,
+      submission: null,
+      asset: null,
+      tokenProgram: null,
+      txIdOf: () => null,
+      attemptsOf: () => 0,
+      instructionsOf: () => null,
+    };
+    return toChainError(error, context);
+  }
+
+  private visible(): boolean {
+    return (
+      !this.disposed && (typeof document === "undefined" || document.visibilityState !== "hidden")
+    );
+  }
+
+  // ---------------------------------------------------------------- events
+
+  private emit(input: ChainEventInput): void {
+    const clock = this.latest;
+    const event = {
+      ...input,
+      seq: ++this.seq,
+      at: Date.now(),
+      slot: clock?.slot ?? 0,
+      unixTimestamp: clock?.unixTimestamp ?? 0,
+      simulated: false,
+    } as ChainEvent;
+    this.log.push(event);
+    this.emitter.emit(event);
+  }
+
+  subscribe(listener: (event: ChainEvent) => void): Unsubscribe {
+    return this.emitter.subscribe(listener);
+  }
+
+  recentEvents(filter?: {
+    readonly operationId?: string;
+    readonly limit?: number;
+  }): readonly ChainEvent[] {
+    const id = filter?.operationId;
+    const events = this.log.list(id === undefined ? undefined : (e) => e.operationId === id);
+    return filter?.limit === undefined ? events : events.slice(-filter.limit);
+  }
+
+  /** Other actors' changes, found by reading the program's bounties every 20 seconds while the page is visible. */
+  subscribeChanges(listener: (change: ExternalChange) => void): Unsubscribe {
+    if (this.disposed) return () => {};
+    this.changeListeners.add(listener);
+    if (this.changeListeners.size === 1 && typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", this.onChangesVisibility);
+    }
+    this.reads.updatePolling();
+    return () => {
+      if (!this.changeListeners.delete(listener)) return;
+      if (this.changeListeners.size === 0 && typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", this.onChangesVisibility);
+      }
+      this.reads.updatePolling();
+    };
+  }
+
+  private readonly onChangesVisibility = () => this.reads.updatePolling();
 
   // ---------------------------------------------------------------- clock
 
@@ -156,11 +334,15 @@ export class DevnetGateway implements ChainGateway {
       await this.assertDevnet();
       const signal = readSignal(this.readTimeoutMs, this.abort.signal);
       [confirmed, finalized] = await Promise.all([
-        readClockSysvar(this.rpc, "confirmed", signal),
-        readClockSysvar(this.rpc, "finalized", signal),
+        this.readClockAt("confirmed", signal),
+        this.readClockAt("finalized", signal),
       ]);
     } catch (error) {
-      throw toReadError(error, this.disposed);
+      const failure = toReadError(error, this.disposed);
+      if (failure.detail.kind === "network" && failure.detail.reason === "rate-limited") {
+        this.reads.rateLimited(null);
+      }
+      throw failure;
     }
     if (this.disposed) throw new ChainError({ kind: "cancelled" });
     const observedAt = Date.now();
@@ -187,6 +369,8 @@ export class DevnetGateway implements ChainGateway {
       paused: false,
     };
     this.latest = clock;
+    // Reads that a deadline just changed are read again before the screens ask.
+    this.reads.onClock(clock);
     for (const listener of [...this.clockListeners]) listener(clock);
     return clock;
   }
@@ -216,8 +400,7 @@ export class DevnetGateway implements ChainGateway {
   }
 
   private polling(): boolean {
-    if (this.disposed || this.clockListeners.size === 0) return false;
-    return typeof document === "undefined" || document.visibilityState !== "hidden";
+    return this.clockListeners.size > 0 && this.visible();
   }
 
   /** Reads now, then again after `clockPollMs`, while someone listens and the page is visible. */
@@ -233,45 +416,34 @@ export class DevnetGateway implements ChainGateway {
     this.readClock().then(next, next);
   }
 
-  // ---------------------------------------------------------------- events
-
-  /** No operation runs in the preview, so no event is ever emitted. */
-  subscribe(listener: (event: ChainEvent) => void): Unsubscribe {
-    return this.emitter.subscribe(listener);
-  }
-
-  /**
-   * Nothing to report: the preview reads no program account. The no-SOL
-   * banner reads its balance on its own schedule. The adapter that replaces
-   * this must report other actors' account changes here, from an account
-   * subscription or by polling (`ChainGateway.subscribeChanges`).
-   */
-  subscribeChanges(_listener: (change: ExternalChange) => void): Unsubscribe {
-    return () => {};
-  }
-
-  recentEvents(): readonly ChainEvent[] {
-    return [];
-  }
-
   // ---------------------------------------------------------------- assets and balances
 
-  /** SOL only: mints are not read in the preview. */
+  /** SOL, then the app's well-known devnet mints. */
   async listAssets(): Promise<readonly Asset[]> {
-    return [SOL];
+    if (WELL_KNOWN_DEVNET_MINTS.length === 0) return [SOL];
+    await this.use();
+    const mints = await Promise.all(
+      WELL_KNOWN_DEVNET_MINTS.map((m) => this.tokens.get(m.mint).catch(() => null)),
+    );
+    return [SOL, ...mints.filter((m): m is TokenAsset => m !== null)];
   }
 
-  getAsset(_mint: Address): Promise<TokenAsset | null> {
-    return Promise.reject(new NotWiredError("getAsset"));
+  /** Any mint by address (spec 7.2 "Asset detection"); null when the address holds no mint. */
+  async getAsset(mint: Address): Promise<TokenAsset | null> {
+    await this.use();
+    try {
+      return await this.tokens.get(mint);
+    } catch (error) {
+      throw this.readError(error, null, null);
+    }
   }
 
-  /** The SOL balance at confirmed commitment. Token balances are not read in the preview. */
+  /** The SOL balance at confirmed commitment. Token balances are not read. */
   async getBalances(owner: Address): Promise<Balances> {
     if (this.disposed) throw new ChainError({ kind: "cancelled" });
     try {
       await this.assertDevnet();
-      const lamports = await readBalance(
-        this.rpc,
+      const lamports = await this.readBalanceOf(
         owner,
         readSignal(this.readTimeoutMs, this.abort.signal),
       );
@@ -281,69 +453,77 @@ export class DevnetGateway implements ChainGateway {
     }
   }
 
-  // ---------------------------------------------------------------- program accounts: not read
+  // ---------------------------------------------------------------- program accounts
 
-  listBounties(_filter?: BountyFilter): Promise<readonly BountyView[]> {
-    return Promise.reject(new NotWiredError("listBounties"));
+  listBounties(filter?: BountyFilter): Promise<readonly BountyView[]> {
+    return this.reads.listBounties(filter);
   }
 
-  getBounty(_bounty: Address): Promise<BountyView | null> {
-    return Promise.reject(new NotWiredError("getBounty"));
+  getBounty(bounty: Address): Promise<BountyView | null> {
+    return this.reads.getBounty(bounty);
   }
 
-  getBountyStatus(_bounty: Address): Promise<BountyStatus | null> {
-    return Promise.reject(new NotWiredError("getBountyStatus"));
+  async getBountyStatus(bounty: Address): Promise<BountyStatus | null> {
+    return (await this.reads.getBounty(bounty))?.status ?? null;
   }
 
-  getSolverStatus(_bounty: Address, _solver: Address): Promise<SolverStatus | null> {
-    return Promise.reject(new NotWiredError("getSolverStatus"));
+  getSolverStatus(bounty: Address, solver: Address): Promise<SolverStatus | null> {
+    return this.reads.getSolverStatus(bounty, solver);
   }
 
-  listSolverStatuses(_solver: Address): Promise<readonly SolverStatus[]> {
-    return Promise.reject(new NotWiredError("listSolverStatuses"));
+  listSolverStatuses(solver: Address): Promise<readonly SolverStatus[]> {
+    return this.reads.listSolverStatuses(solver);
   }
 
-  // ---------------------------------------------------------------- actions: nothing is sent
+  // ---------------------------------------------------------------- actions
 
-  createBounty(_input: CreateBountyInput, _options: ActionOptions): Promise<CreateBountyResult> {
-    return Promise.reject(new NotWiredError("createBounty"));
+  createBounty(
+    input: CreateBountyInput,
+    options: CreateBountyOptions,
+  ): Promise<CreateBountyResult> {
+    return this.actions.createBounty(input, options);
   }
 
   commit(
-    _input: { readonly bounty: Address; readonly solution: Uint8Array },
-    _options: ActionOptions,
+    input: {
+      readonly bounty: Address;
+      readonly solution: Uint8Array;
+      readonly replaces?: Uint8Array | null;
+    },
+    options: ActionOptions,
   ): Promise<CommitResult> {
-    return Promise.reject(new NotWiredError("commit"));
+    return this.actions.commit(input, options);
   }
 
   reveal(
-    _input: { readonly bounty: Address; readonly solution?: Uint8Array },
-    _options: ActionOptions,
+    input: { readonly bounty: Address; readonly solution?: Uint8Array },
+    options: ActionOptions,
   ): Promise<RevealResult> {
-    return Promise.reject(new NotWiredError("reveal"));
+    return this.actions.reveal(input, options);
   }
 
   claim(
-    _input: { readonly bounty: Address; readonly solver?: Address },
-    _options: ActionOptions,
+    input: { readonly bounty: Address; readonly solver?: Address },
+    options: ActionOptions,
   ): Promise<ClaimResult> {
-    return Promise.reject(new NotWiredError("claim"));
+    return this.actions.claim(input, options);
   }
 
   closeBounty(
-    _input: { readonly bounty: Address },
-    _options: ActionOptions,
+    input: { readonly bounty: Address },
+    options: ActionOptions,
   ): Promise<CloseBountyResult> {
-    return Promise.reject(new NotWiredError("closeBounty"));
+    return this.actions.closeBounty(input, options);
   }
 
   closeSubmission(
-    _input: { readonly bounty: Address },
-    _options: ActionOptions,
+    input: { readonly bounty: Address },
+    options: ActionOptions,
   ): Promise<CloseSubmissionResult> {
-    return Promise.reject(new NotWiredError("closeSubmission"));
+    return this.actions.closeSubmission(input, options);
   }
 
+  /** Proof mode is not sent to devnet until phase 2 builds it (spec 8). */
   proveAndSubmit(
     _input: { readonly bounty: Address; readonly solution: Uint8Array; readonly scheme: number },
     _options: ActionOptions,
@@ -351,17 +531,26 @@ export class DevnetGateway implements ChainGateway {
     return Promise.reject(new NotWiredError("proveAndSubmit"));
   }
 
-  /** Stops the clock polling and aborts reads in flight; they reject with "cancelled". */
+  /**
+   * Stops the clock polling and the refresh, and aborts reads and actions in
+   * flight: an action that has signed nothing rejects with "cancelled"; one
+   * that has signed ends with its outcome unknown.
+   */
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
     this.stopPolling();
     this.clockListeners.clear();
+    if (this.changeListeners.size > 0 && typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", this.onChangesVisibility);
+    }
+    this.changeListeners.clear();
+    this.reads.dispose();
     this.abort.abort();
   }
 }
 
-/** The devnet preview gateway. */
+/** The devnet gateway. */
 export function createDevnetGateway(options: DevnetGatewayOptions = {}): DevnetGateway {
   return new DevnetGateway(options);
 }

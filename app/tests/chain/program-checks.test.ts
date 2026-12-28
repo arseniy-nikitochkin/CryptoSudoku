@@ -1863,6 +1863,51 @@ describe("through the gateway, unchecked: the program's own check decides, the f
     );
   });
 
+  // Spec 8, "Proof-mode preview in phase 1" and 15.2: `schemes` names exactly one known scheme.
+  for (const [label, schemes] of [
+    ["two known schemes", [0, 1]],
+    ["three known schemes", [0, 4, 5]],
+    ["every known scheme", [0, 1, 3, 4, 5]],
+    ["no scheme", []],
+    ["an unknown scheme", [9]],
+    ["the unused bit 2, which no scheme owns", [2]],
+    ["one known and one unknown scheme", [0, 9]],
+  ] as const) {
+    it(`proof-mode creation naming ${label} is refused with mode-proof, and nothing is created`, async () => {
+      const creator = await sim.signer();
+      const input = createInput(puzzle(2, 4), {
+        mode: "proof",
+        schemes: [...schemes],
+        schedule: { expiresIn: 3_600 },
+      });
+      // Checked: the gateway's precheck refuses it before anything is sent.
+      await expectPrecheck(sim.gw.createBounty(input, { signer: creator }), {
+        error: "UnsupportedMode",
+        checkId: "mode-proof",
+      });
+      // Unchecked: it lands and the program refuses it.
+      await expectProgramError(sim.gw.createBounty(input, { signer: creator, unchecked: true }), {
+        error: "UnsupportedMode",
+        checkId: "mode-proof",
+      });
+    });
+  }
+
+  for (const id of [0, 1, 3, 4, 5]) {
+    it(`proof-mode creation naming exactly the one known scheme ${id} is accepted`, async () => {
+      const creator = await sim.signer();
+      const made = await sim.gw.createBounty(
+        createInput(puzzle(2, 4), {
+          mode: "proof",
+          schemes: [id],
+          schedule: { expiresIn: 3_600 },
+        }),
+        { signer: creator },
+      );
+      expect(made.bounty).toBeTruthy();
+    });
+  }
+
   it("commit on a bounty past its commit deadline lands and fails with CommitClosed", async () => {
     const creator = await sim.signer();
     const solver = await sim.signer();

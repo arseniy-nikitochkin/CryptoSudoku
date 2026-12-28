@@ -17,13 +17,18 @@ import { easeOut, n2, span } from "./geometry.ts";
 import {
   CheckMark,
   CrossMark,
+  capital,
   Eyebrow,
   Label,
   lineCount,
   Para,
   STARK,
   StarkSvg,
+  textAt,
+  textWidth,
   useNarrow,
+  usePanelScale,
+  wrapText,
   X0,
   X1,
 } from "./kit.tsx";
@@ -43,20 +48,76 @@ const SUB = ["₀", "₁", "₂", "₃"];
 const HEIGHT = 306;
 /** Narrow: the drawing is this wide, laid out top to bottom, and stacks as one panel. */
 const NARROW_W = 290;
+/** The narrow drawing's one panel, for its scale: its width fixes it. */
+const NARROW_PANEL = [16, 18, X0 + NARROW_W + 8, 300] as const;
+
+/**
+ * A size the text renders at, for a layout worked out at the top of a drawing:
+ * the drawing's when it is wide, its panel's when narrow.
+ */
+function useSize(size: number): number {
+  return textAt(size, usePanelScale(NARROW_PANEL));
+}
 const FOOT =
   "The grouping into 8 steps and their order are illustrative; the compute is the stub's placeholder.";
+
+/** The foot's extra height past its first line, at the size it renders. */
+function useFoot(fr: Frame): { extra: number } {
+  const size = useSize(9);
+  return { extra: (wrapText(FOOT, size, fr.w).length - 1) * size * 1.32 };
+}
 
 /** The drawing's width, wide or narrow. */
 interface Frame {
   readonly narrow: boolean;
   readonly w: number;
   readonly right: number;
+  /** The size a check's mono detail renders at. */
+  readonly detail: number;
+  /** The size of the divergence box's text. */
+  readonly body: number;
 }
 
 function useFrame(): Frame {
   const narrow = useNarrow();
+  const detail = useSize(9);
+  const body = useSize(9.5);
   const w = narrow ? NARROW_W : X1 - X0;
-  return { narrow, w, right: X0 + w };
+  return { narrow, w, right: X0 + w, detail, body };
+}
+
+/** The grid's query columns. */
+function colX(q: number, fr: Frame): number {
+  return fr.narrow ? X0 + 132 + q * 44 : X0 + 214 + q * 58;
+}
+
+/** Whether a row that checks the whole step puts its detail under its label: narrow, or when it does not fit beside. */
+function wholeStacks(c: StarkCheck, fr: Frame): boolean {
+  return (
+    fr.narrow || colX(0, fr) + 12 + textWidth(wholeDetail(c), fr.detail, { mono: true }) > fr.right
+  );
+}
+
+/** The copied proof's box: its lines, stacked when one line cannot hold them, and its height. */
+function divergenceLayout(run: NonNullable<StarkDrawingProps["run"]>, fr: Frame) {
+  const d = run.divergence;
+  const pairs = (d?.challenges ?? [])
+    .slice(0, 4)
+    .map((c) => `${c.symbol} ${c.prover} vs ${c.verifier}`);
+  const made = `Made for ${shortenAddress(run.statement.wallet.address, 4)}, checked with ${shortenAddress(run.statement.verifierWallet.address, 4)}: the transcripts part at the wallet.`;
+  const inner = fr.w - 20;
+  const oneLine =
+    !fr.narrow &&
+    textWidth(made, fr.body) <= inner &&
+    textWidth(pairs.join("   "), fr.body, { mono: true }) <= inner;
+  const madeLines = oneLine ? [made] : wrapText(made, fr.body, inner);
+  const pairLines = oneLine
+    ? [pairs.join("   ")]
+    : [pairs.slice(0, 2), pairs.slice(2)].map((p) => p.join("   "));
+  const pitch = fr.body * 1.4;
+  const pairsY = 16 + madeLines.length * pitch + 2;
+  const h = oneLine ? 42 : pairsY + (pairLines.length - 1) * pitch + 0.4 * fr.body + 8;
+  return { madeLines, pairLines, pitch, pairsY: oneLine ? 33 : pairsY, h };
 }
 
 /** Props of a verification step's drawing: which step, from 0. */
@@ -66,37 +127,21 @@ export interface VerifyDrawingProps extends StarkDrawingProps {
 
 type CardState = "upcoming" | "active" | "passed" | "failed" | "not-reached";
 
-/** Splits text into lines of at most `max` characters, at spaces. */
-export function wrapText(text: string, max: number): string[] {
-  const lines: string[] = [];
-  let line = "";
-  for (const word of text.split(" ")) {
-    if (line && line.length + 1 + word.length > max) {
-      lines.push(line);
-      line = word;
-    } else {
-      line = line ? `${line} ${word}` : word;
-    }
-  }
-  if (line) lines.push(line);
-  return lines;
-}
-
 /** A check's row in the step's grid: what it checks, without the query. */
 function rowLabel(c: StarkCheck): string {
   switch (c.kind) {
     case "trace-path":
-      return "trace row and path";
+      return "Trace row and path";
     case "quotient-path":
-      return "quotient row and path";
+      return "Quotient row and path";
     case "fri-path":
       return `FRI ${c.round} pair and path`;
     case "deep":
       return "D(x) = FRI 0 value";
     case "fold":
-      return `fold ${(c.round ?? 1) - 1} → ${c.round}`;
+      return `Fold ${(c.round ?? 1) - 1} → ${c.round}`;
     case "final-value":
-      return "fold 3 → final";
+      return "Fold 3 → final";
     default:
       return c.label;
   }
@@ -172,13 +217,22 @@ export function VerifyDrawing(props: VerifyDrawingProps) {
     : run
       ? ""
       : "The stub runs this step as a real transaction; it checks nothing of a proof.";
-  const lines = fr.narrow ? wrapText(summary, 54).slice(0, 3) : wrapText(summary, 92).slice(0, 2);
-  // Wide: fixed rows. Narrow: each part under the one before.
-  const barY = fr.narrow ? PANEL_Y + 16 + lines.length * 12 + 26 : BAR_Y;
-  const checksY = fr.narrow ? barY + 48 : CHECKS_Y;
+  // The summary wraps at the size it renders; wide, the rows below move down when it
+  // takes more lines than they leave room for. Narrow: each part under the one before.
+  const summarySize = useSize(9.5);
+  const summaryPitch = summarySize * 1.25;
+  const lines = wrapText(summary, summarySize, fr.w);
+  const summaryBottom = PANEL_Y + 16 + (lines.length - 1) * summaryPitch;
+  const barY = fr.narrow ? summaryBottom + 38 : Math.max(BAR_Y, summaryBottom + 24);
+  const shift = fr.narrow ? 0 : barY - BAR_Y;
+  const checksY = fr.narrow ? barY + 48 : CHECKS_Y + shift;
   const checksH = run && s && reached ? checksHeight(run, s, fr) : fr.narrow ? 30 : 0;
-  const footY = fr.narrow ? checksY + checksH + 14 : HEIGHT - 8;
-  const height = fr.narrow ? footY + 30 : HEIGHT;
+  const foot = useFoot(fr);
+  // Wide, the foot keeps its place unless the checks reach it.
+  const footY = fr.narrow
+    ? checksY + checksH + 14
+    : Math.max(HEIGHT - 8 + shift, checksY + checksH + 14);
+  const height = footY + foot.extra + (fr.narrow ? 30 : 8);
 
   const body = (
     <g>
@@ -202,7 +256,13 @@ export function VerifyDrawing(props: VerifyDrawingProps) {
         {verifyStepTopic(step, total)}
       </Label>
       {lines.map((line, k) => (
-        <Label key={line} x={X0} y={PANEL_Y + 16 + k * 12} size={9.5} className="fill-ink-faint">
+        <Label
+          key={line}
+          x={X0}
+          y={PANEL_Y + 16 + k * summaryPitch}
+          size={9.5}
+          className="fill-ink-faint"
+        >
           {line}
         </Label>
       ))}
@@ -229,7 +289,7 @@ export function VerifyDrawing(props: VerifyDrawingProps) {
         <Label x={X0} y={barY + 22} size={9} className="fill-ink-muted" mono>
           {units > 0
             ? `${formatInteger(Math.round(units * bar))} CU${fr.narrow ? "" : " · placeholder"}`
-            : "compute not reported"}
+            : "Compute not reported"}
         </Label>
         <Label
           x={X0 + scale(VERIFY_STEP_COMPUTE_LIMIT) - 5}
@@ -252,15 +312,9 @@ export function VerifyDrawing(props: VerifyDrawingProps) {
           The checks are drawn, not computed: the stub's verifier counts placeholder compute.
         </Para>
       ) : null}
-      {fr.narrow ? (
-        <Para x={X0} y={footY} width={fr.w} size={9}>
-          {FOOT}
-        </Para>
-      ) : (
-        <Label x={X0} y={footY} size={9} className="fill-ink-faint">
-          {FOOT}
-        </Label>
-      )}
+      <Para x={X0} y={footY} width={fr.w} size={9}>
+        {FOOT}
+      </Para>
     </g>
   );
 
@@ -272,7 +326,7 @@ export function VerifyDrawing(props: VerifyDrawingProps) {
       desc={describeVerifyStep(props)}
       mode={mode}
       height={height}
-      tag={mode === "computed" ? "toy proof · placeholder compute" : undefined}
+      tag={mode === "computed" ? "Toy proof · placeholder compute" : undefined}
       reason={
         s ? "Not reached: an earlier step failed." : "Not reached: there is no proof to verify."
       }
@@ -290,8 +344,10 @@ function checksHeight(
   fr: Frame,
 ): number {
   if (s.index === 0) {
-    const divergence = run.divergence ? (fr.narrow ? 96 : 84) : 0;
-    return fr.narrow ? s.checks.length * 30 + divergence - 30 + 20 : 40 + divergence;
+    const box = run.divergence ? divergenceLayout(run, fr).h : 0;
+    if (!fr.narrow) return run.divergence ? 40 + box : 40;
+    const divergence = run.divergence ? box + 12 : 0;
+    return s.checks.length * 30 + divergence - 30 + 20;
   }
   return 18 + gridRows(s, fr).height;
 }
@@ -476,7 +532,7 @@ function Checks({
                 {c.kind === "out-of-domain" && run.verification?.outOfDomain
                   ? `ζ = ${run.verification.outOfDomain.zeta}: C(ζ) = ${run.verification.outOfDomain.composition}, Q(ζ)·(ζ¹⁶−1) = ${run.verification.outOfDomain.expected}`
                   : c.kind === "grinding"
-                    ? `nonce ${run.prover?.grinding.nonce ?? ""}: ${c.pass ? "8 zero bits" : c.actual}`
+                    ? `Nonce ${run.prover?.grinding.nonce ?? ""}: ${c.pass ? "8 zero bits" : c.actual}`
                     : `${formatInteger(run.proof?.size ?? 0)} B, fixed layout`}
               </Label>
             </g>
@@ -491,7 +547,7 @@ function Checks({
 
   // Query batches and the final step: a grid of rows by query.
   const { rows, ys } = gridRows(s, fr);
-  const colX = (q: number) => (fr.narrow ? X0 + 132 + q * 44 : X0 + 214 + q * 58);
+  const col = (q: number) => colX(q, fr);
   const order = s.checks;
   return (
     <g>
@@ -500,7 +556,7 @@ function Checks({
         return fr.narrow ? (
           <g key={q}>
             <Label
-              x={colX(q)}
+              x={col(q)}
               y={CHECKS_Y - 12}
               size={9}
               anchor="middle"
@@ -509,21 +565,14 @@ function Checks({
             >
               {`q${SUB[q]}`}
             </Label>
-            <Label
-              x={colX(q)}
-              y={CHECKS_Y}
-              size={9}
-              anchor="middle"
-              className="fill-ink-faint"
-              mono
-            >
+            <Label x={col(q)} y={CHECKS_Y} size={9} anchor="middle" className="fill-ink-faint" mono>
               {`@${at}`}
             </Label>
           </g>
         ) : (
           <Label
             key={q}
-            x={colX(q)}
+            x={col(q)}
             y={CHECKS_Y}
             size={9}
             anchor="middle"
@@ -537,15 +586,11 @@ function Checks({
       {rows.map((row, r) => {
         const y = CHECKS_Y + 18 + (ys[r] ?? 0);
         // Narrow: a row that checks the whole step puts its mark first and its detail under it.
-        const wholeX = fr.narrow ? X0 + 6 : colX(0);
+        const stacks = row.whole !== null && wholeStacks(row.whole, fr);
+        const wholeX = stacks ? X0 + 6 : col(0);
         return (
           <g key={row.label}>
-            <Label
-              x={fr.narrow && row.whole ? X0 + 18 : X0}
-              y={y}
-              size={10}
-              className="fill-ink-muted"
-            >
+            <Label x={stacks ? X0 + 18 : X0} y={y} size={10} className="fill-ink-muted">
               {row.label}
             </Label>
             {row.whole ? (
@@ -567,7 +612,7 @@ function Checks({
                     className="stroke-danger"
                   />
                 )}
-                {fr.narrow ? (
+                {stacks ? (
                   <Para
                     x={X0 + 18}
                     y={y + 13}
@@ -579,7 +624,7 @@ function Checks({
                     {wholeDetail(row.whole)}
                   </Para>
                 ) : (
-                  <Label x={colX(0) + 12} y={y} size={9} className="fill-ink-muted" mono>
+                  <Label x={col(0) + 12} y={y} size={9} className="fill-ink-muted" mono>
                     {wholeDetail(row.whole)}
                   </Label>
                 )}
@@ -593,7 +638,7 @@ function Checks({
                   return (
                     <circle
                       key={c.id}
-                      cx={colX(q)}
+                      cx={col(q)}
                       cy={y - 3.5}
                       r={2}
                       className="fill-line-strong"
@@ -602,7 +647,7 @@ function Checks({
                 return c.pass ? (
                   <CheckMark
                     key={c.id}
-                    x={colX(q)}
+                    x={col(q)}
                     y={y - 3.5}
                     s={9}
                     t={t * 1.4}
@@ -611,7 +656,7 @@ function Checks({
                 ) : (
                   <CrossMark
                     key={c.id}
-                    x={colX(q)}
+                    x={col(q)}
                     y={y - 3.5}
                     s={8}
                     t={t * 1.4}
@@ -629,7 +674,9 @@ function Checks({
 
 /** A whole-step check's detail, as its row shows it. */
 function wholeDetail(c: StarkCheck): string {
-  return c.detail.replace(/^The final layer's 4 values interpolate to /, "").replace(/\.$/, "");
+  return capital(
+    c.detail.replace(/^The final layer's 4 values interpolate to /, "").replace(/\.$/, ""),
+  );
 }
 
 /** A step's grid rows, by what they check, and each row's offset; narrow rows with a detail are taller. */
@@ -650,8 +697,8 @@ function gridRows(s: StarkVerifyStep, fr: Frame) {
   for (const row of rows) {
     ys.push(y);
     y +=
-      fr.narrow && row.whole
-        ? 20 + 13 * lineCount(wholeDetail(row.whole), fr.w - 18, 10, true)
+      row.whole && wholeStacks(row.whole, fr)
+        ? 20 + fr.detail * 1.32 * lineCount(wholeDetail(row.whole), fr.w - 18, fr.detail, true)
         : 20;
   }
   return { rows, ys, height: y };
@@ -669,42 +716,28 @@ function Divergence({
   p: number;
   fr: Frame;
 }) {
-  const d = run.divergence;
-  if (!d) return null;
-  const pairs = d.challenges.slice(0, 4).map((c) => `${c.symbol} ${c.prover} vs ${c.verifier}`);
-  const made = `Made for ${shortenAddress(run.statement.wallet.address, 4)}, checked with ${shortenAddress(run.statement.verifierWallet.address, 4)}: the transcripts part at the wallet.`;
+  if (!run.divergence) return null;
+  const box = divergenceLayout(run, fr);
   return (
     <g opacity={n2(span(p, 0.6, 0.8))}>
-      <rect
-        x={X0}
-        y={y}
-        width={fr.w}
-        height={fr.narrow ? 84 : 42}
-        rx={6}
-        className="fill-danger-soft"
-      />
-      {fr.narrow ? (
-        <g>
-          <Para x={X0 + 10} y={y + 16} width={fr.w - 20} size={9.5} className="fill-ink">
-            {made}
-          </Para>
-          <Label x={X0 + 10} y={y + 58} size={9.5} className="fill-ink-muted" mono>
-            {pairs.slice(0, 2).join("   ")}
-          </Label>
-          <Label x={X0 + 10} y={y + 73} size={9.5} className="fill-ink-muted" mono>
-            {pairs.slice(2).join("   ")}
-          </Label>
-        </g>
-      ) : (
-        <g>
-          <Label x={X0 + 10} y={y + 16} size={9.5} className="fill-ink">
-            {made}
-          </Label>
-          <Label x={X0 + 10} y={y + 33} size={9.5} className="fill-ink-muted" mono>
-            {pairs.join("   ")}
-          </Label>
-        </g>
-      )}
+      <rect x={X0} y={y} width={fr.w} height={n2(box.h)} rx={6} className="fill-danger-soft" />
+      {box.madeLines.map((line, k) => (
+        <Label key={line} x={X0 + 10} y={y + 16 + k * box.pitch} size={9.5} className="fill-ink">
+          {line}
+        </Label>
+      ))}
+      {box.pairLines.map((line, k) => (
+        <Label
+          key={line}
+          x={X0 + 10}
+          y={y + box.pairsY + k * box.pitch}
+          size={9.5}
+          className="fill-ink-muted"
+          mono
+        >
+          {line}
+        </Label>
+      ))}
     </g>
   );
 }
@@ -793,8 +826,9 @@ export function VerifyBatchesDrawing(props: StarkDrawingProps) {
   const ROW_Y = fr.narrow ? PANEL_Y + 34 : 128;
   const PITCH = fr.narrow ? 34 : 26;
   const MARK_X = fr.narrow ? fr.right - 66 : 306;
+  const foot = useFoot(fr);
   const footY = fr.narrow ? ROW_Y + steps.length * PITCH + 4 : HEIGHT - 8;
-  const height = fr.narrow ? footY + 30 : HEIGHT;
+  const height = footY + foot.extra + (fr.narrow ? 30 : 8);
 
   const body = (
     <g>
@@ -849,7 +883,7 @@ export function VerifyBatchesDrawing(props: StarkDrawingProps) {
               {verifyStepTopic(i, total)}
             </Label>
             <Label x={X0 + 50} y={y + 12} size={9} className="fill-ink-faint">
-              {total === STUB_VERIFY_STEPS ? (BATCH_CONTENT[k] ?? "") : "a batch of queries"}
+              {total === STUB_VERIFY_STEPS ? capital(BATCH_CONTENT[k] ?? "") : "A batch of queries"}
             </Label>
             {run && s && s.outcome !== "not-reached"
               ? [0, 1, 2, 3].map((q) => {
@@ -884,7 +918,7 @@ export function VerifyBatchesDrawing(props: StarkDrawingProps) {
                 anchor={fr.narrow ? "end" : "start"}
                 className={liveStage === "failed" ? "fill-danger" : "fill-ink-muted"}
               >
-                {LIVE_STAGE_WORDS[liveStage] ?? liveStage}
+                {capital(LIVE_STAGE_WORDS[liveStage] ?? liveStage)}
               </Label>
             ) : null}
             <Label x={X1} y={y} size={9} anchor="end" className="fill-ink-faint" mono minor>
@@ -893,15 +927,9 @@ export function VerifyBatchesDrawing(props: StarkDrawingProps) {
           </g>
         );
       })}
-      {fr.narrow ? (
-        <Para x={X0} y={footY} width={fr.w} size={9}>
-          {FOOT}
-        </Para>
-      ) : (
-        <Label x={X0} y={footY} size={9} className="fill-ink-faint">
-          {FOOT}
-        </Label>
-      )}
+      <Para x={X0} y={footY} width={fr.w} size={9}>
+        {FOOT}
+      </Para>
     </g>
   );
 
@@ -913,7 +941,7 @@ export function VerifyBatchesDrawing(props: StarkDrawingProps) {
       desc={describeVerifyBatches(props)}
       mode={mode}
       height={height}
-      tag={mode === "computed" ? "toy proof · placeholder compute" : undefined}
+      tag={mode === "computed" ? "Toy proof · placeholder compute" : undefined}
       reason={
         v ? "Not reached: an earlier step failed." : "Not reached: there is no proof to verify."
       }

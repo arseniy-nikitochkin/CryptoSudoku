@@ -17,7 +17,7 @@ import { Page, PageHeader } from "../layout/Page.tsx";
 import { cn } from "../lib/cn.ts";
 import { pageHead } from "../lib/head.ts";
 import { usePreloadOnIdle } from "../lib/preload.ts";
-import { Badge, Dot, PROOF_SYSTEM_LABELS, toneClasses } from "../ui/Badge.tsx";
+import { Dot, PROOF_SYSTEM_LABELS, toneClasses } from "../ui/Badge.tsx";
 import { SegmentedControl } from "../ui/SegmentedControl.tsx";
 
 const isSystem = (value: unknown): value is HoodSystem =>
@@ -244,12 +244,10 @@ function Wallet({
 }) {
   return (
     <div className="flex min-w-0 flex-col gap-1.5" data-sample-wallet={name}>
-      <span className="flex flex-wrap items-center gap-2 text-xs">
-        <span className="text-ink-muted">{purpose}</span>
+      <span className="text-xs">
+        <span className="text-ink-muted">{purpose} </span>
         <span className={cn("font-medium", alert ? "text-danger" : "text-ink")}>{name}</span>
-        <Badge appearance="outline" className="h-5 px-2 text-2xs">
-          sample
-        </Badge>
+        <span className="text-ink-muted">, a sample wallet</span>
       </span>
       <code className="break-all font-mono text-ink-muted text-xs">{address}</code>
     </div>

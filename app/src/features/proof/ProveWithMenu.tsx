@@ -33,7 +33,7 @@ function statusOf(
 
 /** Props of {@link ProveWithMenu}. */
 export type ProveWithMenuProps = {
-  /** The bounty's accepted schemes, as its `schemes` mask (spec 15.2). */
+  /** The bounty's scheme, as its `schemes` mask (spec 15.2): one bit, or several on a bounty made before 13.14 was answered. */
   accepted: number;
   /** The chosen scheme id, or null before a choice. */
   value: number | null;

@@ -34,6 +34,10 @@ vi.mock("../../src/features/wallet/gateway.ts", () => ({
       () => store.state,
     ) as { gateway: ChainGateway | null; error: unknown },
   loadGateway: () => Promise.resolve(null),
+  // What the endpoint gate reads: the selected network, here the one of the gateway in the store.
+  DEFAULT_NETWORK: "devnet",
+  getNetwork: () => (store.state.gateway as { network?: string } | null)?.network ?? "simulation",
+  subscribeNetwork: store.subscribe,
 }));
 
 const hooks = await import("../../src/features/bounty/hooks.ts");

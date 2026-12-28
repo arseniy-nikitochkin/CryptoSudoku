@@ -9,6 +9,7 @@
  */
 
 import type { Address } from "@solana/kit";
+import type { OperationKind } from "./events.ts";
 import {
   type ErrorName,
   type ExternalInstructionName,
@@ -47,8 +48,18 @@ export type ChainErrorDetail =
       readonly instruction: InstructionName | null;
       readonly checkId: string | null;
     }
-  /** The transaction never landed: its blockhash expired after every resend (spec 7.2 "Landing transactions"). */
-  | { readonly kind: "expired"; readonly txId: string; readonly attempts: number }
+  /**
+   * The transaction never landed: its blockhash expired after every resend (spec 7.2 "Landing
+   * transactions"). `phaseOver`: the phase it needed ended meanwhile, so it cannot be sent again.
+   * `feePaid`: an earlier version landed as a failure, so a fee was paid and nothing else changed.
+   */
+  | {
+      readonly kind: "expired";
+      readonly txId: string;
+      readonly attempts: number;
+      readonly phaseOver?: boolean;
+      readonly feePaid?: boolean;
+    }
   /** The transaction cannot be sent: too large, or the fee payer cannot pay the fee. */
   | {
       readonly kind: "transaction";
@@ -90,12 +101,38 @@ export type ChainErrorDetail =
       /** Hex of the commitment of the Committed submission on this bounty instance now, or null for none. */
       readonly commitment: string | null;
     }
-  /** The devnet gateway: waits for the TypeScript SDK (M7) and the devnet deployment (M8). */
+  /** Proof mode on devnet: the program refuses it until phase 2 builds it (spec 8, 15). */
+  | { readonly kind: "not-wired"; readonly action: string }
+  /**
+   * The action was signed and it is not known whether it landed (spec 7.2 "How
+   * a call ends", 8 "Devnet"). Never shown as a failure, and never as "nothing
+   * was sent". `signatures` are those made for it, in order; `bounty` is the
+   * bounty it was for, also for a create.
+   */
   | {
-      readonly kind: "not-wired";
-      readonly waitsFor: readonly ["M7", "M8"];
-      readonly action: string;
+      readonly kind: "outcome-unknown";
+      readonly action: OperationKind;
+      readonly signatures: readonly string[];
+      readonly bounty: Address | null;
     }
+  /**
+   * An earlier create of this creator landed after all: the Bounty is at the
+   * address its recorded `id` gives (spec 8 "One deposit per create"). No
+   * second bounty was made. The Bounty holds what that earlier create asked
+   * for, not this one. `signature` is that of this create when it was signed
+   * before the Bounty was seen, else null; `landed` says whether it landed,
+   * failed, and paid its fee.
+   */
+  | {
+      readonly kind: "bounty-exists";
+      readonly bounty: Address;
+      readonly signature: string | null;
+      readonly landed: boolean;
+    }
+  /** Another create of this creator runs in some tab of this browser (spec 8 "One deposit per create"). Nothing was sent. */
+  | { readonly kind: "create-pending"; readonly creator: Address }
+  /** The wallet can only sign and send by itself, or cannot sign (spec 7.3, 8 "Who acts"). Nothing was sent. */
+  | { readonly kind: "wallet-unsupported"; readonly address: Address }
   /** No gateway can run here: on the server, or without WebCrypto or storage. */
   | { readonly kind: "unavailable"; readonly reason: "server" | "crypto" }
   /**
@@ -185,7 +222,15 @@ function describe(detail: ChainErrorDetail): string {
     case "submission-changed":
       return `the submission of ${detail.solver} on bounty ${detail.bounty} changed since the commit was confirmed`;
     case "not-wired":
-      return `${detail.action} on devnet waits for the TypeScript SDK (M7) and the devnet deployment (M8)`;
+      return `${detail.action} is not offered on devnet: proof mode comes with phase 2`;
+    case "outcome-unknown":
+      return `it is not known whether the ${detail.action} landed: ${detail.signatures.join(", ")}`;
+    case "bounty-exists":
+      return `an earlier create landed: bounty ${detail.bounty} exists`;
+    case "create-pending":
+      return `another create of ${detail.creator} is still running`;
+    case "wallet-unsupported":
+      return `the wallet of ${detail.address} cannot return a signed transaction`;
     case "unavailable":
       return detail.reason === "server"
         ? "the chain gateway runs only in the browser"
@@ -222,10 +267,10 @@ export class ChainError extends Error {
   }
 }
 
-/** Rejection of every devnet action until M7 and M8 (spec 8 "A network switch shows devnet as not yet available"). */
+/** Rejection of a proof-mode action on devnet (spec 8 "Proof-mode preview in phase 1"). */
 export class NotWiredError extends ChainError {
   constructor(action: string) {
-    super({ kind: "not-wired", waitsFor: ["M7", "M8"], action });
+    super({ kind: "not-wired", action });
     this.name = "NotWiredError";
   }
 }

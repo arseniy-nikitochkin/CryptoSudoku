@@ -74,14 +74,15 @@ export interface AttemptView {
   readonly signature: string | null;
   readonly priorityFeeMicroLamports: number;
   readonly feeLamports: bigint;
-  /** Last slot at which this attempt's blockhash is valid. */
-  readonly lastValidSlot: number;
+  /** Last slot at which this attempt's blockhash is valid; null on a real network, which gives a block height. */
+  readonly lastValidSlot: number | null;
   readonly awaiting: StageMark | null;
   readonly signed: StageMark | null;
   /** Sent, or resent for attempts after the first. */
   readonly sent: StageMark | null;
   readonly expired: StageMark | null;
-  readonly preflight: "passed" | "skipped" | null;
+  /** "unknown": the node did not say (devnet). */
+  readonly preflight: "passed" | "skipped" | "unknown" | null;
 }
 
 /** One check as reported, in the order the program makes them (`program.ts` catalogue). */
@@ -249,8 +250,11 @@ export interface ProofView {
 
 // ---------------------------------------------------------------- operations
 
-/** What became of an operation. */
-export type OperationStatus = "running" | "succeeded" | "failed" | "cancelled";
+/**
+ * What became of an operation. "unknown": it was signed and it is not known
+ * whether it landed (`outcome-unknown`); it is not a failure.
+ */
+export type OperationStatus = "running" | "succeeded" | "failed" | "cancelled" | "unknown";
 
 /** A narratable event, kept in order for the narrator. */
 export interface LogEntry {
@@ -432,7 +436,7 @@ function newAttempt(attempt: number, tx: TxView): AttemptView {
     signature: null,
     priorityFeeMicroLamports: tx.priorityFeeMicroLamports,
     feeLamports: tx.feeLamports,
-    lastValidSlot: tx.lastValidSlot ?? 0,
+    lastValidSlot: tx.lastValidSlot,
     awaiting: null,
     signed: null,
     sent: null,

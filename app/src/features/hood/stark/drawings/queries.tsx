@@ -6,7 +6,7 @@
 
 import { LDE_SIZE, QUERY_COUNT } from "../params.ts";
 import { STARK_TITLES } from "../titles.ts";
-import { RIBBON_HEIGHT, RibbonRow, ribbonPanel } from "./commitment.tsx";
+import { RibbonRow, useRibbonFrame } from "./commitment.tsx";
 import { easeOut, linePath, n2, type Pt, span, stagger } from "./geometry.ts";
 import {
   Chip,
@@ -68,6 +68,7 @@ export function describeQueries(props: StarkDrawingProps): string {
 export function QueriesDrawing(props: StarkDrawingProps) {
   const { run, frame } = props;
   const p = shownProgress(props);
+  const ribbonFrame = useRibbonFrame();
   const pr = run?.prover ?? null;
   const mode = modeFor(run, pr !== null);
   const positions = pr?.challenges.queryPositions ?? SCHEMATIC_POSITIONS;
@@ -75,13 +76,13 @@ export function QueriesDrawing(props: StarkDrawingProps) {
   const climb = span(p, 0.34, 0.9);
   const trees: TreeSpec[] = [
     {
-      label: "trace",
+      label: "Trace",
       leaves: 64,
       root: pr?.traceCommitment.root ?? null,
       leafOf: (q) => positions[q] ?? 0,
     },
     {
-      label: "quotient",
+      label: "Quotient",
       leaves: 64,
       root: pr?.quotient.tree.root ?? null,
       leafOf: (q) => positions[q] ?? 0,
@@ -282,7 +283,7 @@ export function QueriesDrawing(props: StarkDrawingProps) {
       title={STARK_TITLES.queries}
       desc={describeQueries(props)}
       mode={mode}
-      height={RIBBON_HEIGHT}
+      height={ribbonFrame.height}
       panels={[
         { key: "head", box: [16, 18, 330, 36], node: head },
         {
@@ -292,7 +293,7 @@ export function QueriesDrawing(props: StarkDrawingProps) {
         },
         { key: "trees-1", box: [X0 - 6, 116, half, 256], node: treeNodes.slice(0, 3) },
         { key: "trees-2", box: [half, 116, X1 + 6, 256], node: treeNodes.slice(3) },
-        ribbonPanel(ribbonNode),
+        ribbonFrame.panel(ribbonNode),
       ]}
     >
       {head}

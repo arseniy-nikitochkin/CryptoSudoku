@@ -1,9 +1,10 @@
 /**
- * The devnet preview's reads (spec 8 "Devnet preview before M7 and M8"), from
- * the configured RPC endpoint through Solana Kit's RPC client: the Clock
- * sysvar, an address's SOL balance, the endpoint's genesis hash and the
- * rent-exempt minimum. No account owned by the Sudoku Bounty program is read,
- * and nothing is sent: the RPC type below carries no other method.
+ * The app's own reads on devnet (spec 8 "What runs where"), from the
+ * configured RPC endpoint through Solana Kit's RPC client: the Clock sysvar,
+ * an address's SOL balance, the endpoint's genesis hash and the rent-exempt
+ * minimum. `DevnetPreviewRpc` carries those methods and no other. Program
+ * accounts are read, and transactions sent, only by the SDK, over the
+ * transport made from `getSdkRpc` (`session.ts`).
  *
  * The Clock sysvar is decoded with the layout `@solana/sysvars` 8.6.0 uses
  * (`getSysvarClockDecoder`). That package is a dependency of `@solana/kit` but
@@ -29,21 +30,31 @@ import {
   isSolanaError,
   type Rpc,
   SOLANA_ERROR__RPC__TRANSPORT_HTTP_ERROR,
+  type SolanaRpcApi,
 } from "@solana/kit";
 import { RPC_URL } from "../../config.ts";
 import { ChainError } from "../errors.ts";
 
-/** The RPC methods the preview calls, and no others. */
+/** The RPC methods the app calls itself, and no others. */
 export type DevnetPreviewRpc = Rpc<
   GetAccountInfoApi & GetBalanceApi & GetGenesisHashApi & GetMinimumBalanceForRentExemptionApi
 >;
 
-let shared: DevnetPreviewRpc | null = null;
+let shared: Rpc<SolanaRpcApi> | null = null;
+
+function endpointRpc(): Rpc<SolanaRpcApi> {
+  shared ??= createSolanaRpc(RPC_URL);
+  return shared;
+}
 
 /** The RPC client for the configured endpoint (`RPC_URL`), created on first use. */
 export function getPreviewRpc(): DevnetPreviewRpc {
-  shared ??= createSolanaRpc(RPC_URL);
-  return shared;
+  return endpointRpc();
+}
+
+/** The same client, for the SDK's RPC transport: one connection to the one endpoint. */
+export function getSdkRpc(): Rpc<SolanaRpcApi> {
+  return endpointRpc();
 }
 
 /** The Clock sysvar's address. */

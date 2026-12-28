@@ -3,7 +3,7 @@ import { ChainError } from "../../chain/errors.ts";
 import type { ActionOptions, ChainGateway } from "../../chain/gateway.ts";
 import type { Signer } from "../../chain/types.ts";
 import { activityDock } from "../../layout/activityDock.ts";
-import { loadGateway } from "../wallet/gateway.ts";
+import { getNetwork, loadGateway } from "../wallet/gateway.ts";
 import { useSigner } from "../wallet/signer.ts";
 import { NoSignerError } from "./errors.ts";
 
@@ -47,19 +47,43 @@ export function useChainAction<A extends unknown[], R>(
   });
   const state: ActionState<R> = kept.owner === owner ? kept.state : { status: "idle" };
   const setState = (next: ActionState<R>) => setKept({ owner, state: next });
-  const busy = useRef(false);
+  // The account whose action is running, or null.
+  const busy = useRef<string | null>(null);
 
   const run = async (...args: A): Promise<R | undefined> => {
-    if (busy.current) return undefined;
     if (!signer) {
       setState({ status: "failed", error: new NoSignerError() });
       return undefined;
     }
-    busy.current = true;
+    if (busy.current !== null) {
+      // A second press by the same account is the same press; another account is told.
+      if (busy.current !== signer.address)
+        setState({
+          status: "failed",
+          error: new ChainError({
+            kind: "client-check",
+            check: "action-running",
+            raw: "An action of the other account is still running.",
+            instruction: null,
+          }),
+        });
+      return undefined;
+    }
+    busy.current = signer.address;
+    // The action belongs to the network it was pressed on.
+    const network = getNetwork();
     setState({ status: "running" });
     activityDock.peek();
     try {
       const gateway = await loadGateway();
+      if (gateway.network !== network || getNetwork() !== network) {
+        throw new ChainError({
+          kind: "client-check",
+          check: "network-changed",
+          raw: `The network was changed from ${network} while this action started.`,
+          instruction: null,
+        });
+      }
       const result = await body({ gateway, signer, options: { signer } }, ...args);
       setState({ status: "done", result });
       return result;
@@ -71,7 +95,7 @@ export function useChainAction<A extends unknown[], R>(
       }
       return undefined;
     } finally {
-      busy.current = false;
+      busy.current = null;
     }
   };
 

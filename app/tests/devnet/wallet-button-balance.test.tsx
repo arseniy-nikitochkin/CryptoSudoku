@@ -623,7 +623,8 @@ describe("no read of its own", () => {
     expect(reads()).toBe(1);
     await settle(200);
     expect(reads()).toBe(1);
-    // Only the preview's four methods, as with no button.
+    // Only the methods of the devnet gateway's own reads (the genesis gate, the clock's and the
+    // listing's accounts, the rent) and the one balance read: the button adds none of its own.
     expect(
       rpc
         .methods()
@@ -633,8 +634,11 @@ describe("no read of its own", () => {
             "getBalance",
             "getMinimumBalanceForRentExemption",
             "getAccountInfo",
+            "getMultipleAccounts",
+            "getProgramAccounts",
           ].includes(m),
         ),
     ).toBe(true);
+    expect(rpc.methods().filter((m) => m === "getBalance")).toHaveLength(1);
   });
 });

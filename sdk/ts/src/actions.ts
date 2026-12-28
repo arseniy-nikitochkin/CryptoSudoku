@@ -271,8 +271,13 @@ export interface CommitInput {
   readonly bounty: Address;
   /** The solution, `n * n` cells from 1 to `n`. */
   readonly solution: Uint8Array;
-  /** Replace a different solution already committed on this bounty instance (spec 7.2 "Committing again"). */
-  readonly replace?: boolean;
+  /**
+   * Replace a different solution already committed on this bounty instance (spec 7.2 "Committing
+   * again"): `true` for any, or the 32-byte commitment the caller agreed to replace. When the
+   * Submission holds another commitment than the one named, the call ends with
+   * `ReplaceRequiredError` and nothing is sent.
+   */
+  readonly replace?: boolean | Uint8Array;
   /** Keep the solution in memory only when the store refuses it, instead of stopping. */
   readonly allowMemoryOnly?: boolean;
 }
@@ -314,6 +319,9 @@ export async function commit(
   }
   if (!(input.solution instanceof Uint8Array)) {
     throw new InvalidInputError("solution", "solution must be a Uint8Array.");
+  }
+  if (input.replace instanceof Uint8Array && input.replace.length !== 32) {
+    throw new InvalidInputError("replace", "A commitment to replace is 32 bytes.");
   }
   // Failed reads are repeated until the commit deadline, which is known once the Bounty and the
   // clock are read (below). Before that no deadline is known, so the reads of the first step end
@@ -494,7 +502,12 @@ async function runCommit(
         transaction: null,
       };
     }
-    if (!input.replace) throw new ReplaceRequiredError(submission.commitment, submission.seq);
+    // `replace` names the commitment the caller agreed to replace, or allows any (spec 7.2).
+    const agreed =
+      input.replace instanceof Uint8Array
+        ? bytesEqual(input.replace, submission.commitment)
+        : input.replace === true;
+    if (!agreed) throw new ReplaceRequiredError(submission.commitment, submission.seq);
   }
 
   // Stored before it is signed, never over an entry of another identity.

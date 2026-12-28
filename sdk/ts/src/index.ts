@@ -5,7 +5,14 @@
  * `@sudoku-bounty/sdk/litesvm` (the LiteSVM transport).
  */
 
-export type { AssetCode, AssetKind, BountyAccount, SubmissionAccount } from "./accounts.ts";
+export type {
+  AccountResult,
+  AssetCode,
+  AssetKind,
+  BountyAccount,
+  SubmissionAccount,
+} from "./accounts.ts";
+export { decodeBounty, decodeSubmission } from "./accounts.ts";
 export type {
   ActionResult,
   ClaimInput,
@@ -77,7 +84,8 @@ export type {
   SolverStatus,
   SubmissionListing,
 } from "./reads.ts";
-export { DEFAULT_READ_TIMEOUT_MS } from "./retry.ts";
+export type { RetryPolicy } from "./retry.ts";
+export { DEFAULT_READ_TIMEOUT_MS, withRetries } from "./retry.ts";
 export type { SudokuRpcApi } from "./rpc.ts";
 export { createRpcTransport, normalizeFailure } from "./rpc.ts";
 export type { Deadlines as ResolvedDeadlines, ScheduleInput, Seconds } from "./schedule.ts";

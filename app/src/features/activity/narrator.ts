@@ -528,13 +528,15 @@ export function failureText(error: ChainErrorDetail): string {
     case "precheck":
       return `The app's own check stops it before sending: ${errorCodeText(error.error)}. ${errorMessage(error.error)} No fee was paid.`;
     case "expired":
-      return `It did not land in ${error.attempts} attempts and was given up. No fee was paid.`;
+      return error.phaseOver
+        ? `It was sent, in ${error.attempts} ${error.attempts === 1 ? "attempt" : "attempts"}, and did not land before the deadline. ${error.feePaid ? "Only the fee of an earlier attempt, which failed on-chain, was paid." : "Nothing changed on-chain and no fee was paid."} It cannot be sent again: the phase it needed is over.`
+        : `It did not land in ${error.attempts} attempts and was given up. ${error.feePaid ? "The fee of an earlier attempt, which failed on-chain, was paid." : "No fee was paid."}`;
     case "transaction":
       return error.error === "TransactionTooLarge"
         ? `The transaction is ${error.sizeBytes ?? "more than 1,232"} bytes, over the 1,232-byte limit.`
         : "The fee payer cannot pay the transaction fee.";
     case "wallet-rejected":
-      return "The wallet declined to sign.";
+      return "The wallet declined to sign. Nothing changed on-chain.";
     case "solution-missing":
       return "The solution for this bounty is not stored in this browser. Enter the committed solution on the board, or fill it in, then reveal.";
     case "not-found":
@@ -544,9 +546,25 @@ export function failureText(error: ChainErrorDetail): string {
     case "commit-pending":
       return "A commit from this wallet on this bounty is still pending, in this tab or another one. Nothing was sent: try again once it is confirmed or has failed.";
     case "submission-changed":
-      return "The commitment on-chain changed after the warning was confirmed. Nothing was sent: read the warning again before committing.";
+      return "The chain holds another commitment from this account than the app expected. Nothing was sent: read the warning again before committing.";
     case "not-wired":
-      return "Devnet waits for the TypeScript SDK (M7) and the devnet deployment (M8).";
+      return "Proof mode is not offered on devnet until phase 2 builds it.";
+    case "outcome-unknown":
+      return `It is not known whether it landed. It was signed, and the network has not said what became of it.${
+        error.signatures.length > 0
+          ? ` Signatures: ${error.signatures.map((signature) => shortenAddress(signature, 6)).join(", ")}.`
+          : ""
+      }${error.bounty ? ` Bounty: ${error.bounty}.` : ""}`;
+    case "bounty-exists":
+      return `An earlier create had landed: the bounty ${shortenAddress(error.bounty)} exists, with the settings of that earlier create.${
+        error.signature === null
+          ? " Nothing was sent now."
+          : ` This create was signed (${shortenAddress(error.signature, 6)})${error.landed ? " and landed as a failure, so its fee was paid" : ""}.`
+      } Press Create again only for another bounty, with another deposit.`;
+    case "create-pending":
+      return "Another create from this account is still running in this browser. Nothing was sent.";
+    case "wallet-unsupported":
+      return "The wallet can only sign and send by itself, or cannot sign, so the app cannot use it. Nothing was sent.";
     case "unavailable":
       return "The chain runs only in the browser.";
     case "unsupported-mode":
@@ -971,38 +989,48 @@ function txNarration(event: LogEntry["event"], ctx: NarratorContext): Narration 
       );
     case "tx.awaiting-signature": {
       if (!isUser(op)) return line(`${who(op)}'s key signs.`, "neutral", "detail", ["simulated"]);
+      // On a real network the wallet is asked, and the demo key signs by itself.
+      const sim: Narration["marks"] = op.simulated ? ["simulated"] : NO_MARKS;
       const signer =
         event.signerKind === "wallet"
-          ? "The simulation signs for your wallet's address without asking your wallet"
-          : "Your demo key signs";
+          ? op.simulated
+            ? "The simulation signs for your wallet's address without asking your wallet"
+            : "Your wallet signs"
+          : op.simulated
+            ? "Your demo key signs"
+            : "Your devnet demo key signs";
       if (tx?.label === "commit")
         return line(
           `${signer} the commit. It carries only a hash of your solution, so nobody watching can copy it.`,
           "neutral",
           "stage",
-          ["simulated"],
+          sim,
         );
       if (tx?.label === "reveal" || tx?.label === "reveal-and-claim")
         return line(
           `${signer} the reveal. It carries your solution in the clear: commits are closed, so it can no longer be copied into one.`,
           "neutral",
           "stage",
-          ["simulated"],
+          sim,
         );
       if (tx?.label === "submit-proof" || tx?.label === "submit-buffered-proof")
         return line(
           `${signer} the submission. It carries the proof, never the solution.`,
           "neutral",
           "stage",
-          ["simulated"],
+          sim,
         );
-      return line(`${signer} the ${name.toLowerCase()} transaction.`, "neutral", "stage", [
-        "simulated",
-      ]);
+      return line(`${signer} the ${name.toLowerCase()} transaction.`, "neutral", "stage", sim);
     }
     case "tx.signed":
       return line(`Signed: ${shortenAddress(event.signature, 6)}.`);
     case "tx.sent":
+      if (event.preflight === "unknown")
+        return line(
+          "Sent. The node did not say whether its preflight simulation ran it first.",
+          "neutral",
+          "stage",
+        );
       return event.preflight === "passed"
         ? line(
             "Sent. The RPC's preflight simulation ran it first and found no error.",
@@ -1022,13 +1050,17 @@ function txNarration(event: LogEntry["event"], ctx: NarratorContext): Narration 
       );
     case "tx.expired":
       return line(
-        `It did not land by slot ${slotText(event.lastValidSlot)}, when its blockhash expired. Nothing was charged.`,
+        event.lastValidSlot === null
+          ? "It did not land before its blockhash expired. Nothing was charged."
+          : `It did not land by slot ${slotText(event.lastValidSlot)}, when its blockhash expired. Nothing was charged.`,
         "warning",
         "stage",
       );
     case "tx.processed":
       return line(
-        `Landed in slot ${slotText(event.landedSlot)}: ${formatInteger(event.computeUnits)} compute units used.`,
+        event.computeUnits === null
+          ? `Landed in slot ${slotText(event.landedSlot)}.`
+          : `Landed in slot ${slotText(event.landedSlot)}: ${formatInteger(event.computeUnits)} compute units used.`,
         "accent",
         "stage",
         marks,
@@ -1087,6 +1119,13 @@ function finished(
 ): Narration {
   const { op } = ctx;
   if (event.outcome === "cancelled") return line("Cancelled.", "warning", "stage");
+  // Not a failure: nothing is known about it, so it is not called one (spec 8 "Devnet").
+  if (event.outcome === "unknown")
+    return line(
+      event.error ? failureText(event.error) : "It is not known whether it landed.",
+      "warning",
+      "stage",
+    );
   if (event.outcome === "failed")
     return line(event.error ? failureText(event.error) : "It failed.", "danger", "stage");
   const r = event.result ?? {};
@@ -1127,16 +1166,23 @@ function finished(
     case "reveal":
     case "reveal-and-claim": {
       const prize = big(r.prize);
+      // `notSent`: an earlier reveal had landed, so none was sent; a claim sent alone paid.
+      const earlier = typeof r.notSent === "string";
       if (r.claimed === true && prize !== null)
         return line(
-          `${user ? "You are" : `${who(op)} is`} a winner and paid ${solText(prize)} in the same transaction.`,
+          earlier
+            ? `No reveal was sent, because an earlier one had landed. ${user ? "Your" : "The"} claim was sent and paid ${solText(prize)}.`
+            : `${user ? "You are" : `${who(op)} is`} a winner and paid ${solText(prize)} in the same transaction.`,
           "success",
           "stage",
         );
+      // A win is said only when it is known: `winner` is null when the submission was gone.
       return line(
         r.winner === true
           ? `Verified and in the winners list. The prize can be claimed once the claim opens.`
-          : "Verified, but not among the winners.",
+          : r.winner === false
+            ? "Verified, but not among the winners."
+            : "Whether it is among the winners is not known: the submission was gone before it could be read.",
         r.winner === true ? "success" : "neutral",
         "stage",
       );
@@ -1254,6 +1300,7 @@ export function narrate(entry: LogEntry, ctx: NarratorContext): Narration | null
 export function operationStatusText(op: OperationView, slot: number | null): string {
   if (op.status === "failed") return "failed";
   if (op.status === "cancelled") return "cancelled";
+  if (op.status === "unknown") return "outcome not known";
   const tx = currentTx(op);
   if (op.status === "succeeded") {
     if (tx && tx.status === "succeeded" && !tx.stages.finalized && tx.landedSlot !== null) {

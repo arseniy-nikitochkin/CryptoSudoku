@@ -14,7 +14,18 @@ import {
 } from "../proof.ts";
 import { STARK_TITLES } from "../titles.ts";
 import { easeOut, n2, span } from "./geometry.ts";
-import { Eyebrow, Label, Para, STARK, StarkSvg, useNarrow, X0, X1 } from "./kit.tsx";
+import {
+  Eyebrow,
+  Label,
+  Para,
+  STARK,
+  StarkSvg,
+  useNarrow,
+  useText,
+  wrapText,
+  X0,
+  X1,
+} from "./kit.tsx";
 import { STUB_PROOF_BYTES, type StarkDrawingProps, shownProgress } from "./props.ts";
 
 const BAR_Y = 62;
@@ -23,6 +34,8 @@ const ZOOM_Y = 128;
 const ZOOM_H = 18;
 /** Narrow: the drawing is this wide, and stacks as one panel scaled up. */
 const NARROW_W = 290;
+const OPENINGS_CAPTION =
+  "4 queries × (trace row, quotient row, a pair in each of 4 FRI rounds), each with its Merkle path";
 
 /** A segment's colour: roots strong, values mid, salts faint, paths soft. */
 export function segmentClass(s: ProofSegment): { className: string; opacity?: number } {
@@ -43,15 +56,15 @@ export function anatomyFor(props: StarkDrawingProps): ProofAnatomy | ScaledProof
 }
 
 const SHORT: Record<string, string> = {
-  "trace-root": "trace",
-  "quotient-root": "quotient",
+  "trace-root": "Trace",
+  "quotient-root": "Quotient",
   "ood-values": "OOD",
   "fri-0-root": "FRI 0",
   "fri-1-root": "FRI 1",
   "fri-2-root": "FRI 2",
   "fri-3-root": "FRI 3",
-  "final-layer": "final",
-  nonce: "nonce",
+  "final-layer": "Final",
+  nonce: "Nonce",
 };
 
 export function describeAnatomy(props: StarkDrawingProps): string {
@@ -75,8 +88,12 @@ export function AnatomyDrawing(props: StarkDrawingProps) {
   const narrow = useNarrow();
   const W = narrow ? NARROW_W : X1 - X0;
   const right = X0 + W;
-  // Narrow: two more lines for the small parts and the openings' caption.
-  const dy = narrow ? 28 : 0;
+  // Narrow: one more line for the small parts. The openings' caption wraps at the
+  // size it renders, and the rows under it move down by its extra lines.
+  const smallExtra = narrow ? 14 : 0;
+  const captionSize = useText(9.5);
+  const captionLines = wrapText(OPENINGS_CAPTION, captionSize, W).length;
+  const dy = smallExtra + (captionLines - 1) * captionSize * 1.32;
   const fill = easeOut(span(p, 0, 0.45));
   const zoom = easeOut(span(p, 0.45, 0.7));
   const inside = easeOut(span(p, 0.7, 1));
@@ -111,9 +128,9 @@ export function AnatomyDrawing(props: StarkDrawingProps) {
           <Label x={X0} y={BAR_Y - 8} size={9.5} className="fill-ink-faint">
             {a.placeholder
               ? narrow
-                ? "parts scaled, not measured"
-                : "the toy proof's parts, scaled: not a measurement"
-              : "every byte, in order"}
+                ? "Parts scaled, not measured"
+                : "The toy proof's parts, scaled: not a measurement"
+              : "Every byte, in order"}
           </Label>
           <rect x={X0} y={BAR_Y} width={W} height={BAR_H} rx={3} className="fill-sunken" />
           {a.segments.map((s) => {
@@ -167,8 +184,8 @@ export function AnatomyDrawing(props: StarkDrawingProps) {
               />
               <Label x={X0} y={ZOOM_Y - 8} size={9.5} className="fill-ink-faint">
                 {narrow
-                  ? `the first ${formatInteger(headerBytes)} B, magnified`
-                  : `the first ${formatInteger(headerBytes)} B, magnified: roots, out-of-domain values, final layer, nonce`}
+                  ? `The first ${formatInteger(headerBytes)} B, magnified`
+                  : `The first ${formatInteger(headerBytes)} B, magnified: roots, out-of-domain values, final layer, nonce`}
               </Label>
               {header.map((s) => {
                 const look = segmentClass(s);
@@ -261,20 +278,12 @@ export function AnatomyDrawing(props: StarkDrawingProps) {
           {/* Inside the query openings. */}
           {inside > 0 ? (
             <g opacity={inside < 1 ? n2(inside) : undefined}>
-              <Label x={X0} y={214 + dy / 2} size={10.5} className="fill-ink">
+              <Label x={X0} y={214 + smallExtra} size={10.5} className="fill-ink">
                 {`Query openings · ${formatInteger(queryBytes)} B, ${Math.round((queryBytes / total) * 100)}%`}
               </Label>
-              {narrow ? (
-                <Para x={X0} y={229 + dy / 2} width={W} size={9.5}>
-                  4 queries × (trace row, quotient row, a pair in each of 4 FRI rounds), each with
-                  its Merkle path
-                </Para>
-              ) : (
-                <Label x={X0} y={229} size={9.5} className="fill-ink-faint">
-                  4 queries × (trace row, quotient row, a pair in each of 4 FRI rounds), each with
-                  its Merkle path
-                </Label>
-              )}
+              <Para x={X0} y={229 + smallExtra} width={W} size={9.5}>
+                {OPENINGS_CAPTION}
+              </Para>
               {(() => {
                 const [values = 0, salts = 0, paths = 0] = kinds
                   ? [kinds.values, kinds.salts, kinds.paths]
@@ -283,13 +292,13 @@ export function AnatomyDrawing(props: StarkDrawingProps) {
                 const parts = [
                   {
                     key: "values",
-                    label: "values",
+                    label: "Values",
                     bytes: values,
                     look: { className: STARK.fill, opacity: 0.85 },
                   },
                   {
                     key: "salts",
-                    label: "salts",
+                    label: "Salts",
                     bytes: salts,
                     look: { className: "fill-ink-faint", opacity: undefined },
                   },
@@ -358,7 +367,7 @@ export function AnatomyDrawing(props: StarkDrawingProps) {
       title={STARK_TITLES.proof}
       desc={describeAnatomy(props)}
       mode={mode}
-      tag={a.placeholder ? "placeholder proportions" : undefined}
+      tag={a.placeholder ? "Placeholder proportions" : undefined}
       reason="Not reached: the prover made no proof."
       height={300 + dy}
       panels={[{ key: "proof", box: [16, 18, X0 + NARROW_W + 8, 290 + dy], node: body }]}

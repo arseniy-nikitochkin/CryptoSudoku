@@ -10,8 +10,8 @@ type Tab = "bounties" | "submissions";
 export const Route = createFileRoute("/me")({
   validateSearch: (search: Record<string, unknown>): { tab?: "submissions" } =>
     search.tab === "submissions" ? { tab: "submissions" } : {},
-  head: () => pageHead({ title: "Mine", path: "/me" }),
-  component: Mine,
+  head: () => pageHead({ title: "Dashboard", path: "/me" }),
+  component: Dashboard,
 });
 
 const TABS: Array<{ tab: Tab; label: string }> = [
@@ -24,12 +24,12 @@ const TABS: Array<{ tab: Tab; label: string }> = [
  * phase, its figures and its next action. Read in the browser, so the server
  * renders the rows as placeholders. The tab is in the URL.
  */
-function Mine() {
+function Dashboard() {
   const { tab = "bounties" } = Route.useSearch();
   return (
     <Page>
       <PageHeader
-        eyebrow="Mine"
+        eyebrow="Dashboard"
         title="Your bounties and submissions"
         description="What you created and what you sent, each with its next action and when it opens."
       />

@@ -1,6 +1,6 @@
 import { ChainError } from "../../chain/errors.ts";
+import type { OperationKind } from "../../chain/events.ts";
 import { type ErrorName, errorInfo } from "../../chain/program.ts";
-import { ACTIONS_UNAVAILABLE_REASON } from "./availability.ts";
 
 /** An action that needs an account was started with none chosen. */
 export class NoSignerError extends Error {
@@ -18,6 +18,31 @@ export type PlainError = {
   readonly name: string | null;
   /** True for something the person did on purpose, such as cancelling. */
   readonly quiet: boolean;
+  /**
+   * "notice" for what is not a failure: an outcome that is not known, or a
+   * create that had landed already. The default is a failure.
+   */
+  readonly tone?: "failure" | "notice";
+  /** Signatures to show, for an outcome that is not known. */
+  readonly signatures?: readonly string[];
+  /** A bounty to link to. */
+  readonly bounty?: string;
+};
+
+/** What each operation is called in a sentence about its outcome. */
+const OPERATIONS: Record<OperationKind, string> = {
+  "create-bounty": "creation of the bounty",
+  commit: "commit",
+  reveal: "reveal",
+  "reveal-and-claim": "reveal and claim",
+  claim: "claim",
+  "close-bounty": "close",
+  "close-submission": "recovery of the rent",
+  "prove-and-submit": "proof submission",
+  airdrop: "airdrop",
+  "mint-test-tokens": "minting of test tokens",
+  "move-clock": "move of the clock",
+  reset: "reset",
 };
 
 /** Sentences for the errors a person is most likely to meet; the rest use the table's own words. */
@@ -89,7 +114,10 @@ export function isStaleBuildError(error: unknown): boolean {
 }
 
 /** Says a failed action in plain words. Every `ChainError` detail has a sentence. */
-export function describeError(error: unknown): PlainError {
+export function describeError(
+  error: unknown,
+  options: { readonly memoryOnly?: boolean } = {},
+): PlainError {
   if (error instanceof NoSignerError) {
     return { summary: error.message, name: null, quiet: false };
   }
@@ -127,7 +155,9 @@ export function describeError(error: unknown): PlainError {
       };
     case "expired":
       return {
-        summary: `The transaction did not land, even after ${d.attempts} attempts. Nothing changed. Try again.`,
+        summary: d.phaseOver
+          ? `The transaction was sent, in ${d.attempts} ${d.attempts === 1 ? "attempt" : "attempts"}, but did not land before the deadline. ${d.feePaid ? "Only the fee of an earlier attempt, which failed on-chain, was paid." : "Nothing changed on-chain, and no fee was paid."} It cannot be sent again: the phase it needed is over.`
+          : `The transaction did not land, even after ${d.attempts} attempts. ${d.feePaid ? "The fee of an earlier attempt, which failed on-chain, was paid; nothing else changed." : "Nothing changed."} Try again.`,
         name: "BlockhashExpired",
         quiet: false,
       };
@@ -135,7 +165,7 @@ export function describeError(error: unknown): PlainError {
       return { summary: sentenceFor(d.error), name: d.error, quiet: false };
     case "wallet-rejected":
       return {
-        summary: "The wallet declined to sign. Nothing was sent.",
+        summary: "The wallet declined to sign. Nothing changed on-chain.",
         name: null,
         quiet: false,
       };
@@ -164,18 +194,74 @@ export function describeError(error: unknown): PlainError {
     case "submission-changed":
       return {
         summary:
-          "Your commitment on-chain changed after you confirmed the warning, for example through another tab or browser. Nothing was sent. Read the warning again before committing.",
+          "Nothing was sent: the commitment on-chain changed, or the app read an older one. The chain holds another commitment from this account on this bounty than the app expected, for example from another tab, or because an earlier read was behind. Press Commit to read the warning again for what the chain holds now.",
         name: null,
         quiet: false,
       };
     case "not-wired":
-      return { summary: ACTIONS_UNAVAILABLE_REASON, name: "NotWiredError", quiet: false };
+      return {
+        summary:
+          "Proof mode is not offered on devnet until phase 2 builds it. The simulated chain shows it.",
+        name: "NotWiredError",
+        quiet: false,
+      };
+    case "outcome-unknown": {
+      const create = d.action === "create-bounty";
+      return {
+        summary: `It is not known whether the ${OPERATIONS[d.action]} landed. It was signed, and the network has not said what became of it. ${
+          d.signatures.length > 0
+            ? `Its ${d.signatures.length === 1 ? "signature is" : "signatures are"} below, to look up in an explorer. `
+            : ""
+        }The page reads the chain again by itself.${
+          create
+            ? options.memoryOnly
+              ? " While this page stays open, and until the app has told you that the bounty exists, pressing Create again cannot deposit twice: the app looks for the earlier bounty first. After a reload, or from another tab, it can, because this browser could not keep the record."
+              : " Until the app has told you that the bounty exists, in this tab or another, pressing Create again cannot deposit twice: the app looks for the earlier bounty first and sends nothing when it exists."
+            : ""
+        }`,
+        name: null,
+        quiet: false,
+        tone: "notice",
+        signatures: d.signatures,
+        ...(d.bounty ? { bounty: d.bounty } : {}),
+      };
+    }
+    case "bounty-exists": {
+      const sent =
+        d.signature === null
+          ? "Nothing was sent now."
+          : d.landed
+            ? "This create was signed and sent, but the bounty existed, so it failed on-chain and its fee was paid. Its signature is below."
+            : "This create was signed before the bounty was seen. Its signature is below.";
+      return {
+        summary: `An earlier create of yours had landed, so the bounty exists. It has the settings of that earlier create (board, prize, winners, schedule), not those in the form now. ${sent} Press Create again only for another bounty, with another deposit.`,
+        name: null,
+        quiet: false,
+        tone: "notice",
+        bounty: d.bounty,
+        ...(d.signature !== null ? { signatures: [d.signature] } : {}),
+      };
+    }
+    case "create-pending":
+      return {
+        summary:
+          "Another create from this account is still running in this browser, in this tab or another. This one was refused, not queued, and nothing was sent. Wait for the other to end, then press Create again if you still need to.",
+        name: null,
+        quiet: false,
+      };
+    case "wallet-unsupported":
+      return {
+        summary:
+          "This wallet cannot be used: it can only sign and send by itself, or it cannot sign. The app has to send and resend its own transactions. Nothing was sent. Connect another wallet or use the devnet demo key.",
+        name: null,
+        quiet: false,
+      };
     case "unavailable":
       return {
         summary:
           d.reason === "server"
             ? "Chain actions run only in the browser."
-            : "This browser has no WebCrypto, which the simulation needs.",
+            : "This browser has no WebCrypto, which the chain gateway needs.",
         name: null,
         quiet: false,
       };
@@ -217,7 +303,13 @@ export function describeError(error: unknown): PlainError {
       const outcome = d.mayHaveLanded
         ? "The transaction was sent and may still have landed: check before you try again."
         : "Nothing was sent. Try again.";
-      return { summary: `${lead} ${outcome}`, name: null, quiet: false };
+      // A transaction that may still land is not a failure: its outcome is not known.
+      return {
+        summary: `${lead} ${outcome}`,
+        name: null,
+        quiet: false,
+        ...(d.mayHaveLanded ? { tone: "notice" as const } : {}),
+      };
     }
     case "client-check":
       return {

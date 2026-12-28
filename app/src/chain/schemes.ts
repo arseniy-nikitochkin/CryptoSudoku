@@ -68,14 +68,9 @@ export interface StubPlaceholders {
   readonly chunkBytes: number;
 }
 
-/** The scheme keys, one per row of 15.5 plus the STARK of 15.4. */
+/** The scheme keys, one per row of 15.5 plus the STARK of 15.4. Bit 2 is unused: it was Noir with Sunspot, which 15.5 no longer lists. */
 export type SchemeKey =
-  | "groth16-arkworks"
-  | "groth16-circom"
-  | "groth16-noir-sunspot"
-  | "groth16-gnark"
-  | "plonk-circom"
-  | "stark-plonky3";
+  "groth16-arkworks" | "groth16-circom" | "groth16-gnark" | "plonk-circom" | "stark-plonky3";
 
 /** One proof scheme: a proof system and the toolchain that makes its proofs (15.2). */
 export interface SchemeInfo {
@@ -149,15 +144,18 @@ const NO_BROWSER_TIME = unknown(
 );
 /** Every board size: the preview offers each scheme on all of them (see `boxSides`). */
 const ALL_SIZES: readonly BoxSide[] = [2, 3, 4];
-const GROTH16_SIZE = range(128, 256, "bytes", "spec 15.4", false);
+/** BLS12-381: three points, 192 bytes compressed and 384 not (15.4). */
+const GROTH16_SIZE = range(192, 384, "bytes", "spec 15.4", false);
 const GROTH16_COMPUTE = range(
-  78_000,
-  109_000,
+  80_000,
+  120_000,
   "compute-units",
   "spec 15.4",
-  false,
-  "groth16-solana",
+  true,
+  "an estimate from the BLS12-381 syscall costs",
 );
+/** The program's own verifier over the runtime's BLS12-381 syscalls (15.4). */
+const OWN_VERIFIER = "The program's own BLS12-381 verifier, over the runtime's syscalls, unaudited";
 const ONE_TX = range(1, 1, "transactions", "spec 15.4", false);
 
 /** Every scheme the preview offers, by bit. Provisional (spec 8, 15.2). */
@@ -169,7 +167,7 @@ export const SCHEMES: readonly SchemeInfo[] = [
     provisional: true,
     label: "Groth16 · arkworks",
     system: "groth16",
-    toolchain: "arkworks 0.6.0",
+    toolchain: "arkworks 0.6.0 with ark-bls12-381",
     step: 1,
     delivery: "inline",
     boxSides: ALL_SIZES,
@@ -177,7 +175,7 @@ export const SCHEMES: readonly SchemeInfo[] = [
     postQuantum: "no",
     devnetOnly: false,
     browserProver: "Our prover compiled to WebAssembly",
-    verifier: "groth16-solana 0.3.1 inside the program",
+    verifier: OWN_VERIFIER,
     figures: {
       proofSize: GROTH16_SIZE,
       verifyCompute: GROTH16_COMPUTE,
@@ -186,7 +184,7 @@ export const SCHEMES: readonly SchemeInfo[] = [
     },
     stub: {
       placeholder: true,
-      proofBytes: 256,
+      proofBytes: 384,
       loadProverMs: 700,
       witnessMs: 300,
       proveMs: 1_600,
@@ -198,6 +196,7 @@ export const SCHEMES: readonly SchemeInfo[] = [
     notes: [
       "Proposed first (15.5): one prover serves both SDKs.",
       "Setup by one person on devnet; forgeable by them (15.6).",
+      "The verifier is ours and unaudited, so step 1 stays on devnet until audited (15.4, 14.2).",
     ],
   },
   {
@@ -215,7 +214,7 @@ export const SCHEMES: readonly SchemeInfo[] = [
     postQuantum: "no",
     devnetOnly: false,
     browserProver: "snarkjs",
-    verifier: "groth16-solana, with built-in key and proof converters",
+    verifier: `${OWN_VERIFIER}; snarkjs's key and proof files converted by hand`,
     figures: {
       proofSize: GROTH16_SIZE,
       verifyCompute: GROTH16_COMPUTE,
@@ -224,7 +223,7 @@ export const SCHEMES: readonly SchemeInfo[] = [
     },
     stub: {
       placeholder: true,
-      proofBytes: 256,
+      proofBytes: 384,
       loadProverMs: 1_000,
       witnessMs: 400,
       proveMs: 2_200,
@@ -233,47 +232,9 @@ export const SCHEMES: readonly SchemeInfo[] = [
       verifyTransactions: 1,
       chunkBytes: 0,
     },
-    notes: ["The Rust SDK would need a second prover (15.5)."],
-  },
-  {
-    key: "groth16-noir-sunspot",
-    id: 2,
-    bit: 1 << 2,
-    provisional: true,
-    label: "Groth16 · Noir with Sunspot",
-    system: "groth16",
-    toolchain: "Noir with Sunspot",
-    step: 1,
-    delivery: "inline",
-    boxSides: ALL_SIZES,
-    setup: "per-circuit",
-    postQuantum: "no",
-    devnetOnly: false,
-    browserProver: "@reilabs/sunspot_js 2.1.0",
-    verifier:
-      "Sunspot's verifier, a separate program per circuit (15.2 rule on external verifiers)",
-    figures: {
-      proofSize: range(324, 388, "bytes", "spec 15.5", false),
-      verifyCompute: unknown(
-        "compute-units",
-        "The spec gives no compute figure for Sunspot's verifier.",
-      ),
-      transactions: ONE_TX,
-      browserProvingTime: NO_BROWSER_TIME,
-    },
-    stub: {
-      placeholder: true,
-      proofBytes: 388,
-      loadProverMs: 1_100,
-      witnessMs: 300,
-      proveMs: 1_900,
-      serialiseMs: 120,
-      verifyComputeUnits: 120_000,
-      verifyTransactions: 1,
-      chunkBytes: 0,
-    },
     notes: [
-      "Needs a spec revision first: its own verifier program changes the submit accounts (15.2, plan 2.6).",
+      "Compiled with --prime bls12381 (15.5).",
+      "The Rust SDK would need a second prover (15.5).",
     ],
   },
   {
@@ -291,41 +252,25 @@ export const SCHEMES: readonly SchemeInfo[] = [
     postQuantum: "no",
     devnetOnly: false,
     browserProver: "gnark's own WebAssembly build, experimental and unaudited",
-    verifier: "groth16-solana, with a built-in key converter",
+    verifier: `${OWN_VERIFIER}; gnark's key and proof format converted by hand`,
     figures: {
-      proofSize: range(
-        128,
-        256,
-        "bytes",
-        "spec 15.4",
-        false,
-        "15.4's Groth16 range; the commitment extension adds to it, size not stated",
-      ),
-      verifyCompute: range(
-        135_000,
-        165_000,
-        "compute-units",
-        "spec 15.5",
-        false,
-        "with gnark's commitment extension",
-      ),
+      proofSize: GROTH16_SIZE,
+      verifyCompute: GROTH16_COMPUTE,
       transactions: ONE_TX,
       browserProvingTime: NO_BROWSER_TIME,
     },
     stub: {
       placeholder: true,
-      proofBytes: 256,
+      proofBytes: 384,
       loadProverMs: 1_200,
       witnessMs: 300,
       proveMs: 2_000,
       serialiseMs: 120,
-      verifyComputeUnits: 150_000,
+      verifyComputeUnits: 95_000,
       verifyTransactions: 1,
       chunkBytes: 0,
     },
-    notes: [
-      "An extra public input from the commitment extension needs a spec revision first (15.2).",
-    ],
+    notes: ["No commitment extension: the key converter refuses a key that has one (15.5)."],
   },
   {
     key: "plonk-circom",

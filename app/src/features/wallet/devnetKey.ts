@@ -29,7 +29,9 @@ import {
  * Signing: the key's signer never signs a message (it has no
  * `signMessages`), and signs a transaction only when the app's own send
  * function approved its exact message bytes first (`approveForDemoKey`). The
- * preview sends nothing, so it approves nothing and the key signs nothing.
+ * devnet gateway approves a message after checking it is one of the app's own
+ * transactions (`chain/devnet/signer.ts`), and withdraws the approval when the
+ * key did not sign it.
  *
  * Browser only, and loaded on demand: it holds Kit's key and signer modules.
  */

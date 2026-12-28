@@ -26,7 +26,12 @@ import {
   STARK,
   StarkSvg,
   share,
+  textAt,
+  textWidth,
   useNarrow,
+  usePanelScale,
+  useText,
+  wrapText,
   X0,
   X1,
 } from "./kit.tsx";
@@ -37,6 +42,10 @@ const SCHEMATIC_V = [2, 3, 1, 4, 3, 1, 4, 2, 4, 2, 3, 1, 1, 4, 2, 3];
 const AXIS_Y = 150;
 const BAR_BASE = 238;
 const BAR_H = 42;
+
+const HEAD_BOX = [16, 18, 300, 70] as const;
+const PICTURE_NOTE = "A picture over the real numbers, not to scale";
+const PICTURE_NOTE_SHORT = "Over the reals, not to scale";
 
 /** x of the element with discrete log d: the multiplicative group unrolled. */
 const xOf = (d: number) => X0 + 6 + (d / 256) * (X1 - X0 - 12);
@@ -71,7 +80,23 @@ export function ExtensionDrawing(props: StarkDrawingProps) {
   const curve: Pt[] = [];
   for (let d = 0; d <= 256; d += 2) curve.push([xOf(d), yOf(cyclicSpline(traceV, d / 16))]);
   const n = run ? TRACE_LENGTH : (props.live?.boxSide ?? 2) ** 4;
-  const legend = narrow ? { y: 64, h: X0 + 3, c: X0 + 98 } : { y: 48, h: X1 - 152, c: X1 - 80 };
+  // The legend: under the head when narrow; wide, at the right of the picture's
+  // caption, which shortens when both do not fit on the line.
+  const headSize = textAt(9.5, usePanelScale(HEAD_BOX));
+  const hText = run ? `H, ${n} points` : "H, the trace rows";
+  const cText = run ? `Coset, ${n * BLOWUP}` : `Coset, ${BLOWUP}×`;
+  const hW = textWidth(hText, headSize);
+  const cW = textWidth(cText, headSize);
+  const legendC = narrow ? X0 + 3 + 7 + hW + 14 + 2.4 : X1 - 7 - cW;
+  const legend = {
+    y: narrow ? 64 : 48,
+    h: narrow ? X0 + 3 : legendC - 2.4 - 14 - hW - 7,
+    c: legendC,
+  };
+  const pictureNote =
+    narrow || X0 + textWidth(PICTURE_NOTE, headSize) + 12 <= legend.h - 3
+      ? PICTURE_NOTE
+      : PICTURE_NOTE_SHORT;
 
   const head = (
     <g>
@@ -81,16 +106,16 @@ export function ExtensionDrawing(props: StarkDrawingProps) {
           : `Low-degree extension · blowup ${BLOWUP}`}
       </Eyebrow>
       <Label x={X0} y={48} size={9.5} className="fill-ink-faint">
-        A picture over the real numbers, not to scale
+        {pictureNote}
       </Label>
       <g opacity={n2(span(p, 0, 0.1))}>
         <circle cx={legend.h} cy={legend.y - 3.5} r={3} className="fill-ink" />
         <Label x={legend.h + 7} y={legend.y} size={9.5} className="fill-ink-muted">
-          {run ? `H, ${n} points` : "H, the trace rows"}
+          {hText}
         </Label>
         <circle cx={legend.c} cy={legend.y - 3.5} r={2.4} className={STARK.fill} />
         <Label x={legend.c + 7} y={legend.y} size={9.5} className="fill-ink-muted">
-          {run ? `coset, ${n * BLOWUP}` : `coset, ${BLOWUP}×`}
+          {cText}
         </Label>
       </g>
     </g>
@@ -188,13 +213,19 @@ export function ExtensionDrawing(props: StarkDrawingProps) {
     </g>
   );
 
+  const rowLayout = useRowLayout(
+    narrow,
+    lde?.rows[0]?.x ?? 0,
+    lde?.rows[0]?.values ?? [],
+    lde?.rows[0]?.salt ?? "",
+  );
   const foot = lde ? (
     <ExtendedRow
       t={row}
       x={lde.rows[0]?.x ?? 0}
       values={lde.rows[0]?.values ?? []}
       salt={lde.rows[0]?.salt ?? ""}
-      narrow={narrow}
+      layout={rowLayout}
     />
   ) : mode === "drawn" ? (
     <Para x={X0} y={268} width={narrow ? 272 : X1 - X0}>
@@ -210,14 +241,21 @@ export function ExtensionDrawing(props: StarkDrawingProps) {
       title={STARK_TITLES.lde}
       desc={describeExtension(props)}
       mode={mode}
+      height={lde ? Math.max(300, Math.ceil(rowLayout.bottom + 6)) : 300}
       panels={[
-        { key: "head", box: [16, 18, 300, 70], node: head },
+        { key: "head", box: HEAD_BOX, node: head },
         { key: "chart-1", box: [18, 40, half - 8, 168], node: chart, clip: true },
         { key: "chart-2", box: [half - 8, 40, 462, 168], node: chart, clip: true },
         ...(caption ? [{ key: "caption", box: [16, 176, 304, 204] as const, node: caption }] : []),
         { key: "bars", box: [16, 194, 464, 242], node: bars },
         ...(foot
-          ? [{ key: "foot", box: [16, 252, 320, lde ? 326 : 296] as const, node: foot }]
+          ? [
+              {
+                key: "foot",
+                box: [16, 252, narrow ? 320 : 464, lde ? rowLayout.bottom + 4 : 296] as const,
+                node: foot,
+              },
+            ]
           : []),
       ]}
     >
@@ -230,61 +268,127 @@ export function ExtensionDrawing(props: StarkDrawingProps) {
   );
 }
 
+const SALT_NOTE =
+  "The salt, 4 bytes per leaf from a fixed seed, stands in for the hiding mode's randomness.";
+
+/** Where the extended row's parts go, from the sizes their text renders at. */
+interface RowLayout {
+  readonly width: number;
+  /** One line: label, values, salt and leaf; otherwise the label line, then the chips. */
+  readonly oneLine: boolean;
+  readonly xLabelX: number;
+  readonly leaf: { readonly x: number; readonly y: number; readonly anchor: "start" | "end" };
+  readonly chipsX: number;
+  readonly chipsY: number;
+  readonly chipW: number;
+  readonly pitch: number;
+  readonly saltW: number;
+  readonly noteY: number;
+  readonly noteSize: number;
+  /** The lowest point of the row and its note. */
+  readonly bottom: number;
+}
+
+function useRowLayout(
+  narrow: boolean,
+  x: number,
+  values: readonly number[],
+  salt: string,
+): RowLayout {
+  const label = useText(10.5);
+  const mono = useText(10);
+  const chip = useText(9.5);
+  const noteSize = useText(9.5);
+  const width = narrow ? 272 : X1 - X0;
+  const xLabelX = X0 + textWidth("Extended row 0", label) + 0.6 * label;
+  const xEnd = xLabelX + textWidth(`x = ${x}`, mono, { mono: true });
+  const chipW = Math.max(32, textWidth("000", chip, { mono: true }) + 12);
+  const pitch = chipW + 4;
+  const saltW = Math.max(96, textWidth(`Salt ${salt}`, chip, { mono: true }) + 12);
+  const leafW = textWidth("→ leaf 0", mono);
+  const lineX = Math.max(X0 + 128, xEnd + 12);
+  const oneLine = !narrow && lineX + values.length * pitch + saltW + 8 + leafW <= X0 + width;
+  const chipsX = oneLine ? lineX : X0;
+  const chipsY = oneLine ? 254 : 266 + 0.6 * label;
+  const chipH = Math.max(17, chip * 1.6);
+  const saltEnd = chipsX + values.length * pitch + saltW;
+  const leafBeside = saltEnd + 8 + leafW <= X0 + width;
+  const leaf = oneLine
+    ? { x: X1, y: chipsY + chipH * 0.7, anchor: "end" as const }
+    : leafBeside
+      ? { x: saltEnd + 8, y: chipsY + chipH * 0.7, anchor: "start" as const }
+      : { x: X0 + width, y: 266, anchor: "end" as const };
+  const noteY = chipsY + chipH + 1.5 * noteSize;
+  const lines = wrapText(SALT_NOTE, noteSize, width).length;
+  return {
+    width,
+    oneLine,
+    xLabelX,
+    leaf,
+    chipsX,
+    chipsY,
+    chipW,
+    pitch,
+    saltW,
+    noteY,
+    noteSize,
+    bottom: noteY + (lines - 1) * noteSize * 1.32 + 0.3 * noteSize,
+  };
+}
+
 function ExtendedRow({
   t,
   x,
   values,
   salt,
-  narrow,
+  layout,
 }: {
   t: number;
   x: number;
   values: readonly number[];
   salt: string;
-  narrow: boolean;
+  layout: RowLayout;
 }) {
   if (t <= 0) return null;
   const o = easeOut(t);
-  // Wide: one line. Narrow: the label, then the chips, then the note.
-  const chipsX = narrow ? X0 : X0 + 128;
-  const chipsY = narrow ? 274 : 254;
-  const saltX = chipsX + values.length * 36 + 4;
+  const { chipsX, chipsY, pitch, chipW, saltW } = layout;
+  const saltX = chipsX + values.length * pitch;
   return (
     <g opacity={o < 1 ? n2(o) : undefined}>
       <Label x={X0} y={266} size={10.5} className="fill-ink-muted">
         Extended row 0
       </Label>
-      <Label x={X0 + 84} y={266} size={10} className="fill-ink-faint" mono>
+      <Label x={layout.xLabelX} y={266} size={10} className="fill-ink-faint" mono>
         {`x = ${x}`}
       </Label>
       {values.map((v, k) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: positional marks of a fixed drawing
-        <Chip key={`${k}-${v}`} x={chipsX + k * 36} y={chipsY} w={32} h={17} size={9.5}>
+        <Chip key={`${k}-${v}`} x={chipsX + k * pitch} y={chipsY} w={chipW} h={17} size={9.5}>
           {String(v)}
         </Chip>
       ))}
       <Chip
         x={saltX}
         y={chipsY}
-        w={96}
+        w={saltW}
         h={17}
         size={9.5}
         box={`${STARK.soft} ${STARK.stroke}`}
         text="fill-ink"
       >
-        {`salt ${salt}`}
+        {`Salt ${salt}`}
       </Chip>
       <Label
-        x={narrow ? saltX + 102 : X1}
-        y={chipsY + 12}
+        x={layout.leaf.x}
+        y={layout.leaf.y}
         size={10}
-        anchor={narrow ? "start" : "end"}
+        anchor={layout.leaf.anchor}
         className="fill-ink-faint"
       >
         → leaf 0
       </Label>
-      <Para x={X0} y={narrow ? 308 : 290} width={narrow ? 272 : X1 - X0} size={9.5}>
-        The salt, 4 bytes per leaf from a fixed seed, stands in for the hiding mode's randomness.
+      <Para x={X0} y={layout.noteY} width={layout.width} size={9.5}>
+        {SALT_NOTE}
       </Para>
     </g>
   );

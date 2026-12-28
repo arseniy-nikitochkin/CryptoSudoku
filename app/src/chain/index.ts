@@ -3,9 +3,9 @@
  * schemes and status helpers are plain modules, safe to import during server
  * rendering. The gateways themselves are loaded on demand and only in the
  * browser: `getChainGateway()` returns the simulation by default (spec 8) and
- * the devnet preview when asked. The devnet preview's other reads (the
- * endpoint's genesis hash, the commit cost) are in `devnet/cluster.ts`, which
- * is imported on demand too, never from here.
+ * the devnet gateway, over the SDK, when asked. The devnet reads outside the
+ * gateway (the endpoint's genesis hash, the commit cost) are in
+ * `devnet/cluster.ts`, which is imported on demand too, never from here.
  */
 
 import { ChainError } from "./errors.ts";
@@ -27,7 +27,7 @@ export * from "./solution-store.ts";
 export * from "./status.ts";
 export * from "./types.ts";
 
-/** Which gateway: the in-browser simulation (default), or the devnet preview until M7 and M8. */
+/** Which gateway: the in-browser simulation (default), or devnet. */
 export type GatewayKind = NetworkName;
 
 /** True in a browser: a window with a document, and storage or WebCrypto reachable. */

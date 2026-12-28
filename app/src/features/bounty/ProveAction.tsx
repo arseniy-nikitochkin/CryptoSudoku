@@ -8,6 +8,7 @@ import type { BoxSide } from "../board/index.ts";
 import { LiveTheatre } from "../hood/lazy.ts";
 import { type ProverStatus, ProveWithMenu } from "../proof/ProveWithMenu.tsx";
 import { ErrorNotice } from "./ErrorNotice.tsx";
+import { UnavailableNote } from "./UnavailableNote.tsx";
 import type { ActionState } from "./useChainAction.ts";
 
 /**
@@ -21,7 +22,7 @@ export const LiveProof = lazyWithPreload(() => import("../proof/LiveProof.tsx"),
 
 /**
  * Proof mode's action on the bounty page (spec 8 "Proof-mode preview in
- * phase 1", 15.2): the "Prove with" menu of the bounty's accepted schemes,
+ * phase 1", 15.2): the "Prove with" menu with the bounty's scheme,
  * then "Prove and submit". Choosing a scheme fetches its stub prover, and the
  * button waits for it. The proof's steps (witness, proving, chunks,
  * verification) show in the activity dock as they happen.
@@ -39,7 +40,7 @@ export function ProveAction({
   boxSide: BoxSide;
   state: ActionState<ProveAndSubmitResult>;
   onSubmit: (scheme: number) => void;
-  /** Why actions cannot run on this network, or null (spec 8 "Devnet preview"). */
+  /** Why actions cannot run on this network, or null (spec 8 "Devnet"). */
   unavailable?: string | null;
 }) {
   const [scheme, setScheme] = useState<number | null>(null);
@@ -86,11 +87,7 @@ export function ProveAction({
       >
         {scheme === null ? "Choose a scheme to prove with" : "Prove and submit"}
       </Button>
-      {unavailable ? (
-        <p className="text-ink-muted text-xs" data-unavailable="">
-          {unavailable}
-        </p>
-      ) : null}
+      <UnavailableNote reason={unavailable} />
       {state.status === "failed" ? <ErrorNotice error={state.error} /> : null}
     </div>
   );

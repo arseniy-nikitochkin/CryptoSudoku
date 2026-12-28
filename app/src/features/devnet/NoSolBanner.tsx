@@ -2,8 +2,10 @@ import { useEffect, useEffectEvent, useId, useRef, useState } from "react";
 import type { Address } from "../../chain/types.ts";
 import { cn } from "../../lib/cn.ts";
 import { formatUnits } from "../../lib/format.ts";
+import { Button } from "../../ui/Button.tsx";
 import { CopyButton } from "../../ui/CopyButton.tsx";
 import { IconAlert, IconCheck } from "../../ui/icons.tsx";
+import { selectNetwork } from "../wallet/gateway.ts";
 import { FaucetLink } from "./faucet.tsx";
 import { type Funding, type FundingCost, useFunding } from "./funding.ts";
 
@@ -175,8 +177,20 @@ function Frame({ view, titleId }: { view: View; titleId: string }) {
         </div>
       </div>
 
-      <div className="flex flex-col gap-2 md:max-w-60 md:items-end md:text-right">
-        <FaucetLink className="w-full md:w-auto" address={view.address} />
+      <div className="flex flex-col gap-2 md:max-w-60 md:items-end md:text-right lg:max-w-sm">
+        {/* The line about the copied address goes below both buttons, so neither moves when it shows. */}
+        <div className="flex w-full flex-wrap gap-2 md:justify-end [&>[data-faucet-note]]:order-3">
+          <FaucetLink className="order-1 w-full md:w-auto" address={view.address} />
+          {/* If focus is on it when the banner folds away, the follow effect moves focus to the
+              page's main content. */}
+          <Button
+            className="order-2 w-full md:w-auto"
+            onClick={() => selectNetwork("simulation")}
+            data-use-simulation=""
+          >
+            Use the simulation instead
+          </Button>
+        </div>
         <p className="text-ink-muted text-xs">
           Fund it only from the devnet faucet. Clicking the link copies the address: paste it there
           and choose devnet.

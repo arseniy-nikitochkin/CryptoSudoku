@@ -2,7 +2,13 @@ import { isAddress } from "@solana/kit";
 import { useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { formatAmount, parseAmount } from "../../chain/amounts.ts";
-import type { CreateBountyInput, ScheduleInput } from "../../chain/gateway.ts";
+import { ChainError } from "../../chain/errors.ts";
+import type {
+  CreateBountyInput,
+  CreateBountyOptions,
+  CreateRecorded,
+  ScheduleInput,
+} from "../../chain/gateway.ts";
 import { scheduleFrom } from "../../chain/schedule.ts";
 import { SCHEMES } from "../../chain/schemes.ts";
 import { assetWarnings } from "../../chain/status.ts";
@@ -17,6 +23,7 @@ import { CheckboxChip } from "../../ui/CheckboxChip.tsx";
 import { Field, Input, Select } from "../../ui/Field.tsx";
 import { IconAlert } from "../../ui/icons.tsx";
 import type { BoxSide } from "../board/index.ts";
+import { useReadsAllowed, useSelectedNetwork } from "../devnet/endpoint.ts";
 import { ModeSwitch } from "../proof/ModeSwitch.tsx";
 import { SchemePicker } from "../proof/SchemePicker.tsx";
 import { useChainNow } from "../wallet/chainClock.ts";
@@ -26,16 +33,17 @@ import { useActionsUnavailable } from "./availability.ts";
 import { ErrorNotice } from "./ErrorNotice.tsx";
 import { describeError, errorNameOf } from "./errors.ts";
 import { useAssets } from "./hooks.ts";
+import { MemoryOnlyWarning } from "./MemoryOnlyWarning.tsx";
 import { SignerGate } from "./SignerGate.tsx";
+import { UnavailableNote } from "./UnavailableNote.tsx";
 import { useChainAction } from "./useChainAction.ts";
 import { WarningList } from "./WarningList.tsx";
 
 type Mode = "commit-reveal" | "proof";
 
-/** The first scheme the preview offers for a board size: ticked when the form opens. */
-function defaultSchemes(boxSide: BoxSide): number[] {
-  const first = SCHEMES.find((s) => s.boxSides.includes(boxSide));
-  return first ? [first.id] : [];
+/** The first scheme the preview offers for a board size: chosen when the form opens. */
+function defaultScheme(boxSide: BoxSide): number | null {
+  return SCHEMES.find((s) => s.boxSides.includes(boxSide))?.id ?? null;
 }
 
 /** Schedule presets, in seconds. */
@@ -142,10 +150,12 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
   const navigate = useNavigate();
   const signer = useSigner();
   const assets = useAssets();
-  const [mode, setMode] = useState<Mode>("commit-reveal");
-  const [chosenSchemes, setChosenSchemes] = useState<readonly number[]>(() =>
-    defaultSchemes(boxSide),
-  );
+  // The proof-mode controls are the simulation's only (spec 8 "Devnet"): devnet always creates commit-reveal.
+  const network = useSelectedNetwork();
+  const devnet = network === "devnet";
+  const [chosenMode, setMode] = useState<Mode>("commit-reveal");
+  const mode: Mode = devnet ? "commit-reveal" : chosenMode;
+  const [chosenScheme, setChosenScheme] = useState<number | null>(() => defaultScheme(boxSide));
   const [assetKey, setAssetKey] = useState("sol");
   const [prizeText, setPrizeText] = useState("0.5");
   const [winnersText, setWinnersText] = useState("3");
@@ -158,12 +168,46 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
   const lookupId = useRef(0);
   // The refusal the person has since answered by editing the form, and the board it was for.
   const [dismissed, setDismissed] = useState<unknown>(null);
-  const [sent, setSent] = useState<{ boxSide: BoxSide; cells: Uint8Array } | null>(null);
+  const [sent, setSent] = useState<{
+    boxSide: BoxSide;
+    cells: Uint8Array;
+    network: string;
+  } | null>(null);
 
-  const create = useChainAction(({ gateway, options }, input: CreateBountyInput) =>
-    gateway.createBounty(input, options),
+  const create = useChainAction(
+    (
+      { gateway, options },
+      input: CreateBountyInput,
+      onRecorded: CreateBountyOptions["onRecorded"],
+    ) => gateway.createBounty(input, { ...options, ...(onRecorded ? { onRecorded } : {}) }),
   );
+  // When the create's record is kept in memory only, the person is asked before anything is
+  // signed (spec 8 "One deposit per create"). A change of account, network or page cancels.
+  const [ask, setAsk] = useState<{ answer: (go: boolean) => void } | null>(null);
+  const asking = useRef<{ answer: (go: boolean) => void } | null>(null);
+  const [memoryOnly, setMemoryOnly] = useState(false);
+  const onRecorded = (record: CreateRecorded): Promise<void> | undefined => {
+    if (record.storage !== "memory") return undefined;
+    setMemoryOnly(true);
+    return new Promise<void>((resolve, reject) => {
+      const entry = {
+        answer: (go: boolean) => {
+          asking.current = null;
+          setAsk(null);
+          if (go) resolve();
+          else reject(new ChainError({ kind: "cancelled" }));
+        },
+      };
+      asking.current = entry;
+      setAsk(entry);
+    });
+  };
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a change of account or network is what cancels the question
+  useEffect(() => {
+    return () => asking.current?.answer(false);
+  }, [signer?.address, network]);
   const unavailable = useActionsUnavailable();
+  const reads = useReadsAllowed();
   const chainNow = useChainNow();
   // The solvability check of the board, and the box that says nobody can win it, both for one
   // board: any edit makes them another board's, which clears the box.
@@ -191,9 +235,9 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
         ? lookup.asset
         : null
       : (list.find((a) => (a.kind === "sol" ? "sol" : a.mint) === assetKey) ?? null);
-  // A ticked scheme that the board's size does not offer is not sent.
+  // The one scheme (15.2), as the list the gateway takes; not sent if the board's size does not offer it.
   const schemeIds = SCHEMES.filter(
-    (s) => chosenSchemes.includes(s.id) && s.boxSides.includes(boxSide),
+    (s) => s.id === chosenScheme && s.boxSides.includes(boxSide),
   ).map((s) => s.id);
 
   const perWinner = asset ? parseAmount(prizeText, asset.decimals) : null;
@@ -240,7 +284,7 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
     )
       problems.prize = "The prize times the winners is too large to hold.";
     if (mode === "proof" && schemeIds.length === 0)
-      problems.schemes = "Accept at least one proof scheme for this board size.";
+      problems.schemes = "Choose a proof scheme for this board size.";
     return problems;
   };
 
@@ -251,6 +295,7 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
     failure !== null &&
     failure !== dismissed &&
     sent !== null &&
+    sent.network === network &&
     sent.boxSide === boxSide &&
     sameCells(sent.cells, cells)
       ? failure
@@ -270,6 +315,15 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
     const id = ++lookupId.current;
     if (!isAddress(wanted)) {
       setLookup({ status: "idle" });
+      return;
+    }
+    // Nothing is called on devnet before its endpoint is confirmed (spec 8 "Genesis hash").
+    if (!reads) {
+      setLookup({
+        status: "failed",
+        mint: wanted,
+        message: unavailable ?? "The network is not ready.",
+      });
       return;
     }
     setLookup({ status: "reading", mint: wanted });
@@ -310,10 +364,13 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
     revealPreset,
     expiryPreset,
     signer?.address ?? null,
+    network,
   ]);
   const latestForm = useRef(formKey);
+  const latestUnavailable = useRef(unavailable);
   useEffect(() => {
     latestForm.current = formKey;
+    latestUnavailable.current = unavailable;
   });
   const mounted = useRef(false);
   useEffect(() => {
@@ -381,6 +438,8 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
     // The form left the page, or the board, a field or the account changed while the board was
     // being solved: what was checked is not what is shown, so nothing is sent.
     if (!mounted.current || forForm !== latestForm.current) return;
+    // The network may have become unable to act while the board was checked.
+    if (latestUnavailable.current) return;
     const input: CreateBountyInput = {
       boxSide,
       givens: cells.slice(),
@@ -390,13 +449,21 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
       mode,
       ...(mode === "proof" ? { schemes: schemeIds } : {}),
     };
-    setSent({ boxSide, cells: cells.slice() });
+    setSent({ boxSide, cells: cells.slice(), network });
     setDismissed(null);
-    const result = await create.run(input);
+    setMemoryOnly(false);
+    const result = await create.run(input, onRecorded);
     if (result) await navigate({ to: "/bounties/$bountyId", params: { bountyId: result.bounty } });
   };
 
-  const unmapped = refusal && !refusedField ? refusal : null;
+  // An unknown outcome and an earlier create that landed are not failures, and carry what the
+  // person needs (signatures, the link): they stay until the next press of Create.
+  // It belongs to the network it was pressed on: a devnet notice never shows on the simulation.
+  const notice =
+    failure !== null && sent?.network === network && describeError(failure).tone === "notice"
+      ? failure
+      : null;
+  const unmapped = refusal && !refusedField && refusal !== notice ? refusal : null;
   const generalProblems = [fieldError("board"), fieldError("schemes")].filter(
     (text): text is string => text !== undefined,
   );
@@ -405,11 +472,11 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
     <>
       <fieldset disabled={checking} className="contents" data-checking={checking || undefined}>
         <Section title="Admission">
-          {unavailable ? (
-            // The proof-mode controls act only on the simulation (spec 8 "Devnet preview").
-            <p className="text-ink-muted text-sm" data-unavailable="">
-              Commit-reveal. The admission mode switch and the proof schemes are hidden:{" "}
-              {unavailable}
+          {devnet ? (
+            // The proof-mode controls act only on the simulation (spec 8 "Devnet").
+            <p className="text-ink-muted text-sm" data-admission="commit-reveal">
+              Commit-reveal: solvers commit a hidden solution, then reveal it. Proof mode is not
+              offered on devnet.
             </p>
           ) : (
             <ModeSwitch
@@ -421,11 +488,11 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
               block
             />
           )}
-          {mode === "proof" && !unavailable ? (
+          {mode === "proof" && !devnet ? (
             <SchemePicker
-              value={schemeIds}
+              value={schemeIds[0] ?? null}
               onChange={(next) => {
-                setChosenSchemes(next);
+                setChosenScheme(next);
                 edited();
               }}
               boxSide={boxSide}
@@ -480,7 +547,9 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
                 lookup.status === "reading"
                   ? "Reading the token."
                   : lookup.status === "found" && asset
-                    ? `${asset.symbol}${asset.name ? `, ${asset.name}` : ""}, ${asset.decimals} decimals.`
+                    ? asset.kind !== "sol" && !asset.wellKnown
+                      ? `${asset.decimals} decimals. Not on the well-known list, so it is shown by its address.`
+                      : `${asset.symbol}${asset.name ? `, ${asset.name}` : ""}, ${asset.decimals} decimals.`
                     : "The address of a token mint, read from the chain."
               }
             >
@@ -637,15 +706,20 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
         >
           Create bounty
         </Button>
-        {unavailable ? (
-          <p className="text-ink-muted text-xs" data-unavailable="">
-            {unavailable}
-          </p>
-        ) : null}
+        <MemoryOnlyWarning
+          memoryOnly={ask !== null}
+          onConfirm={() => ask?.answer(true)}
+          onCancel={() => ask?.answer(false)}
+        />
+        <UnavailableNote reason={unavailable} />
         <p className="text-ink-faint text-xs">
           The prize is deposited when the bounty is created. Only the program pays it out.
         </p>
         {unmapped ? <ErrorNotice error={unmapped} /> : null}
+        {/* The live region is there before its content, so that the notice is announced. */}
+        <div role="status" data-create-notice="">
+          {notice ? <ErrorNotice error={notice} memoryOnly={memoryOnly} /> : null}
+        </div>
       </div>
     </>
   );

@@ -255,7 +255,10 @@ describe("where it shows and what it says", () => {
     expect(frame.getAttribute("aria-labelledby")).toBeTruthy();
     expect(frame.className).toContain("border-warning");
     expect(frame.className).toContain("bg-warning-soft");
-    expect(screen.queryByRole("alert")).toBeNull();
+    // The page may hold alerts of its own (a list that could not be read); the banner is not one.
+    expect(frame.getAttribute("role")).not.toBe("alert");
+    expect(frame.closest('[role="alert"]')).toBeNull();
+    expect(frame.querySelector('[role="alert"]')).toBeNull();
     expect(screen.getByRole("region", { name: "This account needs devnet SOL for a commit" })).toBe(
       frame,
     );
@@ -459,5 +462,69 @@ describe("when it goes", () => {
     rpc.setBalance(ADDRESS, ENOUGH - 1n);
     await tick(15_000);
     await until(() => expect(banner()?.getAttribute("data-funding")).toBe("short"));
+  });
+});
+
+describe("its way to the simulation", () => {
+  const toSimulation = () =>
+    banner()?.querySelector<HTMLButtonElement>("button[data-switch-simulation]") ??
+    (Array.from(banner()?.querySelectorAll<HTMLButtonElement>("button") ?? []).find((b) =>
+      /simulat/i.test(b.textContent ?? ""),
+    ) as HTMLButtonElement | undefined);
+
+  it("has a second button beside the faucet link that says it switches to the simulation", async () => {
+    await start({ balance: 0n });
+    await connect();
+    await until(() => expect(banner()).not.toBeNull());
+    const button = toSimulation();
+    expect(button, "a button in the banner naming the simulation").toBeTruthy();
+    expect(button?.textContent).toMatch(/simulat/i);
+    expect(button?.textContent).not.toMatch(/copy/i);
+    // Beside the faucet link: the same group of the banner.
+    const link = banner()?.querySelector("a[href='https://faucet.solana.com']");
+    expect(link).not.toBeNull();
+    expect(button?.parentElement?.contains(link as Element)).toBe(true);
+  });
+
+  it("switches to the simulation, remembers it, and does not copy the address", async () => {
+    await start({ balance: 0n });
+    await connect();
+    await until(() => expect(banner()).not.toBeNull());
+    await act(async () => {
+      fireEvent.click(toSimulation() as HTMLElement);
+    });
+    await settle(100);
+    expect(writeText).not.toHaveBeenCalled();
+    expect(document.querySelector<HTMLInputElement>("input[value=simulation]")?.checked).toBe(true);
+    expect(window.localStorage.getItem(NETWORK_KEY)).not.toBe("devnet");
+    // The banner belongs to devnet: it goes with it.
+    await until(() => expect(banner()).toBeNull());
+  });
+
+  it("leaves focus on something that exists, not on the banner it removed", async () => {
+    await start({ balance: 0n });
+    await connect();
+    await until(() => expect(banner()).not.toBeNull());
+    const button = toSimulation() as HTMLButtonElement;
+    button.focus();
+    expect(document.activeElement).toBe(button);
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    await until(() => expect(banner()).toBeNull());
+    await tick(1_000);
+    const active = document.activeElement;
+    expect(active, "an active element").not.toBeNull();
+    expect(active?.isConnected, "the focused element is still in the page").toBe(true);
+    expect(active).not.toBe(button);
+    // Not lost to the body: the page's main content, or another control of the page.
+    expect(active).not.toBe(document.body);
+  });
+
+  it("is not the faucet link: the faucet link still copies and the switch is a button", async () => {
+    await start({ balance: 0n });
+    await connect();
+    await until(() => expect(banner()).not.toBeNull());
+    expect(toSimulation()?.tagName).toBe("BUTTON");
   });
 });

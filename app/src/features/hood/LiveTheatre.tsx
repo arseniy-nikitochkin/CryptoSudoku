@@ -16,6 +16,7 @@ import {
   framesFromClock,
   planDurations,
   reduceClock,
+  stageProgress,
 } from "./clock.ts";
 import { liveFrames } from "./live.ts";
 import {
@@ -159,8 +160,10 @@ function LiveRun({
     [durations],
   );
   const clock = review ?? atEnd;
-  const act = (action: ClockAction) => setReview(reduceClock(clock, action));
-  useFrames(result.ended && clock.playing && !clock.ended, (ms) =>
+  // With reduced motion a step or a replay shows the whole stage at once.
+  const act = (action: ClockAction) =>
+    setReview(reduceClock({ ...clock, still: reducedMotion }, action));
+  useFrames(result.ended && (clock.playing || clock.animating) && !clock.ended, (ms) =>
     setReview((s) => (s ? reduceClock(s, { type: "tick", ms }) : s)),
   );
 
@@ -208,6 +211,9 @@ function LiveRun({
               speed: clock.speed,
               pos: clock.pos,
               length: plan.path.length,
+              stageMoving: clock.playing || clock.animating,
+              stageProgress: stageProgress(clock),
+              onStage: () => act({ type: "stage" }),
               onToggle: () => act({ type: "toggle" }),
               onBack: () => act({ type: "back" }),
               onForward: () => act({ type: "forward" }),

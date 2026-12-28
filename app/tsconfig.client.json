@@ -1,0 +1,14 @@
+{
+  "extends": "../clients/js/tsconfig.json",
+  "compilerOptions": {
+    "composite": true,
+    "noEmit": false,
+    "emitDeclarationOnly": true,
+    "declaration": true,
+    "rootDir": "../clients/js/src",
+    "outDir": "node_modules/.cache/tsc/client",
+    "tsBuildInfoFile": "node_modules/.cache/tsc/client.tsbuildinfo",
+    "types": []
+  },
+  "include": ["../clients/js/src"]
+}
