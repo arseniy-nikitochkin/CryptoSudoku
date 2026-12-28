@@ -1,0 +1,837 @@
+{
+  "version": "0.1.0",
+  "name": "sudoku_bounty",
+  "instructions": [
+    {
+      "name": "CreateBountySol",
+      "accounts": [
+        {
+          "name": "creator",
+          "isMut": true,
+          "isSigner": true,
+          "docs": [
+            "Funds the bounty and gets unwon prizes back"
+          ]
+        },
+        {
+          "name": "bounty",
+          "isMut": true,
+          "isSigner": false,
+          "docs": [
+            "Bounty PDA for (creator, id); must not exist"
+          ]
+        },
+        {
+          "name": "systemProgram",
+          "isMut": false,
+          "isSigner": false,
+          "docs": [
+            "System Program"
+          ]
+        }
+      ],
+      "args": [
+        {
+          "name": "id",
+          "type": "u64"
+        },
+        {
+          "name": "boxSide",
+          "type": "u8"
+        },
+        {
+          "name": "maxWinners",
+          "type": "u8"
+        },
+        {
+          "name": "mode",
+          "type": "u8"
+        },
+        {
+          "name": "schemes",
+          "type": "u16"
+        },
+        {
+          "name": "prizePerWinner",
+          "type": "u64"
+        },
+        {
+          "name": "commitDeadline",
+          "type": "i64"
+        },
+        {
+          "name": "revealDeadline",
+          "type": "i64"
+        },
+        {
+          "name": "cells",
+          "type": "bytes"
+        }
+      ],
+      "discriminant": {
+        "type": "u8",
+        "value": 0
+      }
+    },
+    {
+      "name": "CreateBountyToken",
+      "accounts": [
+        {
+          "name": "creator",
+          "isMut": true,
+          "isSigner": true,
+          "docs": [
+            "Funds the bounty and gets unwon prizes back"
+          ]
+        },
+        {
+          "name": "bounty",
+          "isMut": true,
+          "isSigner": false,
+          "docs": [
+            "Bounty PDA for (creator, id); must not exist"
+          ]
+        },
+        {
+          "name": "mint",
+          "isMut": false,
+          "isSigner": false,
+          "docs": [
+            "Token mint of the prize"
+          ]
+        },
+        {
+          "name": "creatorTokenAccount",
+          "isMut": true,
+          "isSigner": false,
+          "docs": [
+            "Source of the prize pool"
+          ]
+        },
+        {
+          "name": "vault",
+          "isMut": true,
+          "isSigner": false,
+          "docs": [
+            "Associated token account of the bounty for the mint"
+          ]
+        },
+        {
+          "name": "tokenProgram",
+          "isMut": false,
+          "isSigner": false,
+          "docs": [
+            "SPL Token or Token-2022"
+          ]
+        },
+        {
+          "name": "associatedTokenProgram",
+          "isMut": false,
+          "isSigner": false,
+          "docs": [
+            "Associated Token Account program"
+          ]
+        },
+        {
+          "name": "systemProgram",
+          "isMut": false,
+          "isSigner": false,
+          "docs": [
+            "System Program"
+          ]
+        }
+      ],
+      "args": [
+        {
+          "name": "id",
+          "type": "u64"
+        },
+        {
+          "name": "boxSide",
+          "type": "u8"
+        },
+        {
+          "name": "maxWinners",
+          "type": "u8"
+        },
+        {
+          "name": "mode",
+          "type": "u8"
+        },
+        {
+          "name": "schemes",
+          "type": "u16"
+        },
+        {
+          "name": "prizePerWinner",
+          "type": "u64"
+        },
+        {
+          "name": "commitDeadline",
+          "type": "i64"
+        },
+        {
+          "name": "revealDeadline",
+          "type": "i64"
+        },
+        {
+          "name": "cells",
+          "type": "bytes"
+        }
+      ],
+      "discriminant": {
+        "type": "u8",
+        "value": 1
+      }
+    },
+    {
+      "name": "Commit",
+      "accounts": [
+        {
+          "name": "solver",
+          "isMut": true,
+          "isSigner": true,
+          "docs": [
+            "Commits, and pays the submission rent"
+          ]
+        },
+        {
+          "name": "bounty",
+          "isMut": true,
+          "isSigner": false,
+          "docs": [
+            "Bounty being solved"
+          ]
+        },
+        {
+          "name": "submission",
+          "isMut": true,
+          "isSigner": false,
+          "docs": [
+            "Submission PDA for (bounty, solver)"
+          ]
+        },
+        {
+          "name": "systemProgram",
+          "isMut": false,
+          "isSigner": false,
+          "docs": [
+            "System Program"
+          ]
+        }
+      ],
+      "args": [
+        {
+          "name": "commitment",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        }
+      ],
+      "discriminant": {
+        "type": "u8",
+        "value": 2
+      }
+    },
+    {
+      "name": "Reveal",
+      "accounts": [
+        {
+          "name": "solver",
+          "isMut": false,
+          "isSigner": true,
+          "docs": [
+            "Owner of the submission"
+          ]
+        },
+        {
+          "name": "bounty",
+          "isMut": true,
+          "isSigner": false,
+          "docs": [
+            "Bounty being solved"
+          ]
+        },
+        {
+          "name": "submission",
+          "isMut": true,
+          "isSigner": false,
+          "docs": [
+            "Submission PDA for (bounty, solver)"
+          ]
+        }
+      ],
+      "args": [
+        {
+          "name": "solution",
+          "type": "bytes"
+        }
+      ],
+      "discriminant": {
+        "type": "u8",
+        "value": 3
+      }
+    },
+    {
+      "name": "ClaimSol",
+      "accounts": [
+        {
+          "name": "solver",
+          "isMut": true,
+          "isSigner": false,
+          "isOptionalSigner": true,
+          "docs": [
+            "Payee; the submission is derived from it"
+          ]
+        },
+        {
+          "name": "bounty",
+          "isMut": true,
+          "isSigner": false,
+          "docs": [
+            "Bounty that holds the prize"
+          ]
+        },
+        {
+          "name": "submission",
+          "isMut": true,
+          "isSigner": false,
+          "docs": [
+            "Verified submission in the winners list; closed"
+          ]
+        }
+      ],
+      "args": [],
+      "discriminant": {
+        "type": "u8",
+        "value": 4
+      }
+    },
+    {
+      "name": "ClaimToken",
+      "accounts": [
+        {
+          "name": "solver",
+          "isMut": true,
+          "isSigner": false,
+          "isOptionalSigner": true,
+          "docs": [
+            "Payee; the submission is derived from it"
+          ]
+        },
+        {
+          "name": "bounty",
+          "isMut": true,
+          "isSigner": false,
+          "docs": [
+            "Bounty that owns the vault"
+          ]
+        },
+        {
+          "name": "submission",
+          "isMut": true,
+          "isSigner": false,
+          "docs": [
+            "Verified submission in the winners list; closed"
+          ]
+        },
+        {
+          "name": "mint",
+          "isMut": false,
+          "isSigner": false,
+          "docs": [
+            "Token mint of the prize"
+          ]
+        },
+        {
+          "name": "vault",
+          "isMut": true,
+          "isSigner": false,
+          "docs": [
+            "Token account that holds the pool"
+          ]
+        },
+        {
+          "name": "solverTokenAccount",
+          "isMut": true,
+          "isSigner": false,
+          "docs": [
+            "Destination owned by the solver"
+          ]
+        },
+        {
+          "name": "tokenProgram",
+          "isMut": false,
+          "isSigner": false,
+          "docs": [
+            "SPL Token or Token-2022"
+          ]
+        }
+      ],
+      "args": [],
+      "discriminant": {
+        "type": "u8",
+        "value": 5
+      }
+    },
+    {
+      "name": "CloseBountySol",
+      "accounts": [
+        {
+          "name": "creator",
+          "isMut": true,
+          "isSigner": true,
+          "docs": [
+            "The bounty's creator"
+          ]
+        },
+        {
+          "name": "bounty",
+          "isMut": true,
+          "isSigner": false,
+          "docs": [
+            "Bounty to settle"
+          ]
+        }
+      ],
+      "args": [],
+      "discriminant": {
+        "type": "u8",
+        "value": 6
+      }
+    },
+    {
+      "name": "CloseBountyToken",
+      "accounts": [
+        {
+          "name": "creator",
+          "isMut": true,
+          "isSigner": true,
+          "docs": [
+            "The bounty's creator"
+          ]
+        },
+        {
+          "name": "bounty",
+          "isMut": true,
+          "isSigner": false,
+          "docs": [
+            "Bounty to settle"
+          ]
+        },
+        {
+          "name": "mint",
+          "isMut": false,
+          "isSigner": false,
+          "docs": [
+            "Token mint of the prize"
+          ]
+        },
+        {
+          "name": "vault",
+          "isMut": true,
+          "isSigner": false,
+          "docs": [
+            "Token account that holds the pool"
+          ]
+        },
+        {
+          "name": "creatorTokenAccount",
+          "isMut": true,
+          "isSigner": false,
+          "docs": [
+            "Destination owned by the creator"
+          ]
+        },
+        {
+          "name": "tokenProgram",
+          "isMut": false,
+          "isSigner": false,
+          "docs": [
+            "SPL Token or Token-2022"
+          ]
+        }
+      ],
+      "args": [],
+      "discriminant": {
+        "type": "u8",
+        "value": 7
+      }
+    },
+    {
+      "name": "CloseSubmission",
+      "accounts": [
+        {
+          "name": "solver",
+          "isMut": true,
+          "isSigner": true,
+          "docs": [
+            "Owner of the submission; gets the rent back"
+          ]
+        },
+        {
+          "name": "submission",
+          "isMut": true,
+          "isSigner": false,
+          "docs": [
+            "Submission PDA for (bounty, solver); closed"
+          ]
+        },
+        {
+          "name": "bounty",
+          "isMut": false,
+          "isSigner": false,
+          "docs": [
+            "The bounty stored in the submission; may no longer exist"
+          ]
+        }
+      ],
+      "args": [],
+      "discriminant": {
+        "type": "u8",
+        "value": 8
+      }
+    }
+  ],
+  "accounts": [
+    {
+      "name": "Bounty",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "discriminator",
+            "type": "u8"
+          },
+          {
+            "name": "version",
+            "type": "u8"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "asset",
+            "type": "u8"
+          },
+          {
+            "name": "boxSide",
+            "type": "u8"
+          },
+          {
+            "name": "maxWinners",
+            "type": "u8"
+          },
+          {
+            "name": "winnersLen",
+            "type": "u8"
+          },
+          {
+            "name": "claimed",
+            "type": "u8"
+          },
+          {
+            "name": "refunded",
+            "type": "u8"
+          },
+          {
+            "name": "mode",
+            "type": "u8"
+          },
+          {
+            "name": "schemes",
+            "type": "u16"
+          },
+          {
+            "name": "creator",
+            "type": "publicKey",
+            "attrs": [
+              "idl-type"
+            ]
+          },
+          {
+            "name": "mint",
+            "type": "publicKey",
+            "attrs": [
+              "idl-type"
+            ]
+          },
+          {
+            "name": "vault",
+            "type": "publicKey",
+            "attrs": [
+              "idl-type"
+            ]
+          },
+          {
+            "name": "id",
+            "type": "u64"
+          },
+          {
+            "name": "prizePerWinner",
+            "type": "u64"
+          },
+          {
+            "name": "createdSlot",
+            "type": "u64"
+          },
+          {
+            "name": "commitDeadline",
+            "type": "i64"
+          },
+          {
+            "name": "revealDeadline",
+            "type": "i64"
+          },
+          {
+            "name": "commitCount",
+            "type": "u32"
+          },
+          {
+            "name": "winners",
+            "type": {
+              "array": [
+                "u32",
+                32
+              ]
+            }
+          },
+          {
+            "name": "cells",
+            "type": {
+              "array": [
+                "u8",
+                256
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "Submission",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "discriminator",
+            "type": "u8"
+          },
+          {
+            "name": "version",
+            "type": "u8"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "state",
+            "type": "u8"
+          },
+          {
+            "name": "bounty",
+            "type": "publicKey",
+            "attrs": [
+              "idl-type"
+            ]
+          },
+          {
+            "name": "solver",
+            "type": "publicKey",
+            "attrs": [
+              "idl-type"
+            ]
+          },
+          {
+            "name": "commitment",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "seq",
+            "type": "u32"
+          },
+          {
+            "name": "bountyCreatedSlot",
+            "type": "u64"
+          }
+        ]
+      }
+    }
+  ],
+  "errors": [
+    {
+      "code": 6000,
+      "name": "UnsupportedVersion",
+      "msg": "An existing account has a layout version this program does not handle"
+    },
+    {
+      "code": 6001,
+      "name": "UnsupportedMode",
+      "msg": "The admission mode or the accepted schemes are not handled here"
+    },
+    {
+      "code": 6002,
+      "name": "InvalidBoard",
+      "msg": "box_side is not 2, 3 or 4, or cells is not box_side^4 bytes"
+    },
+    {
+      "code": 6003,
+      "name": "InvalidGivens",
+      "msg": "A given is above the board side, or a filled value repeats"
+    },
+    {
+      "code": 6004,
+      "name": "InvalidWinnerCount",
+      "msg": "max_winners is not from 1 to 32"
+    },
+    {
+      "code": 6005,
+      "name": "InvalidPrize",
+      "msg": "prize_per_winner is zero"
+    },
+    {
+      "code": 6006,
+      "name": "InvalidSchedule",
+      "msg": "The deadlines break the schedule bounds"
+    },
+    {
+      "code": 6007,
+      "name": "AmountOverflow",
+      "msg": "prize_per_winner times max_winners does not fit in a u64"
+    },
+    {
+      "code": 6008,
+      "name": "WrongAsset",
+      "msg": "The instruction's asset does not match the bounty's asset"
+    },
+    {
+      "code": 6009,
+      "name": "UnsupportedTokenProgram",
+      "msg": "The token program is neither SPL Token nor Token-2022"
+    },
+    {
+      "code": 6010,
+      "name": "UnsupportedMintExtension",
+      "msg": "A Token-2022 mint carries an extension that is not allowed"
+    },
+    {
+      "code": 6011,
+      "name": "VaultMismatch",
+      "msg": "The vault is not the bounty's vault"
+    },
+    {
+      "code": 6012,
+      "name": "DepositMismatch",
+      "msg": "The deposit did not grow the vault balance by exactly the total"
+    },
+    {
+      "code": 6013,
+      "name": "DestinationNotOwned",
+      "msg": "The destination token account does not belong to the payee"
+    },
+    {
+      "code": 6014,
+      "name": "CommitClosed",
+      "msg": "The commit phase is over"
+    },
+    {
+      "code": 6015,
+      "name": "RevealNotOpen",
+      "msg": "The reveal phase has not started"
+    },
+    {
+      "code": 6016,
+      "name": "RevealClosed",
+      "msg": "The reveal phase is over"
+    },
+    {
+      "code": 6017,
+      "name": "ClaimNotOpen",
+      "msg": "This winner cannot be paid before the reveal deadline"
+    },
+    {
+      "code": 6018,
+      "name": "CloseNotAllowed",
+      "msg": "The bounty or submission cannot be closed yet, or ever by this path"
+    },
+    {
+      "code": 6019,
+      "name": "CommitmentMismatch",
+      "msg": "The revealed solution does not hash to the stored commitment"
+    },
+    {
+      "code": 6020,
+      "name": "InvalidSolution",
+      "msg": "The revealed solution is not valid for the board"
+    },
+    {
+      "code": 6021,
+      "name": "AlreadyVerified",
+      "msg": "The submission has already been revealed"
+    },
+    {
+      "code": 6022,
+      "name": "StaleSubmission",
+      "msg": "The submission belongs to an earlier bounty at the same address"
+    },
+    {
+      "code": 6023,
+      "name": "NotAWinner",
+      "msg": "The submission does not hold, or can no longer win, a winner slot"
+    },
+    {
+      "code": 6024,
+      "name": "AccountNotWritable",
+      "msg": "An account that is written was not passed as writable"
+    },
+    {
+      "code": 6025,
+      "name": "InvalidAccountSize",
+      "msg": "A bounty or submission account does not have its exact layout size"
+    },
+    {
+      "code": 6026,
+      "name": "InvalidSolutionLength",
+      "msg": "The revealed solution does not have one byte per cell"
+    },
+    {
+      "code": 6027,
+      "name": "NotVerified",
+      "msg": "The submission has not been revealed, so it cannot be paid"
+    },
+    {
+      "code": 6028,
+      "name": "BountyMismatch",
+      "msg": "The bounty account is not the one the submission belongs to"
+    },
+    {
+      "code": 6029,
+      "name": "DuplicateAccounts",
+      "msg": "Two token accounts that must differ are the same"
+    },
+    {
+      "code": 6030,
+      "name": "MintMismatch",
+      "msg": "The mint is not the bounty's mint"
+    },
+    {
+      "code": 6031,
+      "name": "InvalidVault",
+      "msg": "The vault does not look like a fresh associated token account"
+    }
+  ],
+  "metadata": {
+    "origin": "shank",
+    "address": "Eby5azNebEU1Cpx5vuDmHf54T81soAH5yQL3MMRod18a"
+  }
+}

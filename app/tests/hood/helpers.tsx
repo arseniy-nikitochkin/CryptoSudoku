@@ -1,0 +1,393 @@
+/**
+ * Shared pieces of the "Under the hood" and Proof lab tests (spec 8, 9 App
+ * row): reading the theatre's DOM hooks, a deterministic clock for the lab,
+ * the reduced-motion setting, and real simulated proof runs whose events can
+ * be cut and retimed so the live view is tested at an exact moment.
+ */
+
+import { act } from "@testing-library/react";
+import { expect, vi } from "vitest";
+import {
+  type ChainEvent,
+  createMemorySolutionStore,
+  type SchemeKey,
+  schemeByKey,
+} from "../../src/chain/index.ts";
+import {
+  createSimulatedGateway,
+  type SimulatedGateway,
+} from "../../src/chain/simulated/simulated-gateway.ts";
+import {
+  createActivityState,
+  foldActivity,
+  type OperationView,
+  selectOperations,
+} from "../../src/features/activity/model.ts";
+import { groth16Track } from "../../src/features/hood/tracks/groth16/track.ts";
+import { createInput, puzzle } from "../helpers/sim.ts";
+
+// ---------------------------------------------------------------- DOM hooks
+
+/** The Groth16 stages in the order of spec 8, by the ids the track gives them. */
+export const GROTH16_IDS = groth16Track.stages.map((s) => s.id);
+
+/** `id:status` of every stage of the rail, in order. */
+export function railStatuses(root: ParentNode = document): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const li of root.querySelectorAll<HTMLElement>("li[data-hood-stage]"))
+    out[li.dataset.hoodStage as string] = li.dataset.status as string;
+  return out;
+}
+
+/** The id of the stage the theatre shows now. */
+export function shownStage(root: ParentNode = document): string | null {
+  return root.querySelector<HTMLElement>("[data-hood-stage-view]")?.dataset.hoodStageView ?? null;
+}
+
+/** The status of the stage the theatre shows now. */
+export function shownStatus(root: ParentNode = document): string | null {
+  return root.querySelector<HTMLElement>("[data-hood-stage-view]")?.dataset.status ?? null;
+}
+
+/** The labels of the honesty list of the shown stage, in the words the page uses. */
+export function honestyTexts(root: ParentNode = document): string[] {
+  return [...root.querySelectorAll<HTMLElement>("[data-honesty]")].map(
+    (el) => el.textContent?.trim() ?? "",
+  );
+}
+
+/** The kinds of the honesty labels of the shown stage. */
+export function honestyKinds(root: ParentNode = document): string[] {
+  return [...root.querySelectorAll<HTMLElement>("[data-honesty]")].map(
+    (el) => el.dataset.honesty as string,
+  );
+}
+
+/** The rail's button for a stage, or null when the stage cannot be jumped to. */
+export function railButton(id: string, root: ParentNode = document): HTMLButtonElement | null {
+  return root.querySelector<HTMLButtonElement>(`li[data-hood-stage="${id}"] button`);
+}
+
+/**
+ * The drawing of the stage shown. During a crossfade the previous stage's drawing is kept, hidden
+ * from assistive technology, beside it: this is the one that is not hidden.
+ */
+export function shownSvg(root: ParentNode = document): SVGElement | null {
+  const all = root.querySelectorAll<SVGElement>("[data-hood-stage-view] svg[role=img]");
+  return [...all].find((svg) => svg.closest("[aria-hidden=true]") === null) ?? null;
+}
+
+/** The text equivalent and title of the shown drawing, read the way a screen reader would. */
+export function drawingText(root: ParentNode = document): { title: string; desc: string } | null {
+  const svg = shownSvg(root);
+  if (!svg) return null;
+  const read = (ref: string) =>
+    ref
+      .split(/\s+/)
+      .map((id) => root.ownerDocument?.getElementById(id) ?? document.getElementById(id))
+      .map((el) => el?.textContent ?? "")
+      .join(" | ");
+  const [t = "", d = ""] = (svg.getAttribute("aria-labelledby") ?? "").split(/\s+/);
+  return { title: read(t), desc: read(d) };
+}
+
+/** A control by its accessible name (an `aria-label`). */
+export function control(name: string, root: ParentNode = document): HTMLButtonElement | null {
+  return root.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`);
+}
+
+/** Polls until `check` stops throwing, on real timers, by the wall clock. */
+export async function waitFor(check: () => void | Promise<void>, timeoutMs = 8_000): Promise<void> {
+  const end = Date.now() + timeoutMs;
+  let last: unknown;
+  for (;;) {
+    try {
+      await check();
+      return;
+    } catch (error) {
+      last = error;
+    }
+    if (Date.now() > end) throw last;
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    });
+  }
+}
+
+// ---------------------------------------------------------------- time and motion
+
+/**
+ * Fakes the frame loop only: requestAnimationFrame, its clock and, when asked,
+ * `Date`. Real timers stay real, so lazy chunks and promises still settle.
+ */
+export function fakeFrames(options: { date?: number } = {}): void {
+  vi.useFakeTimers({
+    toFake: [
+      "requestAnimationFrame",
+      "cancelAnimationFrame",
+      "performance",
+      ...(options.date !== undefined ? (["Date"] as const) : []),
+    ],
+  });
+  if (options.date !== undefined) vi.setSystemTime(options.date);
+}
+
+/** Moves the fake frame clock by `ms`, flushing React's updates. */
+export async function advance(ms: number): Promise<void> {
+  await act(async () => {
+    vi.advanceTimersByTime(ms);
+  });
+}
+
+/** Sets the person's reduced-motion preference for the page. */
+export function setReducedMotion(reduce: boolean): void {
+  const matchMedia = (query: string) => ({
+    matches: reduce && /prefers-reduced-motion:\s*reduce/.test(query),
+    media: query,
+    onchange: null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => false,
+  });
+  vi.stubGlobal("matchMedia", matchMedia);
+  window.matchMedia = matchMedia as unknown as typeof window.matchMedia;
+}
+
+// ---------------------------------------------------------------- simulated proof runs
+
+export interface ProofRun {
+  /** Every event of the gateway, retimed to a fixed 40 ms spacing from `BASE`. */
+  readonly events: readonly ChainEvent[];
+  /** The index in `events` where the proof operation's events start. */
+  readonly start: number;
+  readonly scheme: ReturnType<typeof schemeByKey>;
+  readonly bounty: string;
+  readonly board: { boxSide: 2; givens: Uint8Array; solution: Uint8Array };
+  /** What the call rejected with, when it did. */
+  readonly error: unknown;
+}
+
+/** The first timestamp of a retimed run. */
+export const BASE = 1_700_000_000_000;
+/** The spacing of retimed events, in milliseconds. */
+export const SPACING = 40;
+
+export interface ProofRunOptions {
+  /** A wrong solution: one cell repeats a value. */
+  wrong?: boolean;
+  /** The bounty has expired when the proof is sent. */
+  expire?: boolean;
+  /** The same wallet proves twice; the run returned is the second. */
+  again?: boolean;
+}
+
+/**
+ * A real "prove and submit" on a fresh simulated chain, with the stub prover
+ * at a twentieth of its placeholder times. The events are retimed so a test
+ * knows each event's moment exactly.
+ */
+export async function proofRun(
+  key: SchemeKey = "groth16-arkworks",
+  options: ProofRunOptions = {},
+): Promise<ProofRun> {
+  const gw: SimulatedGateway = await createSimulatedGateway({
+    persist: false,
+    bots: false,
+    solutionStore: createMemorySolutionStore(),
+    proverTimeScale: 0.05,
+  });
+  try {
+    gw.simulation.setSpeed(16);
+    const raw: ChainEvent[] = [];
+    gw.subscribe((e) => raw.push(e));
+    const creator = await gw.simulation.addDemoSigner("creator");
+    const solver = await gw.simulation.addDemoSigner("solver");
+    const scheme = schemeByKey(key);
+    const p = puzzle(2, 9);
+    const made = await gw.createBounty(
+      createInput(p, {
+        mode: "proof",
+        schemes: [scheme.id],
+        winners: 2,
+        schedule: { expiresIn: 3_600 },
+      }),
+      { signer: creator },
+    );
+    if (options.again) {
+      await gw.proveAndSubmit(
+        { bounty: made.bounty, solution: p.solution, scheme: scheme.id },
+        { signer: solver },
+      );
+    }
+    if (options.expire) await gw.simulation.jumpTo(made.bounty, "expiry");
+    const solution = options.wrong ? wrongOf(p.solution, p.givens) : p.solution;
+    const startedAt = raw.length;
+    let error: unknown = null;
+    await gw
+      .proveAndSubmit({ bounty: made.bounty, solution, scheme: scheme.id }, { signer: solver })
+      .catch((e: unknown) => {
+        error = e;
+      });
+    const events = raw.map((e, i) => ({ ...e, at: BASE + i * SPACING }));
+    const start = events.findIndex(
+      (e, i) =>
+        i >= startedAt && e.type === "operation.started" && e.operation.kind === "prove-and-submit",
+    );
+    return {
+      events,
+      start,
+      scheme,
+      bounty: made.bounty,
+      board: { boxSide: 2, givens: p.givens, solution },
+      error,
+    };
+  } finally {
+    gw.dispose();
+  }
+}
+
+/** A board that repeats a value: the first empty cell takes the value of the cell after it. */
+function wrongOf(solution: Uint8Array, givens: Uint8Array): Uint8Array {
+  const out = solution.slice();
+  const cell = givens.findIndex((g, i) => g === 0 && (out[i + 1] ?? 0) !== out[i]);
+  out[cell] = out[cell + 1] as number;
+  return out;
+}
+
+/** The last prove-and-submit operation of an event list. */
+export function lastProveOp(events: readonly ChainEvent[]): OperationView {
+  const state = foldActivity(createActivityState(), events);
+  const op = selectOperations(state, (o) => o.kind === "prove-and-submit")[0];
+  if (!op) throw new Error("no proof operation in the events");
+  return op;
+}
+
+/** The events up to and including the first one `match` accepts, from the run's start. */
+export function through(
+  run: ProofRun,
+  match: (e: ChainEvent, index: number) => boolean,
+): ChainEvent[] {
+  const at = run.events.findIndex((e, i) => i >= run.start && match(e, i));
+  if (at < 0) throw new Error("no event matches");
+  return run.events.slice(0, at + 1);
+}
+
+/** The first event of a stage, and its finish. */
+export const stepStarted =
+  (step: string) =>
+  (e: ChainEvent): boolean =>
+    e.type === "step.started" && e.step === step;
+export const stepFinished =
+  (step: string) =>
+  (e: ChainEvent): boolean =>
+    e.type === "step.finished" && e.step === step;
+
+/** Adds a progress report of `step` at `fraction`, at the moment of the last event. */
+export function withProgress(
+  events: readonly ChainEvent[],
+  step: string,
+  fraction: number,
+): ChainEvent[] {
+  const last = events[events.length - 1] as ChainEvent;
+  const started = [...events].reverse().find((e) => e.type === "step.started" && e.step === step);
+  if (started?.type !== "step.started") throw new Error(`${step} has not started`);
+  return [
+    ...events,
+    {
+      type: "step.progress",
+      seq: last.seq + 1,
+      at: last.at,
+      slot: last.slot,
+      unixTimestamp: last.unixTimestamp,
+      operationId: started.operationId,
+      simulated: true,
+      stepId: started.stepId,
+      step: started.step,
+      fraction,
+    },
+  ];
+}
+
+// ---------------------------------------------------------------- recording a live run
+
+/** What the page showed at one moment, and what the chain had said by then. */
+export interface Snapshot {
+  readonly stages: Record<string, string>;
+  readonly waiting: boolean;
+  readonly events: ReadonlySet<string>;
+}
+
+/**
+ * Records the rail of the theatre at every change to the page, with the
+ * gateway's events seen so far. `eventsOf` gives the names of the events the
+ * chain has emitted.
+ */
+export function record(eventsOf: () => ReadonlySet<string>) {
+  const snaps: Snapshot[] = [];
+  const take = () => {
+    if (!document.querySelector("[data-hood-mode=live] li[data-hood-stage]")) return;
+    const stages = railStatuses();
+    const last = snaps.at(-1);
+    const waiting = document.querySelector("[data-hood-waiting]") !== null;
+    if (last && JSON.stringify(last.stages) === JSON.stringify(stages) && last.waiting === waiting)
+      return;
+    snaps.push({ stages, waiting, events: new Set(eventsOf()) });
+  };
+  const observer = new MutationObserver(take);
+  observer.observe(document.body, {
+    subtree: true,
+    childList: true,
+    attributes: true,
+    attributeFilter: ["data-status"],
+  });
+  take();
+  return { snaps, stop: () => observer.disconnect() };
+}
+
+/** The checks that make a run's stages "follow" the stub's: held at every snapshot. */
+export function expectFollowsTheRun(snaps: readonly Snapshot[], withEvents = true) {
+  expect(snaps.length).toBeGreaterThan(3);
+  // Without the chain's events in reach (the walkthrough keeps its own), only the order is held.
+  const started = (e: Snapshot, name: string) => !withEvents || e.events.has(name);
+  for (const s of snaps) {
+    const at = (id: string) => s.stages[id] ?? "upcoming";
+    const begun = (id: string) => at(id) !== "upcoming";
+    // The first prover stage follows the stub's loading and witness stages.
+    if (begun("witness")) expect(started(s, "step.started:load-prover")).toBe(true);
+    if (at("witness") === "done") expect(started(s, "step.finished:compute-witness")).toBe(true);
+    // The others divide its proving stage: they wait for it, and for the witness.
+    for (const id of ["constraints", "polynomials"]) {
+      if (begun(id)) {
+        expect(at("witness"), `${id} before the witness is done`).toBe("done");
+        expect(started(s, "step.started:prove")).toBe(true);
+      }
+    }
+    if (begun("polynomials")) expect(at("constraints")).not.toBe("upcoming");
+    if (at("constraints") === "active") expect(at("polynomials")).toBe("upcoming");
+    // The proof's stage follows serialising.
+    if (begun("proof")) {
+      expect(at("polynomials")).toBe("done");
+      expect(started(s, "step.started:serialise")).toBe(true);
+    }
+    if (begun("delivery")) expect(at("proof")).toBe("done");
+    // The verifier's stages play after the delivery; the verdict after them and after the result.
+    if (begun("public-inputs")) expect(at("delivery")).toBe("done");
+    if (begun("pairing")) expect(at("public-inputs")).toBe("done");
+    if (begun("verdict")) {
+      expect(at("pairing")).toBe("done");
+      expect(started(s, "tx.processed")).toBe(true);
+    }
+  }
+  // Every stage was drawn, in order of the stages.
+  const firstSeen = GROTH16_IDS.map((id) =>
+    snaps.findIndex((s) => (s.stages[id] ?? "upcoming") !== "upcoming"),
+  );
+  expect(
+    firstSeen.every((i) => i >= 0),
+    `every stage was shown: ${firstSeen}`,
+  ).toBe(true);
+  expect([...firstSeen].sort((a, b) => a - b)).toEqual(firstSeen);
+  expect(snaps.at(-1)?.stages.verdict).toBe("done");
+}

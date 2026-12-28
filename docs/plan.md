@@ -13,7 +13,7 @@ The work has two phases. Phase 1 ships commit-reveal. Phase 2 adds zero-knowledg
 | Path | Content | Milestone |
 | --- | --- | --- |
 | `Cargo.toml`, `rust-toolchain.toml`, `package.json`, `pnpm-workspace.yaml` | Cargo and pnpm workspaces, pinned toolchain | M0 |
-| `.github/workflows/` | CI: format, lint, build, tests, generated-code drift | M0, extended by each milestone |
+| `.github/workflows/` | CI: format, lint, build, tests, generated-code drift; the web app's checks and its deploy | M0, extended by each milestone |
 | `CLAUDE.md`, `REVIEW.md`, `.claude/agents/` | Rules and roles for AI agents, and the review checklist | M0 |
 | `crates/sudoku-core/` | Board and solution checks, `no_std` | M1 |
 | `program/src/` | Entrypoint, dispatch, account layouts, errors | M2 |
@@ -23,7 +23,7 @@ The work has two phases. Phase 1 ships commit-reveal. Phase 2 adds zero-knowledg
 | `idl/`, `clients/js/`, `clients/rust/` | Generated IDL and clients, committed | M6 |
 | `sdk/ts/`, `sdk/rust/` | Hand-written SDKs | M7 |
 | `cli/` | Rust CLI with the `e2e` scenario | M8 |
-| `app/` | Web app | M9 |
+| `app/` | Web app: TanStack Start, and `wrangler.jsonc` for the Cloudflare Worker that renders it | M9 |
 | `README.md` | Build, test and deploy instructions | M0, completed in M10 |
 | `docs/spec.md` | Change log (16), limitations and pre-mainnet list (14) | Throughout, completed in M10 |
 | `circuits/`, `program/src/admission/proof/`, `sdk/*/provers/` | Phase 2: circuits and setup scripts, proof admission, prover modules. Paths are a sketch until M12 | M11 to M17 |
@@ -208,9 +208,9 @@ sudokuBounty({                           // registration
 | `settlement/` and `admission/` modules; `mode` and `schemes` in the Bounty; the zero check at creation; `validate_create` for mode 0 | 1 | M2 |
 | Shared settlement routines; the mode checks of 5.3; `winners_final` for mode 0 | 1 | M3, M4 |
 | `AdmissionMethod` in both SDKs with commit-reveal as its only implementation; listings filtered by mode | 1 | M7 |
-| The app reads the mode and leaves out bounties it cannot handle | 1 | M9 |
+| On devnet the app reads the mode and leaves out bounties it cannot handle; on the simulation it shows the proof-mode preview of spec section 8 | 1 | M9 |
 | `submit_proof_*`, the scheme table, the Groth16 verifier, the winner record and the instruction that closes it, the hooks of mode 1 | 2 | M13 |
-| `SolutionProver`, `solve`, the first prover module, the scheme menu | 2 | M14 |
+| `SolutionProver`, `solve`, the first prover module, the scheme menu wired to the SDK | 2 | M14 |
 | Groth16 with Circom, Noir and gnark: one row and one prover module each | 2 | M15 |
 | PLONK: one row, one prover module, one verifier | 2 | M16 |
 | Plonky3 STARK: prover module, verifier, the chunked path and its own encoding, as a time-boxed experiment | 2 | M17 |
@@ -228,12 +228,14 @@ Each milestone names its proof. A milestone is done when the proof exists in the
 | M2 | Program skeleton with the `settlement/` and `admission/` modules, account layouts (5.1), errors (5.7), `create_bounty_sol`. The developer creates the program keypair, kept outside the repository; its address is the program id from here on | Mollusk: the success path and one failing test per check, each asserting its error code, including non-zero `mode` and `schemes` |
 | M3 | SOL path complete: `commit`, `reveal`, `claim_sol`, `close_bounty_sol`, `close_submission`, with the mode checks of 5.3 | Mollusk per instruction. LiteSVM lifecycles with a moved clock. Attack tests for every threat-model row that needs no token. `close_submission` succeeds for a `Committed` submission, and when its Bounty is gone or was re-created, whatever the mode at that address |
 | M4 | Token path: `create_bounty_token`, `claim_token`, `close_bounty_token`, and the mint rules (5.6) | The token matrix of section 9, and the remaining attack rows |
-| M5 | Security pass and measurements | Each negative test asserts its specific error. A mutation pass: each check in the program is removed in turn and the suite rerun, and at least one test fails each time. A table mapping each checklist item (9) and each threat-model row (6) to its tests; the client side of rows 3 and 20 is marked as covered in M7. A compute report per instruction and board size, and the largest transactions shown to fit (5.8). A fresh-context red-team report with every finding fixed or listed |
+| M5 | Security pass and measurements | Each negative test asserts its specific error. A mutation pass: each check in the program is removed in turn and the suite rerun, and at least one test fails each time. A table mapping each checklist item (9) and each threat-model row (6) to its tests; the client side of rows 3 and 20 is marked as covered in M7, and rows 29 and 30 as covered by app tests in M9. A compute report per instruction and board size, and the largest transactions shown to fit (5.8). A fresh-context red-team report with every finding fixed or listed |
 | M6 | IDL from Shank annotations, and Codama clients in TypeScript and Rust (7.1) | Clients committed. CI fails when regeneration changes them. Every instruction is sent through both generated clients against LiteSVM, and both account types are decoded by both clients |
-| M7 | TypeScript SDK and Rust SDK (7), including the mode seam, the TypeScript port of the board checks, and a Rust client built over a transport with RPC and LiteSVM implementations | SDK tests on LiteSVM for every action. One test per principle of 7.2, with the chain's clock and recent fees mocked; this covers the client side of threat rows 3 and 20. Both SDKs produce the same commitment and the same check results for shared vectors. A listing leaves out a bounty whose mode is not 0. The largest transactions, with the SDK's compute-budget instructions, fit in 1,232 bytes. The first-time-user findings are fixed or listed |
+| M7 | TypeScript SDK and Rust SDK (7), including the mode seam, the TypeScript port of the board checks, and a Rust client built over a transport with RPC and LiteSVM implementations | SDK tests on LiteSVM for every action. One test per principle of 7.2, with the chain's clock, recent fees, block heights and signature statuses mocked; this covers the client side of threat rows 3 and 20. Both SDKs produce the same commitment and the same check results for shared vectors. A listing leaves out a bounty whose mode is not 0. The largest transactions, with the SDK's compute-budget instructions, fit in 1,232 bytes. The first-time-user findings are fixed or listed |
 | M8 | Devnet deployment and the on-chain IDL, both done by the developer. CLI with `e2e` (7.4, 10) | The program id and deploy transaction. The IDL readable in an explorer. The `e2e` transaction signatures for SOL, SPL Token and Token-2022 |
-| M9 | Web app, publicly hosted (8) | A public URL. A manual walkthrough with a real wallet on devnet, recorded step by step, covering every screen, action and warning of section 8, including paying an unpaid winner and recovering rent |
-| M10 | README, limitations and pre-mainnet list (14), change log (16). A red team of the client side | A fresh-context verifier builds and runs the tests from a clean clone using only the README, and follows its deploy steps against a local validator with a fresh program keypair. The developer follows the devnet, IDL and hosting steps. A fresh-context red team of the SDKs, the CLI and the app against the threat rows that depend on clients (3, 20, 21) and the warnings of section 8, with every finding fixed or listed |
+| M9 | Web app, publicly hosted (8) | A public `workers.dev` URL, deployed by CI. The app tests of spec section 9 pass in CI. A manual walkthrough with a real wallet on devnet, recorded step by step, covering every screen, action and warning of section 8, including paying an unpaid winner and recovering rent, with board input by keyboard, mouse and phone touch, and the auto-fill. A recorded pass on the simulation for the proof-mode preview, the simulated marking and the network switch. M9 is built on the simulation first and closes only after M8 |
+| M10 | README, limitations and pre-mainnet list (14), change log (16). A red team of the client side | A fresh-context verifier builds and runs the tests from a clean clone using only the README, and follows its deploy steps against a local validator with a fresh program keypair. The developer follows the devnet, IDL and hosting steps. A fresh-context red team of the SDKs, the CLI and the app against the threat rows that depend on clients (3, 20, 21, 29, 30) and the warnings of section 8, including the app's Worker and its CI deploy, with every finding fixed or listed |
+
+**In progress elsewhere.** M9 is being built on branch `web-app`, in the worktree `.claude/worktrees/web-app`, from 2026-12-23, ahead of M6 to M8. Until the SDK and the devnet program exist, its chain actions run against the in-browser simulation of spec section 8; they are then wired to the SDK, and the walkthrough of M9 is done on devnet.
 
 ### 3.2 Phase 2: proof schemes
 
@@ -263,11 +265,12 @@ Fable 5.2, Opus 5.5, Sonnet 5.5 and Haiku 5.5 are Claude models. Fable orchestra
 | `sudoku-core` and its unit tests | Developer | Opus 5.5 | Fable |
 | Program skeleton, account state, `create_bounty_sol` | Developer | Opus 5.5, security pass | Fable |
 | Remaining instructions, token path, mint rules | Opus 5.5 | Fable, against the checklist and the spec | Developer |
-| Tests and measurements: property tests for `sudoku-core`, Mollusk, LiteSVM, attacks, the mutation pass, SDK tests, shared vectors, CLI tests, the checklist-to-test table, the compute report | Sonnet 5.5, from the spec only | Opus 5.5, coverage against the threat model | Fable |
+| Tests and measurements: property tests for `sudoku-core`, Mollusk, LiteSVM, attacks, the mutation pass, SDK tests, shared vectors, CLI tests, app tests, the checklist-to-test table, the compute report | Sonnet 5.5, from the spec only, an instance that did not write the code | Opus 5.5, coverage against the threat model | Fable |
 | IDL and client generation | Sonnet 5.5 | Opus 5.5 on the configuration. Drift is caught by a CI step | Fable |
 | TypeScript SDK, Rust SDK | Sonnet 5.5 | Opus 5.5. Haiku 5.5 as a first-time user, advisory only | Fable |
 | CLI and `e2e` | Sonnet 5.5 | Opus 5.5 on the code. A Sonnet 5.5 verifier with fresh context runs it and reports | Developer, who runs it on devnet |
-| Web app | Sonnet 5.5 | Opus 5.5 | Developer, manual walkthrough |
+| Web app | Opus 5.5 for the scaffold and design, the architecture, the board input, the simulation, solution storage, the chain visualization, the proof-mode preview, the warnings of spec section 8, the devnet preview, the devnet demo key and the adapter over the SDK. Sonnet 5.5 for the CI checks and deploy, and the remaining screens | Opus 5.5 on the parts Sonnet writes and Sonnet 5.5 on the parts Opus writes, both with fresh context. Fable 5.2 also reviews solution storage, the warnings, the devnet demo key and the adapter over the SDK | Developer, manual walkthrough |
+| Cloudflare account, API token and deploy secrets | Developer | none | none |
 | Scaffold, CI, lint, README | Sonnet 5.5 | Opus 5.5 on the code. A Sonnet 5.5 verifier with fresh context does a clean-clone build | Fable |
 | `CLAUDE.md`, `REVIEW.md`, agent definitions | Fable 5.2 | Opus 5.5 | Developer |
 | Devnet deploy, on-chain IDL, upgrade authority, program keypair | Developer | Fable, read-only check of the on-chain result | none |
@@ -284,7 +287,7 @@ Fable 5.2, Opus 5.5, Sonnet 5.5 and Haiku 5.5 are Claude models. Fable orchestra
 | Proof-mode program code: `submit_proof_*`, the winner record and its close, verifier wiring, the chunked path | Opus 5.5 | Fable, against the spec | Developer |
 | Circuits for 9x9 and 16x16, and for other toolchains | Opus 5.5, modelled on the first circuit | Fable, with the adversarial-witness tests and the static analysis of M13 and M15 | Developer |
 | Phase 2 tests, including the shared scheme tests and the adversarial-witness tests | Sonnet 5.5, from the spec only | Opus 5.5 | Fable |
-| Provers in both SDKs, scheme menu in the app | Opus 5.5 | Fable | Developer, manual walkthrough |
+| Provers in both SDKs, scheme menu in the app (a preview on the simulation exists from M9) | Opus 5.5 | Fable | Developer, manual walkthrough |
 | Devnet test keys for Groth16 | A script in the repository, written by Opus 5.5 and run by an agent | Fable checks the insecure-setup marker in the program binary (15.6) | Developer |
 
 Devnet test keys come from a setup that is insecure by design and marked so in the program, so no secret is at stake and an agent may run it. The rule on keys in plan section 5 concerns keys with funds or upgrade authority.
@@ -299,7 +302,7 @@ Devnet test keys come from a setup that is insecure by design and marked so in t
 - Nothing merges until the developer can explain it.
 - A deviation from the spec is made in the spec first, then in the code.
 - Parallel agents work in separate git worktrees, at most three at a time.
-- Agents hold only a throwaway devnet key. The developer runs deploys and holds the program keypair and the upgrade authority.
+- Agents hold only a throwaway devnet key. The developer runs program deploys and holds the program keypair and the upgrade authority. The web app is deployed only by CI (spec 10).
 - Haiku never writes or approves repository content. Its first-time-user report is advisory: others fix or list its findings, and the report is not committed.
 
 ## 6. Review policy
@@ -318,11 +321,12 @@ Every change to the spec during the build, whether it comes from a reviewer or f
 | Library versions move fast (4.2), and Pinocchio renamed core types recently | Examples and model knowledge are out of date | Versions are pinned in lockfiles. The documentation of the pinned version is read before a new API is used |
 | The Shank to Codama path may not describe the hand-written account layouts exactly (13.7) | Generated clients encode or decode wrongly | M6's proof sends every instruction through both clients. Fallback: Codama's Rust macros |
 | Some rejected Token-2022 extensions may not be creatable with the token programs bundled in the test runtimes | Rows of the token matrix cannot be tested | Hand-built mint account bytes as fixtures |
-| No review gate | A reviewer's decision forces rework. Most decisions stay inside one admission module. Removing the mode fields (12.9) or putting proofs first (13.1) would change the account layout, the IDL, both SDKs and the app | Such a decision is taken before M6 where possible, while only the program depends on the layout |
+| No review gate | A reviewer's decision forces rework. Most decisions stay inside one admission module. Removing the mode fields (12.9) or putting proofs first (13.1) would change the account layout, the IDL, both SDKs and the app | Such a decision is taken before M6 where possible, while only the program and the app's simulation depend on the layout |
 | Hand-written parts set the pace of M1, M2 and M11 | Later milestones wait | Work that does not depend on them is prepared in parallel: tests from the spec, CI, client generation setup |
 | Accounts are read in place with `unsafe` (5.1) | A wrong length or cast corrupts state | Each `unsafe` block carries a written soundness argument and a test at its length boundary (9) |
 | Agent-written code that the developer cannot explain | The brief's goal is missed | The explain-back rule in plan section 5, and the hand-written core parts |
-| Public devnet RPC and airdrop limits | `e2e` and the app's listing fail now and then | The RPC endpoint is configurable. A provider is chosen at M8 (13.8) |
+| Public devnet RPC limits. Its `requestAirdrop` answers HTTP 410, "The RPC faucet is closed on this cluster" (seen 2026-12-25), and no faucet of the proof-of-work program `PoWSNH2hEZogtCg1Zgm51FnkmJperzYDgPK4fvs8taL` with a useful reward held SOL that day | `e2e` wallets cannot be funded by airdrop from the public endpoint; `e2e` and the app's listing fail now and then | The RPC endpoint is configurable. A provider is chosen at M8 (13.8). Wallets are funded by the developer, from https://faucet.solana.com or by a transfer from a devnet account the developer holds |
+| The web app is built before the SDK and the devnet program | Its screens may not match what the SDK returns | Chain actions go through one interface in the app. The simulation implements it from the spec, and an adapter over the SDK replaces it once M7 and M8 land. The M9 walkthrough is done on devnet, not on the simulation |
 | Phase 2 adds total and silent failure modes (15.8) | A flawed circuit or key loses every pool that accepts it | Devnet only. M12 before code. Adversarial-witness and shared scheme tests per scheme. A time box for M17 |
 
 ## 8. Proof
@@ -335,7 +339,7 @@ What counts as done, per deliverable of the brief.
 | Devnet deployment | The program id, the deploy transaction, and the IDL readable in an explorer (M8) |
 | TypeScript SDK and Rust SDK | SDK tests, the per-principle tests, and the first-time-user findings fixed or listed (M7) |
 | Script or CLI | `e2e` transaction signatures for SOL, SPL Token and Token-2022 (M8) |
-| Web app | A public URL and the recorded walkthrough (M9) |
+| Web app | A public `workers.dev` URL deployed by CI, the app tests, and the recorded walkthroughs (M9) |
 | README | The clean-clone verifier's report (M10) |
 | Updated design doc | The change log in `spec.md`, section 16 (M10) |
 | Limitations list | Section 14 of `spec.md`, updated (M10) |
