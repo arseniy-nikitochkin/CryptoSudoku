@@ -443,7 +443,7 @@ export type SolverNextAction =
       readonly kind: "close-submission";
       readonly reason: "missed-reveal" | "cannot-win" | "not-a-winner" | "stale" | "winner-record";
     }
-  /** Proof mode: prove and submit with one of the accepted schemes. Provisional. */
+  /** Proof mode: prove and submit with the bounty's scheme. Provisional. */
   | {
       readonly kind: "prove";
       readonly closesAt: number;

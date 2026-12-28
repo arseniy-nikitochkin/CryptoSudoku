@@ -9,13 +9,18 @@ import { bezierPath, easeOut, n2, span, wire } from "./geometry.ts";
 import {
   CheckMark,
   CrossMark,
+  capital,
   DrawPath,
   Eyebrow,
   Label,
   Para,
   STARK,
   StarkSvg,
+  textAt,
+  textWidth,
   useNarrow,
+  usePanelScale,
+  wrapText,
   wrapWords,
   X0,
   X1,
@@ -41,17 +46,20 @@ export function describeFinalTransaction(props: StarkDrawingProps): string {
   return `${head} Its state: ${props.live?.finish ?? "pending"}.`;
 }
 
+/** The drawing's one region, which a narrow drawing scales up. */
+const FINISH_BOX = [16, 18, X0 + 298, 296] as const;
+
 export function FinalTransactionDrawing(props: StarkDrawingProps) {
   const { run, frame, live } = props;
   const p = shownProgress(props);
   const reached = finalReached(props);
   const mode = reached ? "drawn" : "not-reached";
-  const tag = !reached ? undefined : run ? "drawn, not sent" : "drawn";
+  const tag = !reached ? undefined : run ? "Drawn, not sent" : "Drawn";
   const wallet = walletOf(props);
   const card = easeOut(span(p, 0, 0.2));
   const record = span(p, 0.25, 0.55);
   const pay = span(p, 0.5, 0.85);
-  const state = run ? (p >= 1 ? "drawn" : "") : (live?.finish ?? "pending");
+  const state = capital(run ? (p >= 1 ? "drawn" : "") : (live?.finish ?? "pending"));
   const failed = !run && live?.finish === "failed";
 
   // Narrow: the boxes come closer, so the drawing stacks as one panel scaled up.
@@ -61,6 +69,26 @@ export function FinalTransactionDrawing(props: StarkDrawingProps) {
   const boxX = narrow ? 200 : 330;
   const winners: readonly [number, number] = [boxX, 92];
   const solver: readonly [number, number] = [boxX, 206];
+  // The card and the boxes are sized from their lines at the size those render:
+  // the drawing's when it is wide, its stacked panel's when it is narrow.
+  const scale = usePanelScale(FINISH_BOX);
+  const txSize = textAt(9.5, scale);
+  const statusSize = textAt(9, scale);
+  const noteSize = textAt(9.5, scale);
+  const titleSize = textAt(11.5, scale);
+  const txLines = ["Proof verified in 8 steps", "Reads the buffer's result"];
+  const status = run ? "Drawn, not sent" : state;
+  const cardW = Math.max(
+    140,
+    28 +
+      Math.max(
+        textWidth("finish", titleSize),
+        ...txLines.map((l) => textWidth(l, txSize)),
+        textWidth(status, statusSize, { mono: true }),
+      ),
+  );
+  const shareLines = wrapText("The share, from the vault", noteSize, right - boxX - 24);
+  const solverH = Math.max(52, 37 + (shareLines.length - 1) * noteSize * 1.25 + 0.4 * noteSize + 8);
 
   const body = (
     <g>
@@ -68,13 +96,13 @@ export function FinalTransactionDrawing(props: StarkDrawingProps) {
         Final transaction
       </Eyebrow>
       <Label x={X0} y={48} size={9.5} className="fill-ink-muted">
-        records the winner and pays the share
+        Records the winner and pays the share
       </Label>
       <g opacity={card < 1 ? n2(card) : undefined}>
         <rect
           x={X0}
           y={tx[1] - 40}
-          width={140}
+          width={n2(cardW)}
           height={80}
           rx={10}
           strokeWidth={1.2}
@@ -83,24 +111,29 @@ export function FinalTransactionDrawing(props: StarkDrawingProps) {
         <Label x={X0 + 14} y={tx[1] - 18} size={11.5} className="fill-ink" weight="medium">
           finish
         </Label>
-        <Label x={X0 + 14} y={tx[1] - 2} size={9.5} className="fill-ink-muted">
-          proof verified in 8 steps
-        </Label>
-        <Label x={X0 + 14} y={tx[1] + 13} size={9.5} className="fill-ink-muted">
-          reads the buffer's result
-        </Label>
+        {txLines.map((line, k) => (
+          <Label
+            key={line}
+            x={X0 + 14}
+            y={tx[1] - 2 + k * 15}
+            size={9.5}
+            className="fill-ink-muted"
+          >
+            {line}
+          </Label>
+        ))}
         <Label x={X0 + 14} y={tx[1] + 30} size={9} className="fill-ink-faint" mono>
-          {run ? "drawn, not sent" : state}
+          {status}
         </Label>
       </g>
       <DrawPath
-        d={bezierPath(wire([X0 + 140, tx[1] - 12], [winners[0] - 8, winners[1]], 0.5))}
+        d={bezierPath(wire([X0 + cardW, tx[1] - 12], [winners[0] - 8, winners[1]], 0.5))}
         t={record}
         strokeWidth={1.1}
         className={STARK.stroke}
       />
       <DrawPath
-        d={bezierPath(wire([X0 + 140, tx[1] + 12], [solver[0] - 8, solver[1]], 0.5))}
+        d={bezierPath(wire([X0 + cardW, tx[1] + 12], [solver[0] - 8, solver[1]], 0.5))}
         t={pay}
         strokeWidth={1.1}
         className={STARK.stroke}
@@ -133,7 +166,7 @@ export function FinalTransactionDrawing(props: StarkDrawingProps) {
           x={solver[0]}
           y={solver[1] - 26}
           width={right - solver[0]}
-          height={52}
+          height={n2(solverH)}
           rx={8}
           strokeWidth={1}
           className="fill-surface stroke-line-strong"
@@ -147,20 +180,17 @@ export function FinalTransactionDrawing(props: StarkDrawingProps) {
         >
           Solver's wallet
         </Label>
-        {narrow ? (
-          <g>
-            <Label x={solver[0] + 12} y={solver[1] + 9} size={9.5} className="fill-ink-muted">
-              the share,
-            </Label>
-            <Label x={solver[0] + 12} y={solver[1] + 21} size={9.5} className="fill-ink-muted">
-              from the vault
-            </Label>
-          </g>
-        ) : (
-          <Label x={solver[0] + 12} y={solver[1] + 11} size={9.5} className="fill-ink-muted">
-            the share, from the vault
+        {shareLines.map((line, k) => (
+          <Label
+            key={line}
+            x={solver[0] + 12}
+            y={solver[1] + 11 + k * noteSize * 1.25}
+            size={9.5}
+            className="fill-ink-muted"
+          >
+            {line}
           </Label>
-        )}
+        ))}
       </g>
       {reached ? (
         <Para x={X0} y={272} width={right - X0} size={9.5}>
@@ -181,7 +211,7 @@ export function FinalTransactionDrawing(props: StarkDrawingProps) {
       mode={mode}
       tag={tag}
       reason="Not reached: the proof was not accepted."
-      panels={[{ key: "finish", box: [16, 18, X0 + 298, 296], node: body }]}
+      panels={[{ key: "finish", box: FINISH_BOX, node: body }]}
     >
       {body}
     </StarkSvg>
@@ -251,7 +281,7 @@ export function VerdictDrawing(props: StarkDrawingProps) {
       title={STARK_TITLES.verdict}
       desc={describeVerdict(props)}
       mode={run ? "computed" : "drawn"}
-      tag={run ? "toy proof" : "live run"}
+      tag={run ? "Toy proof" : "Live run"}
     >
       <Eyebrow x={X0} y={30}>
         Verdict

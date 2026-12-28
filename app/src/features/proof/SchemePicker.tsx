@@ -1,8 +1,9 @@
+import { useId } from "react";
 import { type ProofSystem, SCHEMES, type SchemeInfo } from "../../chain/index.ts";
 import { cn } from "../../lib/cn.ts";
 import type { BoxSide } from "../../sudoku/index.ts";
 import { Badge, PROOF_SYSTEM_LABELS, toneClasses } from "../../ui/Badge.tsx";
-import { CheckboxChip } from "../../ui/CheckboxChip.tsx";
+import { RadioChip } from "../../ui/CheckboxChip.tsx";
 import { deliveryText, figureRows } from "./figures.ts";
 
 const SYSTEMS: readonly ProofSystem[] = ["groth16", "plonk", "stark"];
@@ -24,35 +25,28 @@ function systemLine(schemes: readonly SchemeInfo[]): string {
 
 /** Props of {@link SchemePicker}. */
 export type SchemePickerProps = {
-  /** Ticked scheme ids. */
-  value: readonly number[];
-  onChange: (ids: number[]) => void;
+  /** The chosen scheme id, or null before a choice. */
+  value: number | null;
+  onChange: (id: number) => void;
   /** The board size, to leave out schemes the preview does not offer for it. */
   boxSide?: BoxSide | null;
   className?: string;
 };
 
 /**
- * The creator's accepted schemes in proof mode (spec 8, 15.2): a chip per
- * scheme, grouped by proof system in its tint. Each shows the stub's
- * placeholder figures, labelled as placeholders, next to the spec's
- * estimates, labelled with their source. Ticking several shows the
- * weakest-link rule of 15.2.
+ * The bounty's one proof scheme in proof mode (spec 8, 15.2): radio buttons
+ * drawn as chips, grouped by proof system in its tint, all in one group.
+ * Each shows the stub's placeholder figures, labelled as placeholders, next
+ * to the spec's estimates, labelled with their source.
  */
 export function SchemePicker({ value, onChange, boxSide = null, className }: SchemePickerProps) {
-  const chosen = new Set(value);
-  const toggle = (id: number, on: boolean) => {
-    const next = new Set(chosen);
-    if (on) next.add(id);
-    else next.delete(id);
-    onChange(SCHEMES.filter((s) => next.has(s.id)).map((s) => s.id));
-  };
+  const name = useId();
   return (
     <fieldset
       className={cn("@container/schemes flex min-w-0 flex-col gap-6", className)}
-      data-selected={value.join(",")}
+      data-selected={value ?? ""}
     >
-      <legend className="sr-only">Accepted proof schemes</legend>
+      <legend className="sr-only">Proof scheme</legend>
       <p className="flex flex-wrap items-center gap-2 text-ink-muted text-xs">
         <Badge appearance="outline" className="h-5 px-2 text-2xs">
           Preview
@@ -86,8 +80,9 @@ export function SchemePicker({ value, onChange, boxSide = null, className }: Sch
                 <SchemeOption
                   key={scheme.key}
                   scheme={scheme}
-                  checked={chosen.has(scheme.id)}
-                  onChange={(on) => toggle(scheme.id, on)}
+                  name={name}
+                  checked={value === scheme.id}
+                  onSelect={() => onChange(scheme.id)}
                   boxSide={boxSide}
                 />
               ))}
@@ -95,43 +90,29 @@ export function SchemePicker({ value, onChange, boxSide = null, className }: Sch
           </section>
         );
       })}
-      {/* Both notes share one cell and cross-fade, so the form below never moves. */}
-      <div className="grid">
-        <p
-          data-note="weakest-link"
-          aria-hidden={value.length <= 1}
-          className={cn(
-            "col-start-1 row-start-1 rounded-md bg-sunken px-3 py-2 text-ink-muted text-xs transition-opacity duration-(--dur-gentle)",
-            value.length > 1 ? "opacity-100" : "opacity-0",
-          )}
-        >
-          A bounty that accepts several schemes is as safe as the least safe of them (15.2). Several
-          suit devnet, to compare them side by side; with real funds the proposal is one.
+      <p className="text-ink-muted text-xs">
+        A bounty accepts one scheme (15.2). To compare schemes, create a bounty for each.
+      </p>
+      {value === null ? (
+        <p data-note="none-chosen" className="text-ink-muted text-xs animate-enter">
+          Choose a scheme.
         </p>
-        <p
-          data-note="none-ticked"
-          aria-hidden={value.length !== 0}
-          className={cn(
-            "col-start-1 row-start-1 px-3 py-2 text-ink-muted text-xs transition-opacity duration-(--dur-gentle)",
-            value.length === 0 ? "opacity-100" : "opacity-0",
-          )}
-        >
-          Tick at least one scheme.
-        </p>
-      </div>
+      ) : null}
     </fieldset>
   );
 }
 
 function SchemeOption({
   scheme,
+  name,
   checked,
-  onChange,
+  onSelect,
   boxSide,
 }: {
   scheme: SchemeInfo;
+  name: string;
   checked: boolean;
-  onChange: (on: boolean) => void;
+  onSelect: () => void;
   boxSide: BoxSide | null;
 }) {
   const unsupported = boxSide !== null && !scheme.boxSides.includes(boxSide);
@@ -142,11 +123,11 @@ function SchemeOption({
       data-checked={checked}
       className="@container/scheme flex min-w-0 flex-col gap-2"
     >
-      <CheckboxChip
+      <RadioChip
         checked={checked}
-        onCheckedChange={onChange}
+        onSelect={onSelect}
         tint={scheme.system}
-        name="schemes"
+        name={name}
         value={String(scheme.id)}
         disabled={unsupported}
         reason={unsupported ? "Not offered for this board size in the preview." : undefined}

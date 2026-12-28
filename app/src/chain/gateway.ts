@@ -98,7 +98,7 @@ export interface CreateBountyInput {
   readonly schedule: ScheduleInput;
   /** Default "commit-reveal". "proof" is the provisional preview, simulation only (spec 8). */
   readonly mode?: ModeName;
-  /** Proof mode: accepted scheme ids (`schemes.ts`). */
+  /** Proof mode: the bounty's one scheme id (`schemes.ts`, spec 15.2), as a list until M12 fixes the field. */
   readonly schemes?: readonly number[];
   /** The `id` seed; random when absent (5.1). */
   readonly id?: bigint;

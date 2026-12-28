@@ -42,12 +42,12 @@ export const describe = {
   },
   proof(ctx: Ctx): string {
     const dr = ctx.data.drawn;
-    return `Two curves, drawn: G1, with the points A and C, and G2, with the point B. A and B move from a starting point to their places, and the random values r = 0x${dr.r}… and s = 0x${dr.s}… shift them away from where they would be without blinding. Then the three points pack into bytes: A 64, B 128 and C 64, 256 bytes, or 32, 64 and 32 compressed, 128 bytes. The points are drawn, not computed.`;
+    return `Two curves, drawn: G1, with the points A and C, and G2, with the point B. A and B move from a starting point to their places, and the random values r = 0x${dr.r}… and s = 0x${dr.s}… shift them away from where they would be without blinding. Then the three points pack into bytes over BLS12-381: A 96, B 192 and C 96, 384 bytes, or 48, 96 and 48 compressed, 192 bytes. The points are drawn, not computed.`;
   },
   vkx(ctx: Ctx): string {
     const d = ctx.data;
     const copied = ctx.input.variation === "copied-proof";
-    const head = `The program builds the public inputs itself: ${d.publicInputs.length - 1} givens from the bounty and the signer's wallet. Each scales one vector of the verifying key, and the vectors add up from IC₀ into one point, vk_x.`;
+    const head = `First the program checks the proof's three points: A and C each on the curve G1 and in its subgroup, B on G2 and in its subgroup. A point that fails is refused before any pairing. Then the program builds the public inputs itself: ${d.publicInputs.length - 1} givens from the bounty and the signer's wallet. Each scales one vector of the verifying key, and the vectors add up from IC₀ into one point, vk_x.`;
     if (copied && ctx.mode === "live")
       return `${head} The proof was not made for these public inputs, so vk_x lands away from the one it was made for, drawn dashed. Drawn, not computed.`;
     return copied
@@ -80,10 +80,10 @@ export const summary = {
   vkx(ctx: Ctx): string {
     const copied = ctx.input.variation === "copied-proof";
     if (copied && ctx.mode === "live")
-      return "The program builds the public inputs from the bounty's givens and the signer's wallet. Folded with the verifying key, they give a vk_x that is not the one this proof was made for.";
+      return "A, B and C pass their curve and subgroup checks. The program then builds the public inputs from the bounty's givens and the signer's wallet. Folded with the verifying key, they give a vk_x that is not the one this proof was made for.";
     return copied
-      ? "The program builds the public inputs from the bounty's givens and the signer, wallet B. Folded with the verifying key, they give a vk_x that is not the one the proof was made for."
-      : "The program builds the public inputs itself, from the bounty's givens and the signer's wallet, and folds them with the verifying key into one point: vk_x = IC₀ + Σ xᵢ · ICᵢ.";
+      ? "A, B and C pass their curve and subgroup checks. The program then builds the public inputs from the bounty's givens and the signer, wallet B. Folded with the verifying key, they give a vk_x that is not the one the proof was made for."
+      : "First the program checks that A, B and C are on their curves and in their subgroups. Then it builds the public inputs itself, from the bounty's givens and the signer's wallet, and folds them with the verifying key into one point: vk_x = IC₀ + Σ xᵢ · ICᵢ.";
   },
   pairing(ctx: Ctx): string {
     const copied = ctx.input.variation === "copied-proof";

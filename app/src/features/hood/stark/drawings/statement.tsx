@@ -16,6 +16,8 @@ import {
   STARK,
   StarkSvg,
   TranscriptRibbon,
+  textWidth,
+  useText,
   X0,
   X1,
 } from "./kit.tsx";
@@ -86,7 +88,16 @@ export function StatementDrawing(props: StarkDrawingProps) {
     0.5,
   );
   const walletWire = drop([WALLET.x + WALLET.w - 24, WALLET.y + 24], [WALLET_CHIP, 244], 0.5);
-  const piY = 208 + travel * 44;
+  // "Private, stays here" follows "Solution" at the size both render, or takes the
+  // line under it when the card cannot hold both, and the card grows to hold it.
+  const solutionSize = useText(11.5);
+  const privateSize = useText(10.5);
+  const besideX = X0 + 36 + textWidth("Solution", solutionSize) + 0.6 * solutionSize;
+  const beside = besideX + textWidth("Private, stays here", privateSize) <= X0 + 192 - 10;
+  const privateX = beside ? besideX : X0 + 36;
+  const privateY = beside ? 196 : 196 + privateSize * 1.3;
+  const cardBottom = beside ? 208 : privateY + 12;
+  const piY = cardBottom + travel * (252 - cardBottom);
 
   const privateNode = (
     <g>
@@ -95,7 +106,7 @@ export function StatementDrawing(props: StarkDrawingProps) {
         x={X0}
         y={36}
         width={192}
-        height={172}
+        height={n2(cardBottom - 36)}
         rx={14}
         strokeWidth={1}
         strokeDasharray="4 4"
@@ -120,15 +131,15 @@ export function StatementDrawing(props: StarkDrawingProps) {
         <Label x={X0 + 36} y={196} size={11.5} className="fill-ink">
           Solution
         </Label>
-        <Label x={X0 + 88} y={196} size={10.5} className="fill-ink-faint">
-          private, stays here
+        <Label x={privateX} y={privateY} size={10.5} className="fill-ink-faint">
+          Private, stays here
         </Label>
       </g>
       {/* Only the proof will leave. */}
       {travel > 0 ? (
         <g>
           <path
-            d={`M${X0 + 96} 208V${n2(piY)}`}
+            d={`M${X0 + 96} ${n2(cardBottom)}V${n2(piY)}`}
             strokeWidth={1}
             strokeDasharray="2 3"
             className="stroke-line-strong"
@@ -157,7 +168,7 @@ export function StatementDrawing(props: StarkDrawingProps) {
         className="fill-ink-muted"
         opacity={span(p, 0.92, 1)}
       >
-        only the proof leaves
+        Only the proof leaves
       </Label>
     </g>
   );
@@ -198,10 +209,10 @@ export function StatementDrawing(props: StarkDrawingProps) {
           Wallet
         </Label>
         <Chip x={WALLET.x} y={WALLET.y} w={WALLET.w} h={22} size={10}>
-          {b.wallet ? shortenAddress(b.wallet, 5) : "solver's wallet"}
+          {b.wallet ? shortenAddress(b.wallet, 5) : "Solver's wallet"}
         </Chip>
         <Label x={WALLET.x} y={WALLET.y + 40} size={10} className="fill-ink-faint">
-          the proof is
+          The proof is
         </Label>
         <Label x={WALLET.x} y={WALLET.y + 53} size={10} className="fill-ink-faint">
           made for it
@@ -268,9 +279,9 @@ function SchematicRibbon({ y, t }: { y: number; t: number }) {
     <g>
       <path d={`M${CHIPS_X - 6} ${y}H${X1}`} strokeWidth={1} className="stroke-line-strong" />
       <Label x={RIBBON_X} y={y + 3} size={9} className="fill-ink-faint">
-        transcript
+        Transcript
       </Label>
-      {["start", "givens", "wallet"].map((w, k) => (
+      {["Start", "Givens", "Wallet"].map((w, k) => (
         <Chip
           key={w}
           x={CHIPS_X + k * 68}

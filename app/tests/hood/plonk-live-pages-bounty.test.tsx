@@ -175,7 +175,8 @@ describe("the solver page", () => {
       fireEvent.click(railButton("round-3") as HTMLElement);
     });
     expect(shownStage()).toBe("round-3");
-    expect(railStatuses()["round-3"]).toBe("done");
+    // A paused jump plays the landed stage from its beginning to its end (spec 8, "Proof lab").
+    await waitFor(() => expect(railStatuses()["round-3"]).toBe("done"), { timeout: 30_000 });
     expect(railStatuses().verdict).toBe("upcoming");
     expect(drawingText()?.desc).toMatch(/quotient t/);
   }, 150_000);

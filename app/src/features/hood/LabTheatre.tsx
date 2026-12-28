@@ -6,7 +6,14 @@
  */
 
 import { useEffect, useMemo, useReducer, useState } from "react";
-import { createClock, framesFromClock, labPlan, planDurations, reduceClock } from "./clock.ts";
+import {
+  createClock,
+  framesFromClock,
+  labPlan,
+  planDurations,
+  reduceClock,
+  stageProgress,
+} from "./clock.ts";
 import {
   failureReason,
   type HoodContext,
@@ -69,8 +76,12 @@ function LabRun({ track, variation, data }: Prepared) {
   const reducedMotion = useReducedMotion();
   const plan = useMemo(() => labPlan(track, variation), [track, variation]);
   const [clock, dispatch] = useReducer(reduceClock, planDurations(track, plan), (durations) =>
-    createClock(durations, { playing: false }),
+    createClock(durations, { playing: false, still: reducedMotion }),
   );
+  // With reduced motion a step or a replay shows the whole stage at once.
+  useEffect(() => {
+    dispatch({ type: "still", still: reducedMotion });
+  }, [reducedMotion]);
   // Plays on its own unless the person asked for reduced motion; then it waits for play or a step.
   // Read once: a change of the setting later does not restart the run.
   const [startReduced] = useState(reducedMotion);
@@ -78,7 +89,9 @@ function LabRun({ track, variation, data }: Prepared) {
     // With reduced motion the first stage shows whole, as a step would show it.
     dispatch(startReduced ? { type: "jump", pos: 0 } : { type: "play" });
   }, [startReduced]);
-  useFrames(clock.playing && !clock.ended, (ms) => dispatch({ type: "tick", ms }));
+  useFrames((clock.playing || clock.animating) && !clock.ended, (ms) =>
+    dispatch({ type: "tick", ms }),
+  );
 
   const ctx = useMemo((): HoodContext<unknown> => {
     const input = labInput(variation);
@@ -114,6 +127,9 @@ function LabRun({ track, variation, data }: Prepared) {
         speed: clock.speed,
         pos: clock.pos,
         length: plan.path.length,
+        stageMoving: clock.playing || clock.animating,
+        stageProgress: stageProgress(clock),
+        onStage: () => dispatch({ type: "stage" }),
         onToggle: () => dispatch({ type: "toggle" }),
         onBack: () => dispatch({ type: "back" }),
         onForward: () => dispatch({ type: "forward" }),

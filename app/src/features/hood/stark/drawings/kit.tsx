@@ -1,17 +1,19 @@
 /**
  * Drawing primitives of the STARK track: the frame with its accessible name,
- * text, chips, marks, the honesty tag and the transcript ribbon. Geometry is
+ * text, chips, marks, the honesty note and the transcript ribbon. Geometry is
  * given through SVG attributes and colours through classes: the content
  * security policy refuses style attributes.
  *
  * Text never renders below the engine's smallest size: each size grows when
  * the drawing is small, labels marked `minor` are left out when it is narrow,
  * and a narrow drawing stacks its panels, each scaled to the width (the
- * engine's `HoodPanel`, as `HoodSvg` does).
+ * engine's `HoodPanel`, as `HoodSvg` does). Boxes and lines are laid out from
+ * the size the text actually renders at, with the fonts' measured widths.
  */
 
 import { type ReactNode, useId } from "react";
 import { cn } from "../../../../lib/cn.ts";
+import { textWidth, wrapText } from "../../draw/measure.ts";
 import { type HoodPanel, HoodViewProvider, MIN_TEXT_PX, useHoodView } from "../../draw/svg.tsx";
 import type { TranscriptEvent } from "../transcript.ts";
 import { clamp01, easeOut, n2, span } from "./geometry.ts";
@@ -31,17 +33,42 @@ export const STARK = {
   softStroke: "stroke-proof-stark-soft",
 } as const;
 
-/**
- * Head-room over the smallest text size: the engine rounds the measured scale
- * to the nearest 0.02, which can make it up to 1.5 % larger than it is.
- */
-const TEXT_MARGIN = 1.02;
-
 /** A font size in view-box units, raised so it renders at the smallest text size or more. */
 export function useText(size: number): number {
-  const { pxPerUnit } = useHoodView();
-  return Math.max(size, (MIN_TEXT_PX * TEXT_MARGIN) / pxPerUnit);
+  return textAt(size, useHoodView().pxPerUnit);
 }
+
+/** A font size in view-box units at the scale `pxPerUnit`: {@link useText} for a layout worked out ahead. */
+export function textAt(size: number, pxPerUnit: number): number {
+  return Math.max(size, MIN_TEXT_PX / pxPerUnit);
+}
+
+/**
+ * The scale a region's text renders at: the drawing's when it is wide, the
+ * stacked panel's when it is narrow, for a layout worked out at the top of a drawing.
+ */
+export function usePanelScale(box: HoodPanel["box"]): number {
+  const view = useHoodView();
+  return view.narrow ? view.pxPerUnit * panelScale({ key: "", box, node: null }) : view.pxPerUnit;
+}
+
+/** Where a {@link Para}'s last line ends: its first baseline `y`, its lines, and their descent. */
+export function paraBottom(
+  text: string,
+  y: number,
+  width: number,
+  size: number,
+  lineHeight = 1.32,
+): number {
+  return y + (wrapText(text, size, width).length - 1) * size * lineHeight + size * 0.3;
+}
+
+/** The first letter in capitals: labels in the drawings start with a capital. */
+export function capital(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+export { textWidth, wrapText };
 
 /** Whether the drawing is narrow: its panels stack and minor labels are left out. */
 export function useNarrow(): boolean {
@@ -56,7 +83,9 @@ export interface StarkPanel extends HoodPanel {
 /** The scale a panel takes when a narrow drawing stacks it. */
 export function panelScale(panel: HoodPanel): number {
   const [x0, , x1] = panel.box;
-  return Math.min(panel.maxScale ?? 1.6, (W - 12) / Math.max(1, x1 - x0));
+  // Two decimals, rounded down, as the transform writes it: text scaled by more
+  // than it renders at could fall under the smallest size.
+  return Math.floor(Math.min(panel.maxScale ?? 1.6, (W - 12) / Math.max(1, x1 - x0)) * 100) / 100;
 }
 
 /** How a drawing shows its values. */
@@ -134,8 +163,11 @@ export function StarkSvg({
     });
     viewHeight = Math.ceil(y - PANEL_GAP + 6);
   }
-  const reasonW = reason.length * reasonSize * 0.5 + 28;
-  const reasonH = Math.max(28, reasonSize * 2.4);
+  // The reason sits on a plain backdrop over the faded drawing, wrapped to the width.
+  const reasonLines = wrapText(reason, reasonSize, W - 48);
+  const reasonW = Math.max(...reasonLines.map((l) => textWidth(l, reasonSize))) + 28;
+  const reasonPitch = reasonSize * 1.3;
+  const reasonH = (reasonLines.length - 1) * reasonPitch + reasonSize * 2.2;
   return (
     <svg
       role="img"
@@ -160,73 +192,67 @@ export function StarkSvg({
             y={n2(viewHeight / 2 - reasonH / 2)}
             width={n2(Math.min(W - 8, reasonW))}
             height={n2(reasonH)}
-            rx={n2(reasonH / 2)}
-            strokeWidth={1}
-            strokeDasharray="3 3"
-            className="fill-canvas stroke-line-strong"
+            rx={6}
+            className="fill-canvas"
           />
-          <text
-            x={W / 2}
-            y={n2(viewHeight / 2)}
-            dy="0.35em"
-            textAnchor="middle"
-            fontSize={n2(reasonSize)}
-            className="fill-ink-muted font-sans"
-          >
-            {reason}
-          </text>
+          {reasonLines.map((line, k) => (
+            <text
+              key={line}
+              x={W / 2}
+              y={n2(viewHeight / 2 + (k - (reasonLines.length - 1) / 2) * reasonPitch)}
+              dy="0.35em"
+              textAnchor="middle"
+              fontSize={n2(reasonSize)}
+              className="fill-ink-muted font-sans"
+            >
+              {line}
+            </text>
+          ))}
         </g>
       ) : null}
-      <HonestyTag mode={mode} text={tag} size={tagSize} height={tagH} />
+      <HonestyTag
+        mode={mode}
+        text={tag}
+        size={tagSize}
+        // Narrow, the tag has its own band over the stacked panels. Wide, it sits over
+        // the band of the eyebrow (baseline 30), clear of it at any size.
+        baseline={view.narrow ? 8 + tagH / 2 + 0.35 * tagSize : 27 - tagSize}
+      />
     </svg>
   );
 }
 
-/** The label of how the values were made, top right. */
+/** The note of how the values were made, top right: quiet text, not a control. */
 function HonestyTag({
   mode,
   text,
   size,
-  height,
+  baseline,
 }: {
   mode: DrawMode;
   text: string | undefined;
   size: number;
-  height: number;
+  baseline: number;
 }) {
-  const words =
+  const words = capital(
     text ??
-    (mode === "computed"
-      ? "toy parameters"
-      : mode === "drawn"
-        ? "drawn, not computed"
-        : "not reached");
-  const w = words.length * size * 0.56 + 18;
+      (mode === "computed"
+        ? "toy parameters"
+        : mode === "drawn"
+          ? "drawn, not computed"
+          : "not reached"),
+  );
   return (
-    <g>
-      <rect
-        x={n2(X1 - w)}
-        y={8}
-        width={n2(w)}
-        height={n2(height)}
-        rx={n2(height / 2)}
-        strokeWidth={1}
-        strokeDasharray={mode === "computed" ? undefined : "2 3"}
-        className={
-          mode === "not-reached" ? "fill-canvas stroke-line-strong" : "fill-canvas stroke-line"
-        }
-      />
-      <text
-        x={n2(X1 - w / 2)}
-        y={n2(8 + height / 2)}
-        dy="0.35em"
-        textAnchor="middle"
-        fontSize={n2(size)}
-        className="fill-ink-faint font-sans"
-      >
-        {words}
-      </text>
-    </g>
+    <text
+      x={X1}
+      y={n2(baseline)}
+      textAnchor="end"
+      fontSize={n2(size)}
+      data-stark-honesty={mode}
+      className={cn("font-sans", mode === "not-reached" ? "fill-ink-muted" : "fill-ink-faint")}
+    >
+      {words}
+    </text>
   );
 }
 
@@ -356,9 +382,6 @@ export function DrawPath({
   );
 }
 
-/** Width of a monospaced character, as a share of the font size. */
-const MONO_CHAR = 0.6;
-
 /** A rounded box with one line of text. Its box grows around its centre when its text grows. */
 export function Chip({
   x,
@@ -391,10 +414,9 @@ export function Chip({
   const narrow = useNarrow();
   const fontSize = useText(size);
   if (opacity <= 0 || (minor && narrow)) return null;
-  const grown = fontSize > size;
-  const chars = typeof children === "string" ? children.length : 0;
-  const width = grown ? Math.max(w, chars * fontSize * (mono ? MONO_CHAR : 0.54) + 12) : w;
-  const height = grown ? Math.max(h, fontSize * 1.6) : h;
+  const needed = typeof children === "string" ? textWidth(children, fontSize, { mono }) + 12 : 0;
+  const width = Math.max(w, needed);
+  const height = Math.max(h, fontSize * 1.6);
   const left = x - (width - w) / 2;
   const top = y - (height - h) / 2;
   return (
@@ -518,9 +540,6 @@ export function Foot({
   );
 }
 
-/** Width of a sans character, as a share of the font size, for wrapping without measuring. */
-const SANS_CHAR = 0.52;
-
 /** Words broken into lines of at most `chars` characters. */
 export function wrapWords(text: string, chars: number): string[] {
   const lines: string[] = [];
@@ -539,8 +558,7 @@ export function wrapWords(text: string, chars: number): string[] {
 
 /** Lines `text` takes in a box `width` wide at font `size`. */
 export function lineCount(text: string, width: number, size: number, mono = false): number {
-  return wrapWords(text, Math.max(8, Math.floor(width / (size * (mono ? MONO_CHAR : SANS_CHAR)))))
-    .length;
+  return wrapText(text, size, width, { mono }).length;
 }
 
 /** A paragraph wrapped to `width`, at the size its text renders. */
@@ -570,8 +588,7 @@ export function Para({
   const narrow = useNarrow();
   const fontSize = useText(size);
   if (opacity <= 0 || (minor && narrow)) return null;
-  const chars = Math.max(8, Math.floor(width / (fontSize * (mono ? MONO_CHAR : SANS_CHAR))));
-  const lines = wrapWords(children, chars);
+  const lines = wrapText(children, fontSize, width, { mono });
   return (
     <text
       x={n2(x)}
@@ -602,21 +619,27 @@ const RIBBON_CHIP = 62;
 const RIBBON_LABEL = 52;
 const RIBBON_GAP = 6;
 
-/** Short words for an event in the ribbon. */
+/** Short words for an event in the ribbon: a label with a capital, or a challenge's symbol and value. */
 function ribbonWords(e: TranscriptEvent): { top: string; bottom: string } {
   if (e.kind === "squeeze") return { top: e.symbol ?? "", bottom: String(e.value ?? "") };
-  if (e.kind === "grind") return { top: "grind", bottom: `${e.value ?? 0} bits` };
-  if (e.kind === "start") return { top: "start", bottom: "domain" };
+  if (e.kind === "grind") return { top: "Grind", bottom: `${e.value ?? 0} bits` };
+  if (e.kind === "start") return { top: "Start", bottom: "domain" };
   const l = e.label.replace(" (public input)", "");
   const short: Record<string, string> = {
-    "trace root": "trace root",
-    "quotient root": "quot. root",
+    "trace root": "Trace root",
+    "quotient root": "Quot. root",
     "out-of-domain values": "OOD values",
-    "final layer": "final",
-    "grinding nonce": "nonce",
+    "final layer": "Final",
+    "grinding nonce": "Nonce",
   };
-  const top = short[l] ?? (l.startsWith("FRI round") ? `FRI ${l.split(" ")[2]} root` : l);
+  const top = short[l] ?? (l.startsWith("FRI round") ? `FRI ${l.split(" ")[2]} root` : capital(l));
   return { top, bottom: e.data ? shortHex(e.data, 3, 3) : "" };
+}
+
+/** The words a ribbon chip shows. */
+function ribbonText(e: TranscriptEvent): string {
+  const words = ribbonWords(e);
+  return e.kind === "squeeze" ? `${words.top} = ${words.bottom}` : words.top;
 }
 
 /**
@@ -643,10 +666,15 @@ export function TranscriptRibbon({
   // Chips grow with their text, so a small drawing shows fewer of them.
   const fs = useText(9);
   const c = fs / 9;
-  const chipW = RIBBON_CHIP * c;
+  // Every chip is as wide as the widest text it may show, at the size it renders.
+  const widest = Math.max(
+    0,
+    ...items.map((i) => textWidth(ribbonText(i.event), fs, { mono: true })),
+  );
+  const chipW = Math.max(RIBBON_CHIP * c, widest + 8);
   const chipH = 17 * c;
   const gap = RIBBON_GAP * c;
-  const labelW = RIBBON_LABEL * c;
+  const labelW = Math.max(RIBBON_LABEL * c, textWidth("Transcript", fs) + 10);
   const fit = Math.max(1, Math.floor((width - labelW + gap) / (chipW + gap)));
   const ownCount = Math.max(1, items.filter((i) => i.own).length);
   let seen = 0;
@@ -672,7 +700,7 @@ export function TranscriptRibbon({
         className="stroke-line-strong"
       />
       <Label x={x} y={y + 3} size={9} className="fill-ink-faint">
-        transcript
+        Transcript
       </Label>
       {shown.map((item, k) => {
         const cx = left + k * (chipW + gap);
@@ -680,7 +708,6 @@ export function TranscriptRibbon({
         if (appear <= 0) return null;
         const squeeze = item.event.kind === "squeeze";
         const refused = squeeze && !item.event.accepted;
-        const words = ribbonWords(item.event);
         const dy = squeeze ? (1 - appear) * -8 : (1 - appear) * -10;
         const top = squeeze ? y + 6 : y - 5 - chipH;
         return (
@@ -718,7 +745,7 @@ export function TranscriptRibbon({
               fontSize={n2(fs)}
               className={cn("font-mono", squeeze && !refused ? "fill-canvas" : "fill-ink-muted")}
             >
-              {squeeze ? `${words.top} = ${words.bottom}` : words.top}
+              {ribbonText(item.event)}
             </text>
           </g>
         );

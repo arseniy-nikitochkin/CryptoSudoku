@@ -7,7 +7,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { maskOf, schemeByKey } from "../../src/chain/index.ts";
+import { maskOf, SCHEMES, schemeByKey } from "../../src/chain/index.ts";
 import { controlledLoaders } from "./helpers.ts";
 
 const loaders = vi.hoisted(() => ({ api: null as null | ReturnType<typeof controlledLoaders> }));
@@ -69,6 +69,39 @@ describe("ProveWithMenu", () => {
     expect(api.requested).toEqual([]);
     expect(api.fetched).toEqual([]);
   });
+
+  // Spec 8: a simulated world saved before 2026-12-28 may hold a preview bounty with several
+  // schemes; its "Prove with" menu shows each of them.
+  it("a bounty saved with several schemes, from before 2026-12-28, shows a card for each", () => {
+    render(
+      <ProveWithMenu
+        accepted={maskOf(SCHEMES.map((x) => x.id))}
+        value={null}
+        onChange={() => {}}
+        boxSide={2}
+      />,
+    );
+    expect(
+      [...document.querySelectorAll("[data-scheme]")].map((e) => e.getAttribute("data-scheme")),
+    ).toEqual(SCHEMES.map((x) => x.key));
+  });
+
+  it.each(SCHEMES.map((x) => [x.key, x] as const))(
+    "a bounty that accepts %s, its one scheme, shows one card for it, and no Sunspot or Noir (spec 8, 15.2, 15.5)",
+    (_key, scheme) => {
+      render(
+        <ProveWithMenu
+          accepted={maskOf([scheme.id])}
+          value={null}
+          onChange={() => {}}
+          boxSide={2}
+        />,
+      );
+      expect(document.querySelectorAll("[data-scheme]")).toHaveLength(1);
+      expect(document.querySelector("[data-scheme]")?.getAttribute("data-scheme")).toBe(scheme.key);
+      expect(document.body.textContent).not.toMatch(/Sunspot|Noir/);
+    },
+  );
 
   it("choosing a scheme fetches only that scheme's prover, once", async () => {
     const statuses: string[] = [];

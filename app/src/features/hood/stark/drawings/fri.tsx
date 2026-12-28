@@ -6,7 +6,7 @@
 
 import { FINAL_LAYER_SIZE, FRI_ROUNDS, LDE_SIZE } from "../params.ts";
 import { STARK_TITLES } from "../titles.ts";
-import { RIBBON_HEIGHT, RibbonRow, ribbonPanel } from "./commitment.tsx";
+import { RibbonRow, useRibbonFrame } from "./commitment.tsx";
 import { countIn, easeInOut, easeOut, lerp, n2, span } from "./geometry.ts";
 import {
   CheckMark,
@@ -59,6 +59,7 @@ export function describeFri(props: StarkDrawingProps): string {
 export function FriDrawing(props: StarkDrawingProps) {
   const { run, frame } = props;
   const p = shownProgress(props);
+  const ribbonFrame = useRibbonFrame();
   const fri = run?.prover?.fri ?? null;
   const mode = modeFor(run, fri !== null);
   const layers: readonly (readonly number[])[] = fri
@@ -109,8 +110,8 @@ export function FriDrawing(props: StarkDrawingProps) {
           opacity={span(appear, 0, 0.3)}
         >
           {round
-            ? `round ${k} · ${n} values · degree ${round.degree} < ${round.degreeBound}`
-            : `round ${k} · ${n} values`}
+            ? `Round ${k} · ${n} values · degree ${round.degree} < ${round.degreeBound}`
+            : `Round ${k} · ${n} values`}
         </Label>
         <path
           d={`M${X0} ${base}H${n2(X0 + n * PITCH)}`}
@@ -163,7 +164,7 @@ export function FriDrawing(props: StarkDrawingProps) {
             opacity={ghost}
             mono
           >
-            {`pairs fold with β${SUB[k]}`}
+            {`Pairs fold with β${SUB[k]}`}
           </Label>
         ) : null}
         {root > 0 ? (
@@ -208,7 +209,7 @@ export function FriDrawing(props: StarkDrawingProps) {
         className="fill-ink-muted"
         opacity={span(finalT, 0, 0.3)}
       >
-        {`final layer · ${FINAL_LAYER_SIZE} values`}
+        {`Final layer · ${FINAL_LAYER_SIZE} values`}
       </Label>
       {final.map((v, j) => (
         <Chip
@@ -235,7 +236,7 @@ export function FriDrawing(props: StarkDrawingProps) {
             className="stroke-success"
           />
           <Label x={X0 + 176} y={labelY(4) + 11.5} size={10} className="fill-ink" mono>
-            {`constant ${fri.final.constant}: degree ${fri.final.degree}`}
+            {`Constant ${fri.final.constant}: degree ${fri.final.degree}`}
           </Label>
         </g>
       ) : null}
@@ -247,7 +248,7 @@ export function FriDrawing(props: StarkDrawingProps) {
           anchor={narrow ? "start" : "end"}
           className="fill-ink-faint"
         >
-          drawn, not computed
+          Drawn, not computed
         </Label>
       ) : null}
     </g>
@@ -263,7 +264,7 @@ export function FriDrawing(props: StarkDrawingProps) {
       title={STARK_TITLES.fri}
       desc={describeFri(props)}
       mode={mode}
-      height={RIBBON_HEIGHT}
+      height={ribbonFrame.height}
       panels={[
         { key: "head", box: [16, 18, 320, 52], node: head },
         ...rounds.map((node, k) => ({
@@ -272,7 +273,7 @@ export function FriDrawing(props: StarkDrawingProps) {
           node,
         })),
         { key: "final", box: [16, labelY(4) - 18, roundW, labelY(4) + 20], node: finalNode },
-        ribbonPanel(ribbonNode),
+        ribbonFrame.panel(ribbonNode),
       ]}
     >
       {head}

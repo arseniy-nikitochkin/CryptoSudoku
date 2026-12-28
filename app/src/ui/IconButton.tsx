@@ -1,5 +1,6 @@
 import type { ButtonHTMLAttributes, MouseEvent, ReactNode, Ref } from "react";
 import { cn } from "../lib/cn.ts";
+import { Kbd } from "./Kbd.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 /** Props of {@link IconButton}. */
@@ -11,6 +12,8 @@ export type IconButtonProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, "chi
   variant?: "ghost" | "quiet";
   /** Show `label` as a tooltip on hover and focus. */
   tooltip?: boolean;
+  /** A keyboard shortcut: its name for `aria-keyshortcuts`, and the key shown in the tooltip. */
+  shortcut?: { readonly aria: string; readonly key: string } | undefined;
   ref?: Ref<HTMLButtonElement>;
 };
 
@@ -21,6 +24,7 @@ export function IconButton({
   size = "md",
   variant = "ghost",
   tooltip = true,
+  shortcut,
   className,
   type = "button",
   disabled,
@@ -32,6 +36,7 @@ export function IconButton({
       type={type}
       aria-label={label}
       aria-disabled={disabled || undefined}
+      aria-keyshortcuts={shortcut?.aria}
       onClick={(event: MouseEvent<HTMLButtonElement>) => {
         if (disabled) event.preventDefault();
         else onClick?.(event);
@@ -43,7 +48,7 @@ export function IconButton({
         variant === "quiet" ? "border border-line bg-surface" : "",
         disabled
           ? "cursor-not-allowed text-ink-faint"
-          : "hover:bg-sunken hover:text-ink active:translate-y-px",
+          : "cursor-pointer hover:bg-sunken hover:text-ink active:translate-y-px",
         className,
       )}
       {...rest}
@@ -51,5 +56,20 @@ export function IconButton({
       {icon}
     </button>
   );
-  return tooltip ? <Tooltip content={label}>{button}</Tooltip> : button;
+  if (!tooltip) return button;
+  return (
+    <Tooltip content={shortcut ? <ShortcutHint label={label} keyName={shortcut.key} /> : label}>
+      {button}
+    </Tooltip>
+  );
+}
+
+/** A control's name and its key, for a tooltip. */
+export function ShortcutHint({ label, keyName }: { label: string; keyName: string }) {
+  return (
+    <span className="inline-flex items-center gap-2">
+      {label}
+      <Kbd>{keyName}</Kbd>
+    </span>
+  );
 }

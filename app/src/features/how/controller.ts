@@ -46,8 +46,8 @@ const MIN_FUNDS = 1_000_000_000n;
 const GAP_SPEED = 16;
 /** Pause between steps of "Run the rest", in ms. */
 const BETWEEN_STEPS_MS = 1_200;
-/** Accepted schemes at first: Groth16 with arkworks, and the STARK, to compare one transaction with 31. */
-const DEFAULT_ACCEPTED: readonly number[] = [0, 5];
+/** The scheme at first: Groth16 with arkworks; the summary offers a replay as the STARK, to compare one transaction with 31. */
+const DEFAULT_ACCEPTED: readonly number[] = [0];
 
 /** Where a step stands. */
 export type StepStatus = "todo" | "running" | "waiting" | "done" | "failed";
@@ -80,9 +80,9 @@ export interface WalkState {
   readonly error: string | null;
   readonly stores: { readonly activity: ActivityStore; readonly clock: ClockStore } | null;
   readonly mode: ModeName;
-  /** Schemes the bounty accepts (proof mode). */
+  /** The bounty's one scheme, as a list (proof mode, spec 15.2). */
   readonly accepted: readonly number[];
-  /** The scheme the solver proves with (proof mode). */
+  /** The scheme the solver proves with: the bounty's (proof mode). */
   readonly scheme: number;
   /** "What if": submit a wrong solution, skipping the app's own check. */
   readonly wrong: boolean;
@@ -309,9 +309,10 @@ export class Walkthrough {
 
   setAccepted(ids: readonly number[]): void {
     if (this.state.busy || this.stepDone("create")) return;
-    const accepted = ids.length > 0 ? ids : this.state.accepted;
-    const scheme = accepted.includes(this.state.scheme) ? this.state.scheme : (accepted[0] ?? 0);
-    this.set({ accepted: ids, scheme });
+    const first = ids[0];
+    if (first === undefined) return;
+    // One scheme per bounty (spec 15.2), and the solver proves with it.
+    this.set({ accepted: [first], scheme: first });
   }
 
   setScheme(id: number): void {
@@ -347,7 +348,7 @@ export class Walkthrough {
     let scheme = this.state.scheme;
     if (options.scheme !== undefined) {
       scheme = options.scheme;
-      if (!accepted.includes(scheme)) accepted = [...accepted, scheme].sort((a, b) => a - b);
+      accepted = [scheme];
     }
     this.set({
       mode,

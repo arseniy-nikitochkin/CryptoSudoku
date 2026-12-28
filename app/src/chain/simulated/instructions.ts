@@ -386,9 +386,10 @@ export interface CreateBountyArgs {
   } | null;
 }
 
-/** Whether a proof-mode preview's schemes are set, all known, and each offered for this board size (provisional). */
+/** Whether a proof-mode preview's `schemes` names exactly one known scheme offered for this board size (spec 8, 15.2; provisional). */
 export function proofSchemesValid(schemes: number, boxSide: number): boolean {
-  if (schemes === 0 || unknownSchemeBits(schemes) !== 0) return false;
+  if (schemes === 0 || (schemes & (schemes - 1)) !== 0 || unknownSchemeBits(schemes) !== 0)
+    return false;
   return schemesInMask(schemes).every((s) => (s.boxSides as readonly number[]).includes(boxSide));
 }
 

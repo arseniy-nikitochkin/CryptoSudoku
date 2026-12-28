@@ -31,6 +31,7 @@ import {
   fakeFrames,
   railButton,
   setReducedMotion,
+  settle,
   shownSvg,
   waitFor,
 } from "./helpers.tsx";
@@ -178,10 +179,12 @@ async function openPlonk(width: number) {
       fireEvent.click(control("Pause") as HTMLElement);
     });
 }
+/** A paused jump plays the stage from its beginning to its end (spec 8, "Proof lab"): wait for the end. */
 const jump = async (id: string) => {
   await act(async () => {
     fireEvent.click(railButton(id) as HTMLElement);
   });
+  await settle();
 };
 
 /** The product of the `scale(k)` of the groups a node sits in, up to the drawing. */

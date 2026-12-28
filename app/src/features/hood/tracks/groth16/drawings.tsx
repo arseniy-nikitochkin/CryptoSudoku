@@ -22,6 +22,7 @@ import {
   stagger,
   wire,
 } from "../../draw/geometry.ts";
+import { textWidth } from "../../draw/measure.ts";
 import {
   Board,
   CheckMark,
@@ -34,6 +35,7 @@ import {
   TONE,
   useHoodView,
   useTextSize,
+  VIEW_W,
 } from "../../draw/svg.tsx";
 import type { DrawingProps } from "../../model.ts";
 import { evaluate, type Groth16Data, hex, type WitnessGroup } from "./math.ts";
@@ -168,10 +170,10 @@ export function WitnessDrawing({ ctx, frame }: G) {
       <g opacity={n2(span(p, 0.04, 0.2))}>
         {(
           [
-            ["fill-ink stroke-ink", "the constant 1"],
-            ["fill-surface stroke-ink-faint", "public: givens, wallet"],
-            [`${tone.soft} ${tone.stroke}`, "private: the cells"],
-            ["fill-sunken stroke-line-strong", "computed from them"],
+            ["fill-ink stroke-ink", "The constant 1"],
+            ["fill-surface stroke-ink-faint", "Public: givens, wallet"],
+            [`${tone.soft} ${tone.stroke}`, "Private: the cells"],
+            ["fill-sunken stroke-line-strong", "Computed from them"],
           ] as const
         ).map(([cls, words], k) => (
           <g key={words} transform={`translate(${boardX} ${194 + k * 16})`}>
@@ -270,8 +272,8 @@ export function WitnessDrawing({ ctx, frame }: G) {
       ) : (
         <Label x={25} y={290} size={10.5} className="fill-ink-faint" opacity={span(p, 0.5, 0.6)}>
           {narrow
-            ? `each value checked · ${done} of ${total}`
-            : `each computed value checked against its constraint · ${done} of ${total}`}
+            ? `Each value checked · ${done} of ${total}`
+            : `Each computed value checked against its constraint · ${done} of ${total}`}
         </Label>
       )}
     </g>
@@ -341,8 +343,8 @@ function layoutMarks(
       key: s.group,
       start: s.start,
       label: tail
-        ? `givens, wallet ${s.count + (sections[k + 1]?.count ?? 0)}`
-        : `${s.label} ${s.count}`,
+        ? `Givens, wallet ${s.count + (sections[k + 1]?.count ?? 0)}`
+        : `${s.label.charAt(0).toUpperCase()}${s.label.slice(1)} ${s.count}`,
     });
   });
   let limit = 455;
@@ -664,7 +666,7 @@ export function PolynomialsDrawing({ ctx, frame }: G) {
           Drawn over the real numbers, height compressed.
         </Label>
         <Label x={16} y={297} size={10} className="fill-ink-faint">
-          A prover uses every constraint, over BN254's scalar field.
+          A prover uses every constraint, over BLS12-381's scalar field.
         </Label>
       </g>
     </HoodSvg>
@@ -688,6 +690,9 @@ function curvePath(box: typeof G1_BOX, k: number, skew = 0): string {
   return smoothPath(pts, 1);
 }
 
+/** The proof's bytes over BLS12-381, not compressed: A 96, B 192 and C 96 (spec 15.4). */
+const PROOF_BYTES = 384;
+
 export function ProofDrawing({ ctx, frame }: G) {
   const p = frame.progress;
   const dr = ctx.data.drawn;
@@ -708,13 +713,18 @@ export function ProofDrawing({ ctx, frame }: G) {
   const pack = span(p, 0.62, 0.82);
   const strips = span(p, 0.6, 0.7);
   const { narrow } = useHoodView();
-  // Narrow, the strip is shorter, so the total beside it stays inside the drawing.
-  const k = narrow ? 1.4 : 1.6;
   const sx = 36;
+  // The strip leaves room for its total beside it, at the size the total renders.
+  const totalSize = useTextSize(11);
+  const k = Math.min(
+    1.6,
+    (VIEW_W - 16 - sx - 8 - textWidth(`${PROOF_BYTES} B`, totalSize, { mono: true })) / PROOF_BYTES,
+  );
+  // BLS12-381: a G1 point is 96 bytes, 48 compressed; a G2 point twice that (spec 15.4).
   const parts = [
-    { name: "A", big: 64, small: 32, from: A },
-    { name: "B", big: 128, small: 64, from: B },
-    { name: "C", big: 64, small: 32, from: C },
+    { name: "A", big: 96, small: 48, from: A },
+    { name: "B", big: 192, small: 96, from: B },
+    { name: "C", big: 96, small: 48, from: C },
   ];
   let ax = sx;
   let cxs = sx;
@@ -817,7 +827,7 @@ export function ProofDrawing({ ctx, frame }: G) {
           {`s = 0x${dr.s}…`}
         </Chip>
         <Label x={G1_BOX.x0 + 258} y={210} size={10} className="fill-ink-faint" minor>
-          blinding, fresh for every proof
+          Blinding, fresh for every proof
         </Label>
       </g>
 
@@ -855,8 +865,8 @@ export function ProofDrawing({ ctx, frame }: G) {
             </g>
           );
         })}
-        <Label x={sx + 256 * k + 8} y={248} size={11} className="fill-ink" mono>
-          256 B
+        <Label x={sx + PROOF_BYTES * k + 8} y={248} size={11} className="fill-ink" mono>
+          {`${PROOF_BYTES} B`}
         </Label>
         {parts.map((s, i) => {
           const x = small[i] ?? sx;
@@ -878,14 +888,14 @@ export function ProofDrawing({ ctx, frame }: G) {
           );
         })}
         <Label
-          x={sx + 128 * k + 8}
+          x={sx + (PROOF_BYTES / 2) * k + 8}
           y={274}
           size={11}
           className="fill-ink-muted"
           opacity={span(p, 0.82, 0.95)}
           mono
         >
-          128 B compressed
+          {`${PROOF_BYTES / 2} B compressed`}
         </Label>
       </g>
       {parts.map((s, i) => {
@@ -908,7 +918,7 @@ export function ProofDrawing({ ctx, frame }: G) {
         className="fill-ink-faint"
         opacity={span(p, 0.9, 1)}
       >
-        drawn, not computed
+        Drawn, not computed
       </Label>
     </HoodSvg>
   );
@@ -917,6 +927,19 @@ export function ProofDrawing({ ctx, frame }: G) {
 // ---------------------------------------------------------------- vk_x
 
 const PLANE = { x0: 150, x1: 456, y0: 36, y1: 262 };
+const EYEBROW = "Verifying key: IC vectors";
+const FORMULA = "vk_x = IC₀ + Σ xᵢ · ICᵢ";
+/** The proof's points: A and C in G1, B in G2, each checked on chain before any pairing (spec 8, 15.4). */
+const POINT_ROWS = [
+  { name: "A", group: "G1" },
+  { name: "B", group: "G2" },
+  { name: "C", group: "G1" },
+] as const;
+const CHECK_LABELS = ["On its curve", "In its subgroup"] as const;
+const CHECK_SHORT = ["Curve", "Subgroup"] as const;
+const CARD_TITLE = "The proof's points, checked first";
+const CARD_TITLE_SHORT = "Points checked first";
+const CHECKED_NOTE = "A, B and C checked";
 
 /** The walk IC₀ + Σ xᵢ·ICᵢ as points, for the given wallet's direction. */
 function walk(d: Groth16Data, walletAngle: number): Pt[] {
@@ -967,7 +990,10 @@ export function VkxDrawing({ ctx, frame }: G) {
   const terms = used.length - 1;
   const chips = d.publicInputs;
   const chipY = (i: number) => 50 + i * 27;
-  const termT = (i: number) => stagger(p, i, terms, 0.06, 0.84, 0.25);
+  // First the proof's three points are checked, then the public inputs fold into vk_x (spec 8).
+  const check = span(p, 0, 0.26);
+  const cardOut = span(p, 0.26, 0.32);
+  const termT = (i: number) => stagger(p, i, terms, 0.32, 0.86, 0.25);
   const end = used[used.length - 1] ?? [0, 0];
   const ghostEnd = ghost[ghost.length - 1] ?? [0, 0];
   // The two labels sit on opposite sides, so they never cover each other.
@@ -979,11 +1005,58 @@ export function VkxDrawing({ ctx, frame }: G) {
     x: ghostRight ? ghostEnd[0] + 12 : ghostEnd[0] - 12,
     anchor: ghostRight ? "start" : "end",
   } as const;
-  const settled = span(p, 0.84, 0.96);
+  const settled = span(p, 0.86, 0.96);
+  // The card of point checks, laid out at the size its text renders.
+  const rowSize = useTextSize(10.5);
+  const titleSize = useTextSize(11);
+  const noteSize = useTextSize(10);
+  const eyebrowSize = useTextSize(9.5);
+  const formulaSize = useTextSize(11);
+  const nameW = textWidth("A · G1", rowSize, { mono: true });
+  const fits = (labels: readonly [string, string]) => {
+    const c1 = PLANE.x0 + 20 + nameW + 18;
+    const c2 = c1 + 14 + textWidth(labels[0], rowSize) + 18;
+    const right = c2 + 14 + textWidth(labels[1], rowSize);
+    return { c1, c2, right, ok: right <= PLANE.x1 - 14 };
+  };
+  const long = fits(CHECK_LABELS);
+  const cols = long.ok ? long : fits(CHECK_SHORT);
+  const labels = long.ok ? CHECK_LABELS : CHECK_SHORT;
+  const title =
+    PLANE.x0 + 20 + textWidth(CARD_TITLE, titleSize) <= PLANE.x1 - 14
+      ? CARD_TITLE
+      : CARD_TITLE_SHORT;
+  const cardX0 = PLANE.x0 + 6;
+  const cardX1 = PLANE.x1;
+  const markT = (j: number) => stagger(check, j, 6, 0.1, 1, 0.35);
+  // Once the card goes, a note keeps the check in view: beside the eyebrow, or under the plane.
+  const noteW = 14 + textWidth(CHECKED_NOTE, noteSize);
+  const eyebrowW =
+    (EYEBROW.length * 0.08 + 0) * eyebrowSize + textWidth(EYEBROW.toUpperCase(), eyebrowSize);
+  const formulaW = textWidth(FORMULA, formulaSize, { mono: true });
+  const noteAt: Pt | null =
+    PLANE.x0 + eyebrowW + 16 + noteW <= PLANE.x1
+      ? [PLANE.x1 - noteW, 34]
+      : PLANE.x0 + noteW + 12 <= 456 - formulaW
+        ? [PLANE.x0, 292]
+        : null;
+  const checkedNote = (x: number, y: number) => (
+    <g opacity={n2(cardOut)}>
+      <CheckMark x={x + 5} y={y - 3.5} s={9} t={cardOut} className="stroke-success" />
+      <Label x={x + 14} y={y} size={10} className="fill-ink-muted">
+        {CHECKED_NOTE}
+      </Label>
+    </g>
+  );
   // Narrow, the inputs sit in rows above the plane instead of a column beside it.
   const chipAt = (i: number): Pt =>
     narrow ? [18 + (i % 4) * 112, 50 + Math.floor(i / 4) * 30] : [18, chipY(i)];
   const chipRows = Math.ceil(chips.length / 4);
+  // Where the plane has no room for the note, it goes under the inputs.
+  const noteInInputs = noteAt === null;
+  const noteY = narrow
+    ? 50 + chipRows * 30 + (copied ? 32 : 10)
+    : chipY(chips.length) + (copied ? 30 : 10);
   const chipsNode = (
     <g>
       <Eyebrow x={18} y={34}>
@@ -1028,15 +1101,16 @@ export function VkxDrawing({ ctx, frame }: G) {
           className="fill-danger"
           opacity={span(p, 0.6, 0.8)}
         >
-          {ctx.mode === "live" ? "not the inputs the proof was made for" : "the signer is wallet B"}
+          {ctx.mode === "live" ? "Not the inputs the proof was made for" : "The signer is wallet B"}
         </Label>
       ) : null}
+      {noteInInputs ? checkedNote(18, noteY) : null}
     </g>
   );
   const planeNode = (
     <g>
       <Eyebrow x={PLANE.x0} y={34}>
-        Verifying key: IC vectors
+        {EYEBROW}
       </Eyebrow>
       {/* A faint dot grid for the plane. */}
       {Array.from({ length: 8 }, (_, r) =>
@@ -1080,7 +1154,7 @@ export function VkxDrawing({ ctx, frame }: G) {
             className="fill-ink-muted"
             mono
           >
-            {ctx.mode === "live" ? "the proof's vk_x" : "vk_x for wallet A"}
+            {ctx.mode === "live" ? "The proof's vk_x" : "vk_x for wallet A"}
           </Label>
         </g>
       ) : null}
@@ -1173,18 +1247,74 @@ export function VkxDrawing({ ctx, frame }: G) {
         opacity={span(p, 0.88, 1)}
         mono
       >
-        vk_x = IC₀ + Σ xᵢ · ICᵢ
+        {FORMULA}
       </Label>
+
+      {/* The note that the points passed, once the card has gone. */}
+      {noteAt ? checkedNote(noteAt[0], noteAt[1]) : null}
+
+      {/* The point checks, on a card over the plane, before anything is folded. */}
+      {cardOut < 1 ? (
+        <g opacity={n2(1 - cardOut)} data-hood-point-checks="">
+          <rect
+            x={cardX0}
+            y={56}
+            width={cardX1 - cardX0}
+            height={142}
+            rx={6}
+            strokeWidth={1}
+            className="fill-surface stroke-line-strong"
+          />
+          <Label x={cardX0 + 14} y={80} size={11} className="fill-ink font-medium">
+            {title}
+          </Label>
+          {POINT_ROWS.map((row, i) => {
+            const y = 112 + i * 30;
+            return (
+              <g key={row.name}>
+                <Label x={cardX0 + 14} y={y} size={10.5} className="fill-ink" mono>
+                  {`${row.name} · ${row.group}`}
+                </Label>
+                {labels.map((label, c) => {
+                  const t = markT(i * 2 + c);
+                  const x = c === 0 ? cols.c1 : cols.c2;
+                  return (
+                    <g key={label}>
+                      <circle
+                        cx={n2(x)}
+                        cy={n2(y - 3.5)}
+                        r={6}
+                        fill="none"
+                        strokeWidth={1}
+                        className={t >= 1 ? "stroke-success" : "stroke-line-strong"}
+                      />
+                      <CheckMark x={x} y={y - 3.5} s={7.5} t={t} className="stroke-success" />
+                      <Label
+                        x={x + 12}
+                        y={y}
+                        size={10.5}
+                        className={t >= 1 ? "fill-ink" : "fill-ink-muted"}
+                      >
+                        {label}
+                      </Label>
+                    </g>
+                  );
+                })}
+              </g>
+            );
+          })}
+        </g>
+      ) : null}
     </g>
   );
   return (
     <HoodSvg
-      title="Public inputs into vk_x"
+      title="Point checks and vk_x"
       desc={describe.vkx(ctx)}
       panels={[
         {
           key: "inputs",
-          box: [10, 22, 470, 50 + chipRows * 30 + (copied ? 22 : 0)],
+          box: [10, 22, 470, 50 + chipRows * 30 + (copied ? 22 : 0) + (noteInInputs ? 22 : 0)],
           node: chipsNode,
           maxScale: 1,
         },
@@ -1200,10 +1330,10 @@ export function VkxDrawing({ ctx, frame }: G) {
 // ---------------------------------------------------------------- pairing
 
 const TILES = [
-  { pair: "e(−A, B)", from: "the proof", short: "proof" },
-  { pair: "e(α, β)", from: "the key", short: "key" },
-  { pair: "e(vk_x, γ)", from: "inputs and key", short: "inputs, key" },
-  { pair: "e(C, δ)", from: "proof and key", short: "proof, key" },
+  { pair: "e(−A, B)", from: "The proof", short: "Proof" },
+  { pair: "e(α, β)", from: "The key", short: "Key" },
+  { pair: "e(vk_x, γ)", from: "Inputs and key", short: "Inputs, key" },
+  { pair: "e(C, δ)", from: "Proof and key", short: "Proof, key" },
 ] as const;
 
 function Needle({
@@ -1313,10 +1443,10 @@ export function PairingDrawing({ ctx, frame }: G) {
             >
               {bad
                 ? ctx.mode === "live"
-                  ? "other inputs"
+                  ? "Other inputs"
                   : narrow
-                    ? "wallet B"
-                    : "wallet B's inputs"
+                    ? "Wallet B"
+                    : "Wallet B's inputs"
                 : narrow
                   ? tile.short
                   : tile.from}
@@ -1378,7 +1508,7 @@ export function PairingDrawing({ ctx, frame }: G) {
           {finished ? (fails ? "≠ 1" : "= 1") : p >= 0.9 ? "…" : ""}
         </Label>
         <Label x={pcx - 58} y={pcy - 4} size={10} anchor="end" className="fill-ink-faint">
-          the product in G_T,
+          The product in G_T,
         </Label>
         <Label x={pcx - 58} y={pcy + 10} size={10} anchor="end" className="fill-ink-faint">
           drawn as angles that add

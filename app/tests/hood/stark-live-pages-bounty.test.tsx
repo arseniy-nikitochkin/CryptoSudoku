@@ -170,7 +170,8 @@ describe("the solver page", () => {
       fireEvent.click(railButton("verify-queries") as HTMLElement);
     });
     expect(shownStage()).toBe("verify-queries");
-    expect(railStatuses()["verify-queries"]).toBe("done");
+    // A paused jump plays the landed stage from its beginning to its end (spec 8, "Proof lab").
+    await waitFor(() => expect(railStatuses()["verify-queries"]).toBe("done"), { timeout: 30_000 });
     expect(railStatuses().verdict).toBe("upcoming");
     expect(drawingText()?.desc).toMatch(/Steps 2 to 7 of 8/);
   }, 150_000);

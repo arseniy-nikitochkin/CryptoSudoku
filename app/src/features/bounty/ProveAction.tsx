@@ -21,7 +21,7 @@ export const LiveProof = lazyWithPreload(() => import("../proof/LiveProof.tsx"),
 
 /**
  * Proof mode's action on the bounty page (spec 8 "Proof-mode preview in
- * phase 1", 15.2): the "Prove with" menu of the bounty's accepted schemes,
+ * phase 1", 15.2): the "Prove with" menu with the bounty's scheme,
  * then "Prove and submit". Choosing a scheme fetches its stub prover, and the
  * button waits for it. The proof's steps (witness, proving, chunks,
  * verification) show in the activity dock as they happen.

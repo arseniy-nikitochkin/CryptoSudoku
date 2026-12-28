@@ -69,7 +69,19 @@ describe("the How it works page", () => {
       { timeout: 15_000 },
     );
 
-  /** Chooses the STARK to prove with: it is accepted from the start, with Groth16. */
+  /** The bounty accepts one scheme (spec 15.2): the creator chooses the STARK, before creating it. */
+  async function acceptStark() {
+    const radio = await waitFor(() => {
+      const el = document.querySelector(
+        'section[data-step="create"] [data-scheme="stark-plonky3"] input',
+      );
+      if (!el) throw new Error("the STARK is not offered to the creator");
+      return el as HTMLInputElement;
+    });
+    if (!radio.checked) fireEvent.click(radio);
+  }
+
+  /** Opens the prove step, where the menu shows the bounty's one scheme, the STARK. */
   async function proveWithStark() {
     await act(async () => {
       fireEvent.click(await screen.findByRole("button", { name: /^Step 2: Prove and submit/ }));
@@ -79,11 +91,12 @@ describe("the How it works page", () => {
       if (!el) throw new Error("the STARK is not offered");
       return el as HTMLInputElement;
     });
-    fireEvent.click(stark);
+    expect(stark.checked).toBe(true);
   }
 
   it("a STARK run shows its stages, drawn not computed, following the stub's, with the upload and each verification step after their transactions, and they can be stepped through after it", async () => {
     await openZk();
+    await acceptStark();
     await press(/Create the bounty/);
     await created();
     const rec = record(() => new Set());
@@ -122,6 +135,7 @@ describe("the How it works page", () => {
 
   it("a wrong solution stops at the trace: the later stages are not reached", async () => {
     await openZk();
+    await acceptStark();
     await act(async () => {
       fireEvent.click(screen.getByRole("switch", { name: /The solution is wrong/ }));
     });
