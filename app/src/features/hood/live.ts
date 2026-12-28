@@ -254,6 +254,7 @@ export function liveFrames<D>(
     chunks: null,
     verifySteps: null,
     result: null,
+    proof: op.proof,
   };
 
   if (track.delivery === "chunked" && track.chunked) {

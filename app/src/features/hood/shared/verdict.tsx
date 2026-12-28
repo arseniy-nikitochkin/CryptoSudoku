@@ -4,7 +4,7 @@
  */
 
 import { easeOut, n2, polar, span } from "../draw/geometry.ts";
-import { CheckMark, Chip, CrossMark, HoodSvg, Label } from "../draw/svg.tsx";
+import { CheckMark, Chip, CrossMark, HoodSvg, Label, useHoodView } from "../draw/svg.tsx";
 import type { DrawingProps, HoodContext, HoodStage } from "../model.ts";
 
 type Kind = "accepted" | "no-proof" | "rejected" | "refused" | "waiting";
@@ -34,6 +34,7 @@ function isWaiting(ctx: HoodContext<unknown>, status: string): boolean {
 }
 
 function VerdictDrawing({ ctx, frame }: DrawingProps<unknown>) {
+  const { narrow } = useHoodView();
   const waiting = isWaiting(ctx, frame.status);
   const failed =
     frame.status === "failed" || (frame.status === "active" && ctx.outcome.failure !== null);
@@ -112,7 +113,30 @@ function VerdictDrawing({ ctx, frame }: DrawingProps<unknown>) {
       >
         {HEADLINE[kind]}
       </Label>
-      {ok ? (
+      {ok && narrow ? (
+        <g opacity={n2(span(p, 0.65, 0.95))}>
+          <Chip
+            x={cx - 100}
+            y={232}
+            w={200}
+            h={24}
+            box="fill-surface stroke-success"
+            text="fill-ink"
+          >
+            winner record created
+          </Chip>
+          <Chip
+            x={cx - 100}
+            y={266}
+            w={200}
+            h={24}
+            box="fill-surface stroke-success"
+            text="fill-ink"
+          >
+            one prize paid
+          </Chip>
+        </g>
+      ) : ok ? (
         <g opacity={n2(span(p, 0.65, 0.95))}>
           <Chip
             x={cx - 176}

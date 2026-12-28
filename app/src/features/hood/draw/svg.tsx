@@ -5,7 +5,7 @@
  * content security policy refuses style attributes in server-rendered markup.
  */
 
-import { type ReactNode, useId } from "react";
+import { createContext, type ReactNode, useContext, useId } from "react";
 import { cn } from "../../../lib/cn.ts";
 import { symbolOf } from "../../../sudoku/format.ts";
 import type { HoodSystem } from "../model.ts";
@@ -58,6 +58,53 @@ export const TONE: Readonly<
   },
 };
 
+/**
+ * How large the drawing is on screen. Text never renders below
+ * {@link MIN_TEXT_PX}: each label grows to that size when the drawing is
+ * small, and labels marked `minor` are left out when it is narrow.
+ */
+export interface HoodView {
+  /** Screen pixels per view-box unit, inside the current panel. */
+  readonly pxPerUnit: number;
+  /** The drawing is narrow: panels stack and minor labels are left out. */
+  readonly narrow: boolean;
+}
+
+/** Below this many screen pixels per unit (a figure under 400 px), a drawing is narrow. */
+export const NARROW_PX_PER_UNIT = 400 / 480;
+
+/** The smallest text a drawing renders, in screen pixels. */
+export const MIN_TEXT_PX = 10;
+
+/** The server's view, and a drawing's before it is measured: full size. */
+const WIDE_VIEW: HoodView = { pxPerUnit: 1.2, narrow: false };
+
+const ViewContext = createContext<HoodView>(WIDE_VIEW);
+
+/** Provides the measured view to the drawings below. */
+export const HoodViewProvider = ViewContext.Provider;
+
+/** The view: how large a unit is on screen, and whether the drawing is narrow. */
+export function useHoodView(): HoodView {
+  return useContext(ViewContext);
+}
+
+/** A font size in view-box units, raised so it renders at {@link MIN_TEXT_PX} or more. */
+export function useTextSize(size: number): number {
+  const { pxPerUnit } = useContext(ViewContext);
+  return Math.max(size, MIN_TEXT_PX / pxPerUnit);
+}
+
+/** A region of a drawing, in view-box units, that keeps together when a narrow drawing stacks. */
+export interface HoodPanel {
+  readonly key: string;
+  /** x0, y0, x1, y1 of the region as drawn wide. */
+  readonly box: readonly [number, number, number, number];
+  readonly node: ReactNode;
+  /** The largest scale the region may take when it stacks; 1.6 by default. */
+  readonly maxScale?: number;
+}
+
 /** Props of {@link HoodSvg}. */
 export type HoodSvgProps = {
   /** The drawing's name: the stage's title. */
@@ -67,23 +114,57 @@ export type HoodSvgProps = {
   /** Height of the view box; its width is {@link VIEW_W}. */
   height?: number;
   className?: string;
+  /**
+   * The drawing's regions for a narrow drawing: they stack one under another,
+   * each scaled up to the width, in place of `children`. Without them a
+   * narrow drawing keeps its layout and only its text grows.
+   */
+  panels?: readonly HoodPanel[];
   children: ReactNode;
 };
 
+/** Gap between stacked panels, in view-box units. */
+const PANEL_GAP = 18;
+
 /** A stage drawing: an image named by its title and described by its text equivalent. */
-export function HoodSvg({ title, desc, height = 300, className, children }: HoodSvgProps) {
+export function HoodSvg({ title, desc, height = 300, className, panels, children }: HoodSvgProps) {
   const id = useId();
+  const view = useContext(ViewContext);
+  let body: ReactNode = children;
+  let viewHeight = height;
+  if (view.narrow && panels && panels.length > 0) {
+    let y = 6;
+    body = panels.map((panel) => {
+      const [x0, y0, x1, y1] = panel.box;
+      const w = Math.max(1, x1 - x0);
+      const k = Math.min(panel.maxScale ?? 1.6, (VIEW_W - 12) / w);
+      const at = y;
+      y += (y1 - y0) * k + PANEL_GAP;
+      return (
+        <g
+          key={panel.key}
+          transform={`translate(${n2((VIEW_W - w * k) / 2)} ${n2(at)}) scale(${n2(k)}) translate(${n2(-x0)} ${n2(-y0)})`}
+        >
+          <ViewContext.Provider value={{ pxPerUnit: view.pxPerUnit * k, narrow: true }}>
+            {panel.node}
+          </ViewContext.Provider>
+        </g>
+      );
+    });
+    viewHeight = Math.ceil(y - PANEL_GAP + 6);
+  }
   return (
     <svg
       role="img"
       aria-labelledby={`${id}-t ${id}-d`}
-      viewBox={`0 0 ${VIEW_W} ${height}`}
+      viewBox={`0 0 ${VIEW_W} ${viewHeight}`}
       data-hood-drawing=""
+      data-narrow={view.narrow ? "" : undefined}
       className={cn("block h-auto w-full select-none overflow-visible", className)}
     >
       <title id={`${id}-t`}>{title}</title>
       <desc id={`${id}-d`}>{desc}</desc>
-      {children}
+      {body}
     </svg>
   );
 }
@@ -170,6 +251,7 @@ export function Board({
   const side = Math.round(Math.sqrt(cells.length));
   const box = Math.round(Math.sqrt(side));
   const cell = size / side;
+  const digit = useTextSize(cell * fontScale);
   const grid: ReactNode[] = [];
   for (let i = 1; i < side; i++) {
     const heavy = i % box === 0;
@@ -241,7 +323,7 @@ export function Board({
             y={n2(y + Math.floor(i / side) * cell + cell / 2)}
             dy="0.36em"
             textAnchor="middle"
-            fontSize={n2(cell * fontScale)}
+            fontSize={n2(Math.min(digit, cell * 0.8))}
             opacity={o < 1 ? n2(o) : undefined}
             className={cn("font-mono", given ? "fill-ink font-medium" : valueClass)}
           >
@@ -267,9 +349,14 @@ export type ChipProps = {
   opacity?: number;
   fontSize?: number;
   anchor?: "start" | "middle";
+  /** Left out of a narrow drawing. */
+  minor?: boolean;
 };
 
-/** A small rounded box with a line of text. */
+/** Width of a monospaced character, as a share of the font size. */
+const MONO_CHAR = 0.6;
+
+/** A small rounded box with a line of text. Its box grows with its text when the drawing is small. */
 export function Chip({
   x,
   y,
@@ -281,17 +368,33 @@ export function Chip({
   opacity = 1,
   fontSize = 11,
   anchor = "middle",
+  minor = false,
 }: ChipProps) {
-  if (opacity <= 0) return null;
+  const view = useHoodView();
+  const size = useTextSize(fontSize);
+  if (opacity <= 0 || (minor && view.narrow)) return null;
+  const chars = typeof children === "string" ? children.length : 0;
+  const width = Math.max(w, chars * size * MONO_CHAR + 14);
+  const height = Math.max(h, size * 1.7);
+  const top = y - (height - h) / 2;
+  const left = anchor === "middle" ? x - (width - w) / 2 : x;
   return (
     <g opacity={opacity < 1 ? n2(opacity) : undefined}>
-      <rect x={x} y={y} width={w} height={h} rx={h / 2} strokeWidth={1} className={box} />
+      <rect
+        x={n2(left)}
+        y={n2(top)}
+        width={n2(width)}
+        height={n2(height)}
+        rx={n2(height / 2)}
+        strokeWidth={1}
+        className={box}
+      />
       <text
-        x={anchor === "middle" ? x + w / 2 : x + 10}
-        y={y + h / 2}
+        x={n2(anchor === "middle" ? left + width / 2 : left + 10)}
+        y={n2(top + height / 2)}
         dy="0.36em"
         textAnchor={anchor}
-        fontSize={fontSize}
+        fontSize={n2(size)}
         className={cn("font-mono", text)}
       >
         {children}
@@ -310,6 +413,8 @@ export type LabelProps = {
   className?: string;
   opacity?: number;
   mono?: boolean;
+  /** Left out of a narrow drawing: a label the drawing reads without. */
+  minor?: boolean;
 };
 
 /** A line of text in the drawing: sans by default, mono for numbers and hex. */
@@ -322,13 +427,16 @@ export function Label({
   className = "fill-ink-muted",
   opacity = 1,
   mono = false,
+  minor = false,
 }: LabelProps) {
-  if (opacity <= 0) return null;
+  const view = useHoodView();
+  const fontSize = useTextSize(size);
+  if (opacity <= 0 || (minor && view.narrow)) return null;
   return (
     <text
       x={n2(x)}
       y={n2(y)}
-      fontSize={size}
+      fontSize={n2(fontSize)}
       textAnchor={anchor}
       opacity={opacity < 1 ? n2(opacity) : undefined}
       className={cn(mono ? "font-mono" : "font-sans", className)}
@@ -339,13 +447,22 @@ export function Label({
 }
 
 /** A small eyebrow label: uppercase, spaced, faint. */
-export function Eyebrow({ x, y, children, anchor = "start", opacity = 1 }: LabelProps) {
-  if (opacity <= 0) return null;
+export function Eyebrow({
+  x,
+  y,
+  children,
+  anchor = "start",
+  opacity = 1,
+  minor = false,
+}: LabelProps) {
+  const view = useHoodView();
+  const fontSize = useTextSize(9.5);
+  if (opacity <= 0 || (minor && view.narrow)) return null;
   return (
     <text
       x={n2(x)}
       y={n2(y)}
-      fontSize={9.5}
+      fontSize={n2(fontSize)}
       letterSpacing="0.08em"
       textAnchor={anchor}
       opacity={opacity < 1 ? n2(opacity) : undefined}

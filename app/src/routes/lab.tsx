@@ -1,4 +1,4 @@
-import { createFileRoute, useHydrated, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, redirect, useHydrated, useNavigate } from "@tanstack/react-router";
 import { Suspense, useState } from "react";
 import type { BoardCheckDetail } from "../chain/events.ts";
 import { BoardFigure } from "../features/activity/BoardFigure.tsx";
@@ -25,13 +25,30 @@ import { SegmentedControl } from "../ui/SegmentedControl.tsx";
 const isSystem = (value: unknown): value is HoodSystem =>
   typeof value === "string" && (HOOD_SYSTEMS as readonly string[]).includes(value);
 
+/** The lab's address: a valid proof system, or nothing for the default, Groth16. */
+function labSearch(search: Record<string, unknown>): { system?: HoodSystem } {
+  return isSystem(search.system) ? { system: search.system } : {};
+}
+
+/** The system a search names, Groth16 for anything else. */
+const systemOf = (search: { system?: unknown }): HoodSystem =>
+  isSystem(search.system) ? search.system : "groth16";
+
 export const Route = createFileRoute("/lab")({
   // The address carries the proof system and nothing else (spec 8, "Proof lab").
-  validateSearch: (search: Record<string, unknown>): { system?: HoodSystem } =>
-    isSystem(search.system) ? { system: search.system } : {},
+  validateSearch: labSearch,
+  // The router merges unvalidated parameters into the match, so an unknown system or an extra
+  // parameter typed into the address is rewritten to the lab's own address before the page loads.
+  beforeLoad: ({ location }) => {
+    const raw = location.search as Record<string, unknown>;
+    const want = labSearch(raw);
+    const keys = Object.keys(raw);
+    const clean = want.system ? keys.length === 1 : keys.length === 0;
+    if (!clean) throw redirect({ to: "/lab", search: want, replace: true });
+  },
   head: () => pageHead({ title: "Proof lab", path: "/lab" }),
   // Warms the theatre and the track when the route is preloaded: on intent, and while idle from the shell.
-  loaderDeps: ({ search }) => ({ system: search.system ?? "groth16" }),
+  loaderDeps: ({ search }) => ({ system: systemOf(search) }),
   loader: ({ deps }) => {
     if (typeof window === "undefined") return;
     warmTheatre("lab", deps.system)().catch(() => {
@@ -81,7 +98,7 @@ const WRONG_DETAIL: BoardCheckDetail = {
  */
 function Lab() {
   const search = Route.useSearch();
-  const system: HoodSystem = search.system ?? "groth16";
+  const system = systemOf(search);
   const navigate = useNavigate({ from: "/lab" });
   const hydrated = useHydrated();
   const [variation, setVariation] = useState<HoodVariation>("valid");
@@ -89,76 +106,77 @@ function Lab() {
   const built = hasHoodTrack(system);
 
   return (
-    <Page className="flex flex-col gap-10">
+    <Page>
       <PageHeader
         eyebrow="Proof lab"
         title="Under the hood of a proof"
         description="How a zero-knowledge proof of a sudoku solution is made in the browser and checked on-chain, stage by stage, on a small sample board. Nothing here touches a wallet or the chain."
-        className="mb-0 @3xl/main:mb-0"
+        className="mb-6! @3xl/main:mb-8!"
       />
+      <div className="flex flex-col gap-10">
+        <div className="flex flex-col gap-8">
+          <div className="flex flex-col gap-x-10 gap-y-5 @3xl/main:flex-row @3xl/main:items-end">
+            <div className="flex flex-col gap-2">
+              <span id="lab-system" className="eyebrow">
+                Proof system
+              </span>
+              <SegmentedControl
+                aria-labelledby="lab-system"
+                options={HOOD_SYSTEMS.map((s) => ({
+                  value: s,
+                  label: PROOF_SYSTEM_LABELS[s],
+                  leading: <Dot className={toneClasses[s].dot} />,
+                  ...(hasHoodTrack(s) ? {} : { reason: "This track is being built." }),
+                }))}
+                value={system}
+                onChange={(next) =>
+                  navigate({
+                    search: next === "groth16" ? {} : { system: next },
+                    replace: true,
+                    resetScroll: false,
+                  })
+                }
+              />
+            </div>
+            <div className="flex flex-col gap-2">
+              <span id="lab-variation" className="eyebrow">
+                Variation
+              </span>
+              <SegmentedControl
+                aria-labelledby="lab-variation"
+                options={VARIATIONS.map((v) => ({
+                  value: v.value,
+                  label: v.label,
+                  reason: v.reason,
+                  disabled: !built,
+                }))}
+                value={variation}
+                onChange={setVariation}
+              />
+            </div>
+          </div>
 
-      <div className="flex flex-col gap-8">
-        <div className="flex flex-col gap-x-10 gap-y-5 @3xl/main:flex-row @3xl/main:items-end">
-          <div className="flex flex-col gap-2">
-            <span id="lab-system" className="eyebrow">
-              Proof system
-            </span>
-            <SegmentedControl
-              aria-labelledby="lab-system"
-              options={HOOD_SYSTEMS.map((s) => ({
-                value: s,
-                label: PROOF_SYSTEM_LABELS[s],
-                leading: <Dot className={toneClasses[s].dot} />,
-                ...(hasHoodTrack(s) ? {} : { reason: "This track is being built." }),
-              }))}
-              value={system}
-              onChange={(next) =>
-                navigate({
-                  search: next === "groth16" ? {} : { system: next },
-                  replace: true,
-                  resetScroll: false,
-                })
-              }
-            />
-          </div>
-          <div className="flex flex-col gap-2">
-            <span id="lab-variation" className="eyebrow">
-              Variation
-            </span>
-            <SegmentedControl
-              aria-labelledby="lab-variation"
-              options={VARIATIONS.map((v) => ({
-                value: v.value,
-                label: v.label,
-                reason: v.reason,
-                disabled: !built,
-              }))}
-              value={variation}
-              onChange={setVariation}
-            />
-          </div>
+          <SampleBench variation={variation} />
         </div>
 
-        <SampleBench variation={variation} />
+        <section aria-label="Stages" className="min-h-[28rem]">
+          {!built ? (
+            <BeingBuilt system={system} />
+          ) : hydrated ? (
+            <Suspense fallback={<TheatreSkeleton />}>
+              <LabTheatre system={system} variation={variation} />
+            </Suspense>
+          ) : (
+            <TheatreSkeleton />
+          )}
+        </section>
+
+        <p className="measure text-ink-faint text-xs leading-relaxed">
+          Nothing in the lab is phase 2 code. Where it computes a value it uses toy parameters and
+          says so; elliptic-curve points and pairings are drawn, not computed. Every size, time and
+          compute figure is a spec estimate, with its section, or a placeholder marked as such.
+        </p>
       </div>
-
-      <section aria-label="Stages" className="min-h-[28rem]">
-        {!built ? (
-          <BeingBuilt system={system} />
-        ) : hydrated ? (
-          <Suspense fallback={<TheatreSkeleton />}>
-            <LabTheatre system={system} variation={variation} />
-          </Suspense>
-        ) : (
-          <TheatreSkeleton />
-        )}
-      </section>
-
-      <p className="measure text-ink-faint text-xs leading-relaxed">
-        Nothing in the lab is phase 2 code. Where it computes a value it uses toy parameters and
-        says so; elliptic-curve points and pairings are drawn, not computed. Every size, time and
-        compute figure is a spec estimate, with its section, or a placeholder marked as such.
-      </p>
     </Page>
   );
 }

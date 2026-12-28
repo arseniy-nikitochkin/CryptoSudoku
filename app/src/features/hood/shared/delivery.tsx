@@ -12,7 +12,7 @@
 import { MAX_TRANSACTION_SIZE } from "../../../chain/program.ts";
 import { formatInteger } from "../../../lib/format.ts";
 import { easeOut, n2, span, stagger } from "../draw/geometry.ts";
-import { Eyebrow, HoodSvg, Label, TONE } from "../draw/svg.tsx";
+import { Eyebrow, HoodSvg, Label, TONE, useTextSize } from "../draw/svg.tsx";
 import type { DrawingProps, HoodContext, HoodStage } from "../model.ts";
 
 /** One part of the transaction. */
@@ -81,6 +81,7 @@ function DeliveryDrawing({
   const barH = 34;
   let at = x0;
   const n = segments.length;
+  const unitSize = useTextSize(13);
   const counted = Math.round(
     segments.reduce((a, s, i) => a + s.bytes * easeOut(stagger(p, i, n, 0.08, 0.72, 0.35)), 0),
   );
@@ -123,16 +124,16 @@ function DeliveryDrawing({
               className={proof ? tone.fill : i % 2 === 0 ? "fill-line-strong" : "fill-line"}
             />
             {proof ? (
-              <text
-                x={n2(x + dx + w / 2)}
-                y={barY + barH / 2}
-                dy="0.36em"
-                textAnchor="middle"
-                fontSize={12}
-                className="fill-canvas font-medium font-mono"
+              <Label
+                x={x + dx + w / 2}
+                y={barY + barH / 2 + 4}
+                size={12}
+                anchor="middle"
+                className="fill-canvas font-medium"
+                mono
               >
-                {formatInteger(s.bytes)} B
-              </text>
+                {`${formatInteger(s.bytes)} B`}
+              </Label>
             ) : null}
           </g>
         );
@@ -171,7 +172,7 @@ function DeliveryDrawing({
         <tspan fontSize={30} className="fill-ink font-light font-mono tabular-nums">
           {formatInteger(counted)}
         </tspan>
-        <tspan dx={8} fontSize={13} className="fill-ink-muted font-sans">
+        <tspan dx={8} fontSize={n2(unitSize)} className="fill-ink-muted font-sans">
           {`of ${formatInteger(limit)} bytes`}
         </tspan>
       </text>
@@ -193,7 +194,7 @@ function DeliveryDrawing({
           fill="none"
           className={tone.stroke}
         />
-        <Label x={x0 + width} y={252} size={11} anchor="end" className="fill-ink-muted">
+        <Label x={x0 + width} y={252} size={11} anchor="end" className="fill-ink-muted" minor>
           sent to the program
         </Label>
       </g>

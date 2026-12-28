@@ -9,6 +9,7 @@
 import type { ComponentType } from "react";
 import type { ProofDelivery, ProofSystem, SchemeInfo } from "../../chain/schemes.ts";
 import type { BoxSide } from "../../sudoku/board.ts";
+import type { ProofView } from "../activity/model.ts";
 
 /** The three proof systems of spec 15.4. */
 export type HoodSystem = ProofSystem;
@@ -78,6 +79,8 @@ export interface LiveFacts {
   readonly verifySteps: { readonly confirmed: number; readonly total: number } | null;
   /** The run's outcome in words, once known. */
   readonly result: string | null;
+  /** The operation's proof, for a track that draws each chunk and verification step. */
+  readonly proof: ProofView | null;
 }
 
 /** How a run ended, or will end in the lab. */

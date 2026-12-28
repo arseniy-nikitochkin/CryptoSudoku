@@ -6,7 +6,14 @@
  * stacked below. The lab and the live run wrap this view.
  */
 
-import { type ReactNode, useEffect, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { cn } from "../../lib/cn.ts";
 import { Badge, PROOF_SYSTEM_LABELS } from "../../ui/Badge.tsx";
 import { IconButton } from "../../ui/IconButton.tsx";
@@ -14,7 +21,7 @@ import { IconCheck, IconChevronLeft, IconChevronRight } from "../../ui/icons.tsx
 import { IconPause, IconPlay, IconReplay, IconX } from "../../ui/icons-extra.tsx";
 import { SegmentedControl } from "../../ui/SegmentedControl.tsx";
 import { CLOCK_SPEEDS, type ClockSpeed } from "./clock.ts";
-import { TONE } from "./draw/svg.tsx";
+import { type HoodView, HoodViewProvider, NARROW_PX_PER_UNIT, TONE, VIEW_W } from "./draw/svg.tsx";
 import {
   type HonestyLabel,
   type HoodContext,
@@ -110,6 +117,8 @@ export function ProofTheatre<D>({
   const previous = useCrossfade(current, reducedMotion ? 0 : 420);
   const prevStage = previous === null ? null : stages[previous];
   const prevFrame = previous === null ? null : (frames[previous] ?? null);
+  const figureRef = useRef<HTMLElement>(null);
+  const view = useFigureView(figureRef);
   if (!stage) return null;
   const n = stages.length;
   // Announced when the stage or its status changes, never on a tick: the text holds no progress.
@@ -122,7 +131,7 @@ export function ProofTheatre<D>({
       aria-label={`Under the hood: ${PROOF_SYSTEM_LABELS[track.system]}`}
       data-hood-system={track.system}
       data-hood-mode={ctx.mode}
-      className={cn("@container/hood flex flex-col gap-6", className)}
+      className={cn("@container/hood flex scroll-mb-28 flex-col gap-6", className)}
     >
       <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <span className="flex min-w-0 items-center gap-2.5">
@@ -153,26 +162,29 @@ export function ProofTheatre<D>({
 
           <div className="grid gap-6 @[40rem]/hood:grid-cols-[minmax(0,1.85fr)_minmax(14rem,1fr)] @[40rem]/hood:gap-8">
             <figure
+              ref={figureRef}
               data-hood-stage-view={stage.id}
               data-status={frame.status}
               className="relative grid min-w-0 overflow-hidden rounded-xl @[28rem]/hood:border @[28rem]/hood:border-line @[28rem]/hood:bg-surface @[28rem]/hood:p-5"
             >
-              {prevStage && prevFrame && previous !== current ? (
-                <div
-                  aria-hidden="true"
-                  key={`out-${previous}`}
-                  className="hood-out pointer-events-none col-start-1 row-start-1"
-                >
-                  <prevStage.Drawing
-                    ctx={ctx}
-                    frame={reducedMotion ? { ...prevFrame, progress: 1 } : prevFrame}
-                    reducedMotion={reducedMotion}
-                  />
+              <HoodViewProvider value={view}>
+                {prevStage && prevFrame && previous !== current ? (
+                  <div
+                    aria-hidden="true"
+                    key={`out-${previous}`}
+                    className="hood-out pointer-events-none absolute inset-x-0 top-0 @[28rem]/hood:inset-x-5 @[28rem]/hood:top-5"
+                  >
+                    <prevStage.Drawing
+                      ctx={ctx}
+                      frame={reducedMotion ? { ...prevFrame, progress: 1 } : prevFrame}
+                      reducedMotion={reducedMotion}
+                    />
+                  </div>
+                ) : null}
+                <div key={`in-${current}`} className="hood-in relative col-start-1 row-start-1">
+                  <stage.Drawing ctx={ctx} frame={shownFrame} reducedMotion={reducedMotion} />
                 </div>
-              ) : null}
-              <div key={`in-${current}`} className="hood-in col-start-1 row-start-1">
-                <stage.Drawing ctx={ctx} frame={shownFrame} reducedMotion={reducedMotion} />
-              </div>
+              </HoodViewProvider>
             </figure>
 
             <div className="flex min-w-0 flex-col gap-5">
@@ -219,7 +231,8 @@ export function ProofTheatre<D>({
       {controls ? <Controls controls={controls} system={track.system} /> : null}
       {footer ? (
         <div className="border-line border-t pt-4 text-ink-muted text-xs leading-relaxed">
-          {footer}
+          {/* Kept off the right edge, where the floating activity button and toast sit. */}
+          <div className="max-w-2xl">{footer}</div>
         </div>
       ) : null}
       <p aria-live="polite" aria-atomic="true" className="sr-only" data-hood-announce="">
@@ -227,6 +240,39 @@ export function ProofTheatre<D>({
       </p>
     </section>
   );
+}
+
+/** Before the figure is measured, and where nothing measures: full size. */
+const UNMEASURED: HoodView = { pxPerUnit: 1.2, narrow: false };
+
+/**
+ * How large a view-box unit is on screen in the figure, so drawings keep their
+ * text at 10 px or more and stack their panels when narrow. Rounded, so a
+ * resize re-renders only when the size changes noticeably.
+ */
+function useFigureView(ref: RefObject<HTMLElement | null>): HoodView {
+  const [view, setView] = useState<HoodView>(UNMEASURED);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const apply = (width: number) => {
+      if (width <= 0) return;
+      const pxPerUnit = Math.round((width / VIEW_W) * 50) / 50;
+      const narrow = pxPerUnit < NARROW_PX_PER_UNIT;
+      setView((v) =>
+        v.pxPerUnit === pxPerUnit && v.narrow === narrow ? v : { pxPerUnit, narrow },
+      );
+    };
+    const cs = getComputedStyle(el);
+    apply(el.clientWidth - Number.parseFloat(cs.paddingLeft) - Number.parseFloat(cs.paddingRight));
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[entries.length - 1];
+      if (entry) apply(entry.contentRect.width);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [ref]);
+  return view;
 }
 
 /** The stage shown before the current one, kept for a short crossfade. */
@@ -469,7 +515,6 @@ function Controls({
       <SegmentedControl
         aria-label="Speed"
         size="sm"
-        className="ml-auto"
         options={SPEED_OPTIONS}
         value={String(c.speed) as `${ClockSpeed}`}
         onChange={(v) => c.onSpeed(Number(v) as ClockSpeed)}

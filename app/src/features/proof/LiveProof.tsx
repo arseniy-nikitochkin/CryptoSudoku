@@ -42,7 +42,7 @@ export default function LiveProof({
   const system = op.proof?.scheme != null ? (schemeById(op.proof.scheme)?.system ?? null) : null;
   return (
     // The bottom margin keeps it clear of the floating activity toast.
-    <div ref={ref} className="scroll-mb-28">
+    <div ref={ref} className="scroll-mb-28 pb-16 lg:pb-12">
       {system && hasHoodTrack(system) ? (
         <Suspense fallback={<TheatreSkeleton />}>
           <LiveTheatre op={op} board={board} className="animate-enter" />

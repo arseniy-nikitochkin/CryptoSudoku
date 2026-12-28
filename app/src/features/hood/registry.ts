@@ -16,9 +16,11 @@ export type TrackLoader = (() => Promise<HoodTrack<unknown>>) & {
 const widen = <D>(load: () => Promise<HoodTrack<D>>): TrackLoader =>
   preloadable(load as () => Promise<HoodTrack<unknown>>);
 
-/** The tracks built so far. PLONK and STARK add theirs here. */
+/** The tracks built so far: one per proof system. */
 export const HOOD_TRACKS: Readonly<Partial<Record<HoodSystem, TrackLoader>>> = {
   groth16: widen(() => import("./tracks/groth16/track.ts").then((m) => m.groth16Track)),
+  plonk: widen(() => import("./tracks/plonk/track.ts").then((m) => m.plonkTrack)),
+  stark: widen(() => import("./stark/track.ts").then((m) => m.starkTrack)),
 };
 
 /** Whether a system's track exists. */

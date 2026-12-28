@@ -6,9 +6,10 @@
  * variations show a failure. The whole app is mounted with its real routes.
  * The frame loop alone runs on a fake clock, so the lab's time is exact.
  *
- * Groth16 is the track built; PLONK and STARK show a "being built" outline.
- * A track added later adds its own tests: nothing here iterates over a list
- * of systems that a new one would join.
+ * Groth16 is the track these tests play; the STARK track has its own tests
+ * (`stark-*.test.tsx`), and PLONK's come in their own round. A track added
+ * later adds its own tests: nothing here iterates over a list of systems that
+ * a new one would join.
  */
 
 import { cleanup, fireEvent, screen, within } from "@testing-library/react";
@@ -133,21 +134,24 @@ describe("the address and the system", () => {
     );
   });
 
-  it("?system=plonk and ?system=stark open on that system: it is the one selected, and its track says it is being built", async () => {
-    for (const [system, label] of [
-      ["plonk", "PLONK"],
-      ["stark", "STARK"],
-    ] as const) {
-      const mounted = await openLab(`/lab?system=${system}`);
-      expect((radio("Proof system", label) as HTMLInputElement).checked).toBe(true);
-      const theatre = document.querySelector("[data-hood-system]");
-      expect(theatre?.getAttribute("data-hood-system")).toBe(system);
-      expect(theatre?.textContent).toContain("This track is being built");
-      // No controls play what does not exist yet.
-      expect(control("Play")).toBeNull();
-      mounted.unmount();
-      cleanup();
-    }
+  it("?system=plonk opens on the PLONK track, which exists: it is the one selected, its stages are played, and it no longer says it is being built", async () => {
+    await openTheatre("/lab?system=plonk");
+    expect((radio("Proof system", "PLONK") as HTMLInputElement).checked).toBe(true);
+    const theatre = document.querySelector("[data-hood-system]");
+    expect(theatre?.getAttribute("data-hood-system")).toBe("plonk");
+    expect(theatre?.textContent).not.toContain("This track is being built");
+    expect(document.querySelectorAll("li[data-hood-stage]").length).toBeGreaterThan(1);
+    expect(control("Play") ?? control("Pause")).not.toBeNull();
+  });
+
+  it("?system=stark opens on the STARK track, which exists: its stages are played, and it no longer says it is being built", async () => {
+    await openTheatre("/lab?system=stark");
+    expect((radio("Proof system", "STARK") as HTMLInputElement).checked).toBe(true);
+    const theatre = document.querySelector("[data-hood-system]");
+    expect(theatre?.getAttribute("data-hood-system")).toBe("stark");
+    expect(theatre?.textContent).not.toContain("This track is being built");
+    expect(document.querySelectorAll("li[data-hood-stage]").length).toBeGreaterThan(1);
+    expect(control("Play") ?? control("Pause")).not.toBeNull();
   });
 
   it("the lab reads the proof system from its address and nothing else: a board, a proof or a variation in the address changes nothing", async () => {

@@ -10,12 +10,13 @@ import {
   bezierPath,
   easeInOut,
   easeOut,
+  lerp,
   n2,
   type Pt,
   span,
   stagger,
 } from "../draw/geometry.ts";
-import { Board, Chip, DrawPath, Eyebrow, HoodSvg, Label, TONE } from "../draw/svg.tsx";
+import { Board, Chip, DrawPath, Eyebrow, HoodSvg, Label, TONE, useHoodView } from "../draw/svg.tsx";
 import type { DrawingProps, HoodContext, HoodStage } from "../model.ts";
 
 function walletWord(ctx: HoodContext<unknown>): string {
@@ -53,9 +54,10 @@ function StatementDrawing({ ctx, frame }: DrawingProps<unknown>) {
   const wallet = easeOut(span(p, 0.16, 0.34));
   const lock = span(p, 0.6, 0.72);
   const travel = easeInOut(span(p, 0.74, 0.97));
-  const token = bezier(...PATH, travel);
-  return (
-    <HoodSvg title="The statement" desc={statementDescribe(ctx)}>
+  const at = bezier(...PATH, travel);
+  const { narrow } = useHoodView();
+  const browser = (
+    <g>
       {/* This browser: the private side. */}
       <rect
         x={14}
@@ -88,12 +90,22 @@ function StatementDrawing({ ctx, frame }: DrawingProps<unknown>) {
         <Label x={82} y={238} size={12} className="fill-ink">
           Solution
         </Label>
-        <Label x={136} y={238} size={11} className="fill-ink-faint">
+        <Label x={narrow ? 62 : 136} y={narrow ? 258 : 238} size={11} className="fill-ink-faint">
           private, stays here
         </Label>
       </g>
-
-      {/* The public side. */}
+    </g>
+  );
+  const token = (x: number, y: number) => (
+    <g transform={`translate(${n2(x)} ${n2(y)})`}>
+      <rect x={-22} y={-11} width={44} height={22} rx={6} className={tone.fill} />
+      <Label x={0} y={4} size={12} anchor="middle" className="fill-canvas font-medium" mono>
+        π
+      </Label>
+    </g>
+  );
+  const publicSide = (
+    <g>
       <Eyebrow x={290} y={54} opacity={span(p, 0, 0.08)}>
         Public inputs
       </Eyebrow>
@@ -117,27 +129,33 @@ function StatementDrawing({ ctx, frame }: DrawingProps<unknown>) {
           {shortenAddress(prover, 6)}
         </Chip>
         <Label x={292} y={232} size={11} className="fill-ink-faint" opacity={wallet}>
-          Wallet: the proof is made for it
+          {narrow ? "the proof is made for it" : "Wallet: the proof is made for it"}
         </Label>
       </g>
-
-      {/* Only the proof leaves. */}
-      <DrawPath d={bezierPath(PATH)} t={span(p, 0.7, 0.8)} dashed className="stroke-line-strong" />
-      {travel > 0 ? (
-        <g transform={`translate(${n2(token[0])} ${n2(token[1])})`}>
-          <rect x={-22} y={-11} width={44} height={22} rx={6} className={tone.fill} />
-          <text
-            x={0}
-            y={0}
-            dy="0.36em"
-            textAnchor="middle"
-            fontSize={12}
-            className="fill-canvas font-medium font-mono"
-          >
-            π
-          </text>
+      {narrow && travel > 0 ? (
+        <g opacity={n2(travel)}>
+          {token(lerp(270, 314, travel), 262)}
+          <Label x={344} y={266} size={11} className="fill-ink-muted">
+            only the proof leaves
+          </Label>
         </g>
       ) : null}
+    </g>
+  );
+  return (
+    <HoodSvg
+      title="The statement"
+      desc={statementDescribe(ctx)}
+      panels={[
+        { key: "browser", box: [8, 24, 258, 280], node: browser, maxScale: 1.15 },
+        { key: "public", box: [282, 40, 470, 278], node: publicSide, maxScale: 1.3 },
+      ]}
+    >
+      {browser}
+      {publicSide}
+      {/* Only the proof leaves. */}
+      <DrawPath d={bezierPath(PATH)} t={span(p, 0.7, 0.8)} dashed className="stroke-line-strong" />
+      {travel > 0 ? token(at[0], at[1]) : null}
       <Label
         x={446}
         y={266}

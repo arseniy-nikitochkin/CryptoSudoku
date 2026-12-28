@@ -12,21 +12,6 @@ import { type HoodSide, type HoodSystem, SIDE_SHORT } from "./model.ts";
 /** Spec 8's stages of the systems still being built, by side. */
 const OUTLINES: Readonly<Partial<Record<HoodSystem, ReadonlyArray<readonly [HoodSide, string]>>>> =
   {
-    plonk: [
-      ["statement", "The statement"],
-      ["prover", "Gate table and copy constraints"],
-      ["prover", "Round 1: commitments to the wire polynomials"],
-      ["prover", "Round 2: the permutation's grand product"],
-      ["prover", "Round 3: the quotient"],
-      ["prover", "Round 4: evaluations at ζ"],
-      ["prover", "Round 5: opening proofs"],
-      ["proof", "Commitments and evaluations"],
-      ["delivery", "One transaction"],
-      ["verifier", "Transcript replayed, public inputs at ζ"],
-      ["verifier", "Commitments combined"],
-      ["verifier", "Check of two pairings"],
-      ["verdict", "Accepted, or the check that failed"],
-    ],
     stark: [
       ["statement", "The statement"],
       ["prover", "Execution trace"],
