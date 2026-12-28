@@ -1,0 +1,1596 @@
+{
+  "kind": "rootNode",
+  "standard": "codama",
+  "version": "1.9.2",
+  "program": {
+    "kind": "programNode",
+    "name": "sudokuBounty",
+    "publicKey": "Eby5azNebEU1Cpx5vuDmHf54T81soAH5yQL3MMRod18a",
+    "version": "0.1.0",
+    "origin": "shank",
+    "accounts": [
+      {
+        "kind": "accountNode",
+        "name": "bounty",
+        "size": 536,
+        "data": {
+          "kind": "structTypeNode",
+          "fields": [
+            {
+              "kind": "structFieldTypeNode",
+              "name": "discriminator",
+              "defaultValueStrategy": "omitted",
+              "type": {
+                "kind": "numberTypeNode",
+                "format": "u8",
+                "endian": "le"
+              },
+              "defaultValue": {
+                "kind": "numberValueNode",
+                "number": 1
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "name": "version",
+              "type": {
+                "kind": "numberTypeNode",
+                "format": "u8",
+                "endian": "le"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "name": "bump",
+              "type": {
+                "kind": "numberTypeNode",
+                "format": "u8",
+                "endian": "le"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "name": "asset",
+              "type": {
+                "kind": "numberTypeNode",
+                "format": "u8",
+                "endian": "le"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "name": "boxSide",
+              "type": {
+                "kind": "numberTypeNode",
+                "format": "u8",
+                "endian": "le"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "name": "maxWinners",
+              "type": {
+                "kind": "numberTypeNode",
+                "format": "u8",
+                "endian": "le"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "name": "winnersLen",
+              "type": {
+                "kind": "numberTypeNode",
+                "format": "u8",
+                "endian": "le"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "name": "claimed",
+              "type": {
+                "kind": "numberTypeNode",
+                "format": "u8",
+                "endian": "le"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "name": "refunded",
+              "type": {
+                "kind": "numberTypeNode",
+                "format": "u8",
+                "endian": "le"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "name": "mode",
+              "type": {
+                "kind": "numberTypeNode",
+                "format": "u8",
+                "endian": "le"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "name": "schemes",
+              "type": {
+                "kind": "numberTypeNode",
+                "format": "u16",
+                "endian": "le"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "name": "creator",
+              "type": {
+                "kind": "publicKeyTypeNode"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "name": "mint",
+              "type": {
+                "kind": "publicKeyTypeNode"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "name": "vault",
+              "type": {
+                "kind": "publicKeyTypeNode"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "name": "id",
+              "type": {
+                "kind": "numberTypeNode",
+                "format": "u64",
+                "endian": "le"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "name": "prizePerWinner",
+              "type": {
+                "kind": "numberTypeNode",
+                "format": "u64",
+                "endian": "le"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "name": "createdSlot",
+              "type": {
+                "kind": "numberTypeNode",
+                "format": "u64",
+                "endian": "le"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "name": "commitDeadline",
+              "type": {
+                "kind": "numberTypeNode",
+                "format": "i64",
+                "endian": "le"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "name": "revealDeadline",
+              "type": {
+                "kind": "numberTypeNode",
+                "format": "i64",
+                "endian": "le"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "name": "commitCount",
+              "type": {
+                "kind": "numberTypeNode",
+                "format": "u32",
+                "endian": "le"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "name": "winners",
+              "type": {
+                "kind": "arrayTypeNode",
+                "item": {
+                  "kind": "numberTypeNode",
+                  "format": "u32",
+                  "endian": "le"
+                },
+                "count": {
+                  "kind": "fixedCountNode",
+                  "value": 32
+                }
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "name": "cells",
+              "type": {
+                "kind": "fixedSizeTypeNode",
+                "size": 256,
+                "type": {
+                  "kind": "bytesTypeNode"
+                }
+              }
+            }
+          ]
+        },
+        "pda": {
+          "kind": "pdaLinkNode",
+          "name": "bounty"
+        },
+        "discriminators": [
+          {
+            "kind": "fieldDiscriminatorNode",
+            "name": "discriminator",
+            "offset": 0
+          }
+        ]
+      },
+      {
+        "kind": "accountNode",
+        "name": "submission",
+        "size": 112,
+        "data": {
+          "kind": "structTypeNode",
+          "fields": [
+            {
+              "kind": "structFieldTypeNode",
+              "name": "discriminator",
+              "defaultValueStrategy": "omitted",
+              "type": {
+                "kind": "numberTypeNode",
+                "format": "u8",
+                "endian": "le"
+              },
+              "defaultValue": {
+                "kind": "numberValueNode",
+                "number": 2
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "name": "version",
+              "type": {
+                "kind": "numberTypeNode",
+                "format": "u8",
+                "endian": "le"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "name": "bump",
+              "type": {
+                "kind": "numberTypeNode",
+                "format": "u8",
+                "endian": "le"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "name": "state",
+              "type": {
+                "kind": "numberTypeNode",
+                "format": "u8",
+                "endian": "le"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "name": "bounty",
+              "type": {
+                "kind": "publicKeyTypeNode"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "name": "solver",
+              "type": {
+                "kind": "publicKeyTypeNode"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "name": "commitment",
+              "type": {
+                "kind": "fixedSizeTypeNode",
+                "size": 32,
+                "type": {
+                  "kind": "bytesTypeNode"
+                }
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "name": "seq",
+              "type": {
+                "kind": "numberTypeNode",
+                "format": "u32",
+                "endian": "le"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "name": "bountyCreatedSlot",
+              "type": {
+                "kind": "numberTypeNode",
+                "format": "u64",
+                "endian": "le"
+              }
+            }
+          ]
+        },
+        "pda": {
+          "kind": "pdaLinkNode",
+          "name": "submission"
+        },
+        "discriminators": [
+          {
+            "kind": "fieldDiscriminatorNode",
+            "name": "discriminator",
+            "offset": 0
+          }
+        ]
+      }
+    ],
+    "instructions": [
+      {
+        "kind": "instructionNode",
+        "name": "createBountySol",
+        "optionalAccountStrategy": "programId",
+        "accounts": [
+          {
+            "kind": "instructionAccountNode",
+            "name": "creator",
+            "isWritable": true,
+            "isSigner": true,
+            "isOptional": false,
+            "docs": [
+              "Funds the bounty and gets unwon prizes back"
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "bounty",
+            "isWritable": true,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "Bounty PDA for (creator, id); must not exist"
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "systemProgram",
+            "isWritable": false,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "System Program"
+            ],
+            "defaultValue": {
+              "kind": "publicKeyValueNode",
+              "publicKey": "11111111111111111111111111111111",
+              "identifier": "systemProgram"
+            }
+          }
+        ],
+        "arguments": [
+          {
+            "kind": "instructionArgumentNode",
+            "name": "discriminator",
+            "defaultValueStrategy": "omitted",
+            "type": {
+              "kind": "numberTypeNode",
+              "format": "u8",
+              "endian": "le"
+            },
+            "defaultValue": {
+              "kind": "numberValueNode",
+              "number": 0
+            }
+          },
+          {
+            "kind": "instructionArgumentNode",
+            "name": "id",
+            "type": {
+              "kind": "numberTypeNode",
+              "format": "u64",
+              "endian": "le"
+            }
+          },
+          {
+            "kind": "instructionArgumentNode",
+            "name": "boxSide",
+            "type": {
+              "kind": "numberTypeNode",
+              "format": "u8",
+              "endian": "le"
+            }
+          },
+          {
+            "kind": "instructionArgumentNode",
+            "name": "maxWinners",
+            "type": {
+              "kind": "numberTypeNode",
+              "format": "u8",
+              "endian": "le"
+            }
+          },
+          {
+            "kind": "instructionArgumentNode",
+            "name": "mode",
+            "type": {
+              "kind": "numberTypeNode",
+              "format": "u8",
+              "endian": "le"
+            }
+          },
+          {
+            "kind": "instructionArgumentNode",
+            "name": "schemes",
+            "type": {
+              "kind": "numberTypeNode",
+              "format": "u16",
+              "endian": "le"
+            }
+          },
+          {
+            "kind": "instructionArgumentNode",
+            "name": "prizePerWinner",
+            "type": {
+              "kind": "numberTypeNode",
+              "format": "u64",
+              "endian": "le"
+            }
+          },
+          {
+            "kind": "instructionArgumentNode",
+            "name": "commitDeadline",
+            "type": {
+              "kind": "numberTypeNode",
+              "format": "i64",
+              "endian": "le"
+            }
+          },
+          {
+            "kind": "instructionArgumentNode",
+            "name": "revealDeadline",
+            "type": {
+              "kind": "numberTypeNode",
+              "format": "i64",
+              "endian": "le"
+            }
+          },
+          {
+            "kind": "instructionArgumentNode",
+            "name": "cells",
+            "type": {
+              "kind": "sizePrefixTypeNode",
+              "type": {
+                "kind": "bytesTypeNode"
+              },
+              "prefix": {
+                "kind": "numberTypeNode",
+                "format": "u32",
+                "endian": "le"
+              }
+            }
+          }
+        ],
+        "discriminators": [
+          {
+            "kind": "fieldDiscriminatorNode",
+            "name": "discriminator",
+            "offset": 0
+          }
+        ]
+      },
+      {
+        "kind": "instructionNode",
+        "name": "createBountyToken",
+        "optionalAccountStrategy": "programId",
+        "accounts": [
+          {
+            "kind": "instructionAccountNode",
+            "name": "creator",
+            "isWritable": true,
+            "isSigner": true,
+            "isOptional": false,
+            "docs": [
+              "Funds the bounty and gets unwon prizes back"
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "bounty",
+            "isWritable": true,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "Bounty PDA for (creator, id); must not exist"
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "mint",
+            "isWritable": false,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "Token mint of the prize"
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "creatorTokenAccount",
+            "isWritable": true,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "Source of the prize pool"
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "vault",
+            "isWritable": true,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "Associated token account of the bounty for the mint"
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "tokenProgram",
+            "isWritable": false,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "SPL Token or Token-2022"
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "associatedTokenProgram",
+            "isWritable": false,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "Associated Token Account program"
+            ],
+            "defaultValue": {
+              "kind": "publicKeyValueNode",
+              "publicKey": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+              "identifier": "associatedTokenProgram"
+            }
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "systemProgram",
+            "isWritable": false,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "System Program"
+            ],
+            "defaultValue": {
+              "kind": "publicKeyValueNode",
+              "publicKey": "11111111111111111111111111111111",
+              "identifier": "systemProgram"
+            }
+          }
+        ],
+        "arguments": [
+          {
+            "kind": "instructionArgumentNode",
+            "name": "discriminator",
+            "defaultValueStrategy": "omitted",
+            "type": {
+              "kind": "numberTypeNode",
+              "format": "u8",
+              "endian": "le"
+            },
+            "defaultValue": {
+              "kind": "numberValueNode",
+              "number": 1
+            }
+          },
+          {
+            "kind": "instructionArgumentNode",
+            "name": "id",
+            "type": {
+              "kind": "numberTypeNode",
+              "format": "u64",
+              "endian": "le"
+            }
+          },
+          {
+            "kind": "instructionArgumentNode",
+            "name": "boxSide",
+            "type": {
+              "kind": "numberTypeNode",
+              "format": "u8",
+              "endian": "le"
+            }
+          },
+          {
+            "kind": "instructionArgumentNode",
+            "name": "maxWinners",
+            "type": {
+              "kind": "numberTypeNode",
+              "format": "u8",
+              "endian": "le"
+            }
+          },
+          {
+            "kind": "instructionArgumentNode",
+            "name": "mode",
+            "type": {
+              "kind": "numberTypeNode",
+              "format": "u8",
+              "endian": "le"
+            }
+          },
+          {
+            "kind": "instructionArgumentNode",
+            "name": "schemes",
+            "type": {
+              "kind": "numberTypeNode",
+              "format": "u16",
+              "endian": "le"
+            }
+          },
+          {
+            "kind": "instructionArgumentNode",
+            "name": "prizePerWinner",
+            "type": {
+              "kind": "numberTypeNode",
+              "format": "u64",
+              "endian": "le"
+            }
+          },
+          {
+            "kind": "instructionArgumentNode",
+            "name": "commitDeadline",
+            "type": {
+              "kind": "numberTypeNode",
+              "format": "i64",
+              "endian": "le"
+            }
+          },
+          {
+            "kind": "instructionArgumentNode",
+            "name": "revealDeadline",
+            "type": {
+              "kind": "numberTypeNode",
+              "format": "i64",
+              "endian": "le"
+            }
+          },
+          {
+            "kind": "instructionArgumentNode",
+            "name": "cells",
+            "type": {
+              "kind": "sizePrefixTypeNode",
+              "type": {
+                "kind": "bytesTypeNode"
+              },
+              "prefix": {
+                "kind": "numberTypeNode",
+                "format": "u32",
+                "endian": "le"
+              }
+            }
+          }
+        ],
+        "discriminators": [
+          {
+            "kind": "fieldDiscriminatorNode",
+            "name": "discriminator",
+            "offset": 0
+          }
+        ]
+      },
+      {
+        "kind": "instructionNode",
+        "name": "commit",
+        "optionalAccountStrategy": "programId",
+        "accounts": [
+          {
+            "kind": "instructionAccountNode",
+            "name": "solver",
+            "isWritable": true,
+            "isSigner": true,
+            "isOptional": false,
+            "docs": [
+              "Commits, and pays the submission rent"
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "bounty",
+            "isWritable": true,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "Bounty being solved"
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "submission",
+            "isWritable": true,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "Submission PDA for (bounty, solver)"
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "systemProgram",
+            "isWritable": false,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "System Program"
+            ],
+            "defaultValue": {
+              "kind": "publicKeyValueNode",
+              "publicKey": "11111111111111111111111111111111",
+              "identifier": "systemProgram"
+            }
+          }
+        ],
+        "arguments": [
+          {
+            "kind": "instructionArgumentNode",
+            "name": "discriminator",
+            "defaultValueStrategy": "omitted",
+            "type": {
+              "kind": "numberTypeNode",
+              "format": "u8",
+              "endian": "le"
+            },
+            "defaultValue": {
+              "kind": "numberValueNode",
+              "number": 2
+            }
+          },
+          {
+            "kind": "instructionArgumentNode",
+            "name": "commitment",
+            "type": {
+              "kind": "fixedSizeTypeNode",
+              "size": 32,
+              "type": {
+                "kind": "bytesTypeNode"
+              }
+            }
+          }
+        ],
+        "discriminators": [
+          {
+            "kind": "fieldDiscriminatorNode",
+            "name": "discriminator",
+            "offset": 0
+          }
+        ]
+      },
+      {
+        "kind": "instructionNode",
+        "name": "reveal",
+        "optionalAccountStrategy": "programId",
+        "accounts": [
+          {
+            "kind": "instructionAccountNode",
+            "name": "solver",
+            "isWritable": false,
+            "isSigner": true,
+            "isOptional": false,
+            "docs": [
+              "Owner of the submission"
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "bounty",
+            "isWritable": true,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "Bounty being solved"
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "submission",
+            "isWritable": true,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "Submission PDA for (bounty, solver)"
+            ]
+          }
+        ],
+        "arguments": [
+          {
+            "kind": "instructionArgumentNode",
+            "name": "discriminator",
+            "defaultValueStrategy": "omitted",
+            "type": {
+              "kind": "numberTypeNode",
+              "format": "u8",
+              "endian": "le"
+            },
+            "defaultValue": {
+              "kind": "numberValueNode",
+              "number": 3
+            }
+          },
+          {
+            "kind": "instructionArgumentNode",
+            "name": "solution",
+            "type": {
+              "kind": "sizePrefixTypeNode",
+              "type": {
+                "kind": "bytesTypeNode"
+              },
+              "prefix": {
+                "kind": "numberTypeNode",
+                "format": "u32",
+                "endian": "le"
+              }
+            }
+          }
+        ],
+        "discriminators": [
+          {
+            "kind": "fieldDiscriminatorNode",
+            "name": "discriminator",
+            "offset": 0
+          }
+        ]
+      },
+      {
+        "kind": "instructionNode",
+        "name": "claimSol",
+        "optionalAccountStrategy": "programId",
+        "accounts": [
+          {
+            "kind": "instructionAccountNode",
+            "name": "solver",
+            "isWritable": true,
+            "isSigner": "either",
+            "isOptional": false,
+            "docs": [
+              "Payee; the submission is derived from it"
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "bounty",
+            "isWritable": true,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "Bounty that holds the prize"
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "submission",
+            "isWritable": true,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "Verified submission in the winners list; closed"
+            ]
+          }
+        ],
+        "arguments": [
+          {
+            "kind": "instructionArgumentNode",
+            "name": "discriminator",
+            "defaultValueStrategy": "omitted",
+            "type": {
+              "kind": "numberTypeNode",
+              "format": "u8",
+              "endian": "le"
+            },
+            "defaultValue": {
+              "kind": "numberValueNode",
+              "number": 4
+            }
+          }
+        ],
+        "discriminators": [
+          {
+            "kind": "fieldDiscriminatorNode",
+            "name": "discriminator",
+            "offset": 0
+          }
+        ]
+      },
+      {
+        "kind": "instructionNode",
+        "name": "claimToken",
+        "optionalAccountStrategy": "programId",
+        "accounts": [
+          {
+            "kind": "instructionAccountNode",
+            "name": "solver",
+            "isWritable": true,
+            "isSigner": "either",
+            "isOptional": false,
+            "docs": [
+              "Payee; the submission is derived from it"
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "bounty",
+            "isWritable": true,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "Bounty that owns the vault"
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "submission",
+            "isWritable": true,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "Verified submission in the winners list; closed"
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "mint",
+            "isWritable": false,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "Token mint of the prize"
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "vault",
+            "isWritable": true,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "Token account that holds the pool"
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "solverTokenAccount",
+            "isWritable": true,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "Destination owned by the solver"
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "tokenProgram",
+            "isWritable": false,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "SPL Token or Token-2022"
+            ]
+          }
+        ],
+        "arguments": [
+          {
+            "kind": "instructionArgumentNode",
+            "name": "discriminator",
+            "defaultValueStrategy": "omitted",
+            "type": {
+              "kind": "numberTypeNode",
+              "format": "u8",
+              "endian": "le"
+            },
+            "defaultValue": {
+              "kind": "numberValueNode",
+              "number": 5
+            }
+          }
+        ],
+        "discriminators": [
+          {
+            "kind": "fieldDiscriminatorNode",
+            "name": "discriminator",
+            "offset": 0
+          }
+        ]
+      },
+      {
+        "kind": "instructionNode",
+        "name": "closeBountySol",
+        "optionalAccountStrategy": "programId",
+        "accounts": [
+          {
+            "kind": "instructionAccountNode",
+            "name": "creator",
+            "isWritable": true,
+            "isSigner": true,
+            "isOptional": false,
+            "docs": [
+              "The bounty's creator"
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "bounty",
+            "isWritable": true,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "Bounty to settle"
+            ]
+          }
+        ],
+        "arguments": [
+          {
+            "kind": "instructionArgumentNode",
+            "name": "discriminator",
+            "defaultValueStrategy": "omitted",
+            "type": {
+              "kind": "numberTypeNode",
+              "format": "u8",
+              "endian": "le"
+            },
+            "defaultValue": {
+              "kind": "numberValueNode",
+              "number": 6
+            }
+          }
+        ],
+        "discriminators": [
+          {
+            "kind": "fieldDiscriminatorNode",
+            "name": "discriminator",
+            "offset": 0
+          }
+        ]
+      },
+      {
+        "kind": "instructionNode",
+        "name": "closeBountyToken",
+        "optionalAccountStrategy": "programId",
+        "accounts": [
+          {
+            "kind": "instructionAccountNode",
+            "name": "creator",
+            "isWritable": true,
+            "isSigner": true,
+            "isOptional": false,
+            "docs": [
+              "The bounty's creator"
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "bounty",
+            "isWritable": true,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "Bounty to settle"
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "mint",
+            "isWritable": false,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "Token mint of the prize"
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "vault",
+            "isWritable": true,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "Token account that holds the pool"
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "creatorTokenAccount",
+            "isWritable": true,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "Destination owned by the creator"
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "tokenProgram",
+            "isWritable": false,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "SPL Token or Token-2022"
+            ]
+          }
+        ],
+        "arguments": [
+          {
+            "kind": "instructionArgumentNode",
+            "name": "discriminator",
+            "defaultValueStrategy": "omitted",
+            "type": {
+              "kind": "numberTypeNode",
+              "format": "u8",
+              "endian": "le"
+            },
+            "defaultValue": {
+              "kind": "numberValueNode",
+              "number": 7
+            }
+          }
+        ],
+        "discriminators": [
+          {
+            "kind": "fieldDiscriminatorNode",
+            "name": "discriminator",
+            "offset": 0
+          }
+        ]
+      },
+      {
+        "kind": "instructionNode",
+        "name": "closeSubmission",
+        "optionalAccountStrategy": "programId",
+        "accounts": [
+          {
+            "kind": "instructionAccountNode",
+            "name": "solver",
+            "isWritable": true,
+            "isSigner": true,
+            "isOptional": false,
+            "docs": [
+              "Owner of the submission; gets the rent back"
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "submission",
+            "isWritable": true,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "Submission PDA for (bounty, solver); closed"
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "bounty",
+            "isWritable": false,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "The bounty stored in the submission; may no longer exist"
+            ]
+          }
+        ],
+        "arguments": [
+          {
+            "kind": "instructionArgumentNode",
+            "name": "discriminator",
+            "defaultValueStrategy": "omitted",
+            "type": {
+              "kind": "numberTypeNode",
+              "format": "u8",
+              "endian": "le"
+            },
+            "defaultValue": {
+              "kind": "numberValueNode",
+              "number": 8
+            }
+          }
+        ],
+        "discriminators": [
+          {
+            "kind": "fieldDiscriminatorNode",
+            "name": "discriminator",
+            "offset": 0
+          }
+        ]
+      }
+    ],
+    "pdas": [
+      {
+        "kind": "pdaNode",
+        "name": "bounty",
+        "seeds": [
+          {
+            "kind": "constantPdaSeedNode",
+            "type": {
+              "kind": "stringTypeNode",
+              "encoding": "utf8"
+            },
+            "value": {
+              "kind": "stringValueNode",
+              "string": "bounty"
+            }
+          },
+          {
+            "kind": "variablePdaSeedNode",
+            "name": "creator",
+            "docs": [
+              "Who funded the bounty"
+            ],
+            "type": {
+              "kind": "publicKeyTypeNode"
+            }
+          },
+          {
+            "kind": "variablePdaSeedNode",
+            "name": "id",
+            "docs": [
+              "The id the creator chose"
+            ],
+            "type": {
+              "kind": "numberTypeNode",
+              "format": "u64",
+              "endian": "le"
+            }
+          }
+        ]
+      },
+      {
+        "kind": "pdaNode",
+        "name": "submission",
+        "seeds": [
+          {
+            "kind": "constantPdaSeedNode",
+            "type": {
+              "kind": "stringTypeNode",
+              "encoding": "utf8"
+            },
+            "value": {
+              "kind": "stringValueNode",
+              "string": "submission"
+            }
+          },
+          {
+            "kind": "variablePdaSeedNode",
+            "name": "bounty",
+            "docs": [
+              "The bounty it belongs to"
+            ],
+            "type": {
+              "kind": "publicKeyTypeNode"
+            }
+          },
+          {
+            "kind": "variablePdaSeedNode",
+            "name": "solver",
+            "docs": [
+              "Who committed"
+            ],
+            "type": {
+              "kind": "publicKeyTypeNode"
+            }
+          }
+        ]
+      }
+    ],
+    "errors": [
+      {
+        "kind": "errorNode",
+        "name": "unsupportedVersion",
+        "code": 6000,
+        "message": "An existing account has a layout version this program does not handle",
+        "docs": [
+          "UnsupportedVersion: An existing account has a layout version this program does not handle"
+        ]
+      },
+      {
+        "kind": "errorNode",
+        "name": "unsupportedMode",
+        "code": 6001,
+        "message": "The admission mode or the accepted schemes are not handled here",
+        "docs": [
+          "UnsupportedMode: The admission mode or the accepted schemes are not handled here"
+        ]
+      },
+      {
+        "kind": "errorNode",
+        "name": "invalidBoard",
+        "code": 6002,
+        "message": "box_side is not 2, 3 or 4, or cells is not box_side^4 bytes",
+        "docs": [
+          "InvalidBoard: box_side is not 2, 3 or 4, or cells is not box_side^4 bytes"
+        ]
+      },
+      {
+        "kind": "errorNode",
+        "name": "invalidGivens",
+        "code": 6003,
+        "message": "A given is above the board side, or a filled value repeats",
+        "docs": [
+          "InvalidGivens: A given is above the board side, or a filled value repeats"
+        ]
+      },
+      {
+        "kind": "errorNode",
+        "name": "invalidWinnerCount",
+        "code": 6004,
+        "message": "max_winners is not from 1 to 32",
+        "docs": [
+          "InvalidWinnerCount: max_winners is not from 1 to 32"
+        ]
+      },
+      {
+        "kind": "errorNode",
+        "name": "invalidPrize",
+        "code": 6005,
+        "message": "prize_per_winner is zero",
+        "docs": [
+          "InvalidPrize: prize_per_winner is zero"
+        ]
+      },
+      {
+        "kind": "errorNode",
+        "name": "invalidSchedule",
+        "code": 6006,
+        "message": "The deadlines break the schedule bounds",
+        "docs": [
+          "InvalidSchedule: The deadlines break the schedule bounds"
+        ]
+      },
+      {
+        "kind": "errorNode",
+        "name": "amountOverflow",
+        "code": 6007,
+        "message": "prize_per_winner times max_winners does not fit in a u64",
+        "docs": [
+          "AmountOverflow: prize_per_winner times max_winners does not fit in a u64"
+        ]
+      },
+      {
+        "kind": "errorNode",
+        "name": "wrongAsset",
+        "code": 6008,
+        "message": "The instruction's asset does not match the bounty's asset",
+        "docs": [
+          "WrongAsset: The instruction's asset does not match the bounty's asset"
+        ]
+      },
+      {
+        "kind": "errorNode",
+        "name": "unsupportedTokenProgram",
+        "code": 6009,
+        "message": "The token program is neither SPL Token nor Token-2022",
+        "docs": [
+          "UnsupportedTokenProgram: The token program is neither SPL Token nor Token-2022"
+        ]
+      },
+      {
+        "kind": "errorNode",
+        "name": "unsupportedMintExtension",
+        "code": 6010,
+        "message": "A Token-2022 mint carries an extension that is not allowed",
+        "docs": [
+          "UnsupportedMintExtension: A Token-2022 mint carries an extension that is not allowed"
+        ]
+      },
+      {
+        "kind": "errorNode",
+        "name": "vaultMismatch",
+        "code": 6011,
+        "message": "The vault is not the bounty's vault",
+        "docs": [
+          "VaultMismatch: The vault is not the bounty's vault"
+        ]
+      },
+      {
+        "kind": "errorNode",
+        "name": "depositMismatch",
+        "code": 6012,
+        "message": "The deposit did not grow the vault balance by exactly the total",
+        "docs": [
+          "DepositMismatch: The deposit did not grow the vault balance by exactly the total"
+        ]
+      },
+      {
+        "kind": "errorNode",
+        "name": "destinationNotOwned",
+        "code": 6013,
+        "message": "The destination token account does not belong to the payee",
+        "docs": [
+          "DestinationNotOwned: The destination token account does not belong to the payee"
+        ]
+      },
+      {
+        "kind": "errorNode",
+        "name": "commitClosed",
+        "code": 6014,
+        "message": "The commit phase is over",
+        "docs": [
+          "CommitClosed: The commit phase is over"
+        ]
+      },
+      {
+        "kind": "errorNode",
+        "name": "revealNotOpen",
+        "code": 6015,
+        "message": "The reveal phase has not started",
+        "docs": [
+          "RevealNotOpen: The reveal phase has not started"
+        ]
+      },
+      {
+        "kind": "errorNode",
+        "name": "revealClosed",
+        "code": 6016,
+        "message": "The reveal phase is over",
+        "docs": [
+          "RevealClosed: The reveal phase is over"
+        ]
+      },
+      {
+        "kind": "errorNode",
+        "name": "claimNotOpen",
+        "code": 6017,
+        "message": "This winner cannot be paid before the reveal deadline",
+        "docs": [
+          "ClaimNotOpen: This winner cannot be paid before the reveal deadline"
+        ]
+      },
+      {
+        "kind": "errorNode",
+        "name": "closeNotAllowed",
+        "code": 6018,
+        "message": "The bounty or submission cannot be closed yet, or ever by this path",
+        "docs": [
+          "CloseNotAllowed: The bounty or submission cannot be closed yet, or ever by this path"
+        ]
+      },
+      {
+        "kind": "errorNode",
+        "name": "commitmentMismatch",
+        "code": 6019,
+        "message": "The revealed solution does not hash to the stored commitment",
+        "docs": [
+          "CommitmentMismatch: The revealed solution does not hash to the stored commitment"
+        ]
+      },
+      {
+        "kind": "errorNode",
+        "name": "invalidSolution",
+        "code": 6020,
+        "message": "The revealed solution is not valid for the board",
+        "docs": [
+          "InvalidSolution: The revealed solution is not valid for the board"
+        ]
+      },
+      {
+        "kind": "errorNode",
+        "name": "alreadyVerified",
+        "code": 6021,
+        "message": "The submission has already been revealed",
+        "docs": [
+          "AlreadyVerified: The submission has already been revealed"
+        ]
+      },
+      {
+        "kind": "errorNode",
+        "name": "staleSubmission",
+        "code": 6022,
+        "message": "The submission belongs to an earlier bounty at the same address",
+        "docs": [
+          "StaleSubmission: The submission belongs to an earlier bounty at the same address"
+        ]
+      },
+      {
+        "kind": "errorNode",
+        "name": "notAWinner",
+        "code": 6023,
+        "message": "The submission does not hold, or can no longer win, a winner slot",
+        "docs": [
+          "NotAWinner: The submission does not hold, or can no longer win, a winner slot"
+        ]
+      },
+      {
+        "kind": "errorNode",
+        "name": "accountNotWritable",
+        "code": 6024,
+        "message": "An account that is written was not passed as writable",
+        "docs": [
+          "AccountNotWritable: An account that is written was not passed as writable"
+        ]
+      },
+      {
+        "kind": "errorNode",
+        "name": "invalidAccountSize",
+        "code": 6025,
+        "message": "A bounty or submission account does not have its exact layout size",
+        "docs": [
+          "InvalidAccountSize: A bounty or submission account does not have its exact layout size"
+        ]
+      },
+      {
+        "kind": "errorNode",
+        "name": "invalidSolutionLength",
+        "code": 6026,
+        "message": "The revealed solution does not have one byte per cell",
+        "docs": [
+          "InvalidSolutionLength: The revealed solution does not have one byte per cell"
+        ]
+      },
+      {
+        "kind": "errorNode",
+        "name": "notVerified",
+        "code": 6027,
+        "message": "The submission has not been revealed, so it cannot be paid",
+        "docs": [
+          "NotVerified: The submission has not been revealed, so it cannot be paid"
+        ]
+      },
+      {
+        "kind": "errorNode",
+        "name": "bountyMismatch",
+        "code": 6028,
+        "message": "The bounty account is not the one the submission belongs to",
+        "docs": [
+          "BountyMismatch: The bounty account is not the one the submission belongs to"
+        ]
+      },
+      {
+        "kind": "errorNode",
+        "name": "duplicateAccounts",
+        "code": 6029,
+        "message": "Two token accounts that must differ are the same",
+        "docs": [
+          "DuplicateAccounts: Two token accounts that must differ are the same"
+        ]
+      },
+      {
+        "kind": "errorNode",
+        "name": "mintMismatch",
+        "code": 6030,
+        "message": "The mint is not the bounty's mint",
+        "docs": [
+          "MintMismatch: The mint is not the bounty's mint"
+        ]
+      },
+      {
+        "kind": "errorNode",
+        "name": "invalidVault",
+        "code": 6031,
+        "message": "The vault does not look like a fresh associated token account",
+        "docs": [
+          "InvalidVault: The vault does not look like a fresh associated token account"
+        ]
+      }
+    ]
+  }
+}

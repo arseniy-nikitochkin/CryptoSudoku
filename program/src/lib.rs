@@ -19,6 +19,8 @@ pub mod accounts;
 pub mod admission;
 pub mod constants;
 pub mod error;
+#[cfg(feature = "idl")]
+mod idl;
 pub mod instruction;
 pub mod settlement;
 pub mod state;
@@ -32,10 +34,10 @@ use crate::{
     settlement::{close_bounty, create_bounty},
 };
 
-// Placeholder program id: the program keypair does not exist yet. Replace this
-// address with the real one when it does. The program reads its own address
-// from the runtime, so only clients and the IDL use this constant.
-pinocchio::address::declare_id!("SudokuBountyP1aceho1der11111111111111111111");
+// The program id: the address of the program keypair, which is kept outside the
+// repository. The program reads its own address from the runtime, so only
+// clients and the IDL use this constant.
+pinocchio::address::declare_id!("Eby5azNebEU1Cpx5vuDmHf54T81soAH5yQL3MMRod18a");
 
 entrypoint!(process_instruction);
 

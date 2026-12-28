@@ -14,6 +14,12 @@ pinocchio-token.workspace = true
 pinocchio-token-2022.workspace = true
 solana-sha256-hasher.workspace = true
 sudoku-core.workspace = true
+# Only for generating the IDL (`pnpm generate`, spec 7.1). Off by default, so
+# the deployed binary does not depend on it.
+shank = { version = "=0.4.9", optional = true }
+
+[features]
+idl = ["dep:shank"]
 
 [dev-dependencies]
 mollusk-svm.workspace = true
@@ -37,6 +43,8 @@ solana-transaction-error = "=3.4.0"
 solana-clock = "=3.2.1"
 # Compute-unit report of spec 5.8, same version as `mollusk-svm`.
 mollusk-svm-bencher = "=0.16.4"
+# Reads crates/sudoku-core/tests/vectors.json (shared vectors); the version already in Cargo.lock.
+serde_json = "=1.0.157"
 
 [[bench]]
 name = "compute"

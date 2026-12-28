@@ -1,0 +1,131 @@
+# @sudoku-bounty/sdk
+
+TypeScript SDK of Sudoku Bounty (spec 7). Built on Solana Kit and the generated
+client `@sudoku-bounty/client`. Runs in browsers and Node 24 or newer.
+
+## Install
+
+The package is private to this workspace. In another workspace package:
+
+```json
+{
+  "dependencies": { "@sudoku-bounty/sdk": "workspace:*" },
+  "peerDependencies": { "@solana/kit": "^8.6.0" }
+}
+```
+
+`litesvm` (^1.6.5) is an optional peer, needed only for `@sudoku-bounty/sdk/litesvm`.
+
+Export paths:
+
+- `@sudoku-bounty/sdk`: client, actions, reads, errors, transport types, memory and browser stores.
+- `@sudoku-bounty/sdk/node`: `createFileSolutionStore(directory)`. Node only.
+- `@sudoku-bounty/sdk/litesvm`: `createLiteSvmTransport(svm)` and `createLiteSvmScheduler(svm)`.
+
+## Example: create to payout
+
+```ts
+import { generateKeyPairSigner } from "@solana/kit";
+import { Board, createSudokuBountyClient, hours, minutes } from "@sudoku-bounty/sdk";
+import { createFileSolutionStore } from "@sudoku-bounty/sdk/node";
+
+const wallet = await generateKeyPairSigner(); // any Kit transaction signer
+// In Node the solution must survive a restart: use the file store, not the default memory store.
+const store = createFileSolutionStore("./solutions");
+const client = await createSudokuBountyClient({ wallet, store, cluster: "devnet" });
+const sdk = client.sudokuBounty;
+
+const board = Board.parse("1200340021430321");
+const { bounty } = await sdk.createBounty({
+  board,
+  prize: { asset: "SOL", perWinner: 1_000_000_000n },
+  winners: 1,
+  schedule: { commitFor: minutes(30), revealFor: hours(48) },
+});
+
+// A solver commits; the solution is stored before the commit is signed.
+await sdk.commit({
+  bounty,
+  solution: Uint8Array.from([1, 2, 3, 4, 3, 4, 1, 2, 2, 1, 4, 3, 4, 3, 2, 1]),
+});
+
+// Waits until the finalized clock allows reveals, then reveals and claims in one transaction.
+await sdk.reveal({ bounty });
+
+// The creator closes after the reveal deadline. The bounty has one winner, who is paid, so the
+// close returns the rent. With unpaid winners, close refunds the unwon prizes and the accounts stay open.
+await sdk.closeBounty({ bounty });
+```
+
+`createSudokuBountyClient` takes `wallet` (the actor: creator or solver, deposits the prize and
+pays the rent of the program's accounts) and, optionally, `feePayer` (fees, and the rent of a token
+account that a claim or close creates). A fee payer alone never acts: every action then throws
+`WalletRequiredError`. `readTimeoutMs` bounds how long a failed read is repeated (default two
+minutes; `commit` and `reveal` repeat until their deadline).
+
+`reveal` resolves with `sent: false` and `notSent` set when an earlier reveal of this solver had
+already landed; `claimDue` says whether a claim is still to be sent.
+
+Reads need no wallet: `createSudokuBountyClient({ cluster: "devnet" })` then
+`getStatus`, `listBounties`, `listSubmissions`, `describeAsset`.
+
+## Solution store
+
+The store holds the solution between commit and reveal.
+
+- Default: browser storage where `localStorage` exists, else memory (lost when the process ends).
+- Node: `createFileSolutionStore(directory)` from `/node`.
+- Browser: `createBrowserSolutionStore({ storage?, prefix? })`.
+- Memory: `createMemorySolutionStore()`.
+- Own store: implement `SolutionStore` (`put` never overwrites, `get`, `list`, `addPending`, `clearPending`, `delete`).
+
+A store that refuses the solution stops the commit, unless `allowMemoryOnly: true` is given.
+`pruneSolutions()` deletes entries only under the finalized-state conditions of spec 8.
+
+## Errors
+
+All errors extend `SudokuBountyError` and carry a `kind`. Check with `isSudokuBountyError(error, kind)`.
+The main ones: `InvalidInputError`, `InvalidBoardError`, `InvalidScheduleError`, `UnsupportedMintError`,
+`TokenAccountError`, `WalletRequiredError`, `WalletChangedBlockhashError`, `WalletChangedTransactionError`, `InvalidAccountError`,
+`WrongPhaseError`, `CommitPendingError`, `ReplaceRequiredError`, `SolutionStoreError`,
+`SolutionNotFoundError`, `SolutionMismatchError`, `InvalidStateError`, `TransactionFailedError`
+(with `stage`, `failure` and the program error name), `OutcomeUnknownError`, `AbortedError`, `NetworkError`.
+
+`OutcomeUnknownError` means the SDK could not read the chain after signing. Nothing is signed again.
+Check the bounty with `getStatus` before retrying.
+
+## Testing
+
+`Transport` and `Scheduler` are exported with their contracts. Pass your own through
+`sudokuBounty({ transport, scheduler, programAddress })`. `createLiteSvmTransport(svm)` moves the
+clock through LiteSVM (`svm.setClock`); `createLiteSvmScheduler(svm)` advances the slot by one per sleep.
+
+## Resending and background tabs
+
+Resending and polling use timers. A browser throttles the timers of a background tab (to about
+once a second, and to once a minute after a few minutes), so a call in a hidden tab resends and
+polls less often. Nothing is signed again in that time: a transaction is signed again only after
+it can no longer land. A call that must land before a deadline should run in a visible tab, or in
+Node.
+
+## What costs SOL
+
+- Every transaction: the base fee (5000 lamports per signature) plus a priority fee, capped per spec 7.2.
+- `createBounty`: the prize, rent for the Bounty account (and for the vault token account for a token prize).
+- `commit`: rent for the Submission account (112 bytes), returned by `recoverRent` or at payout.
+- `reveal` and `claim` for a token prize: rent for the winner's associated token account when it is missing.
+- `closeBounty` for a token prize: rent for the creator's associated token account when it is missing and tokens are returned.
+
+## Limitations a caller must know (spec 14.1)
+
+- One person with several wallets can take several prizes. A creator who knows the solution can win.
+- Prizes are paid once reveals open, not when the puzzle is solved. A solver who misses the reveal phase or loses the solution gets nothing.
+- Someone willing to pay can crowd a reveal phase. Re-committing from one wallet can delay every winner until `reveal_deadline`.
+- The program does not check that a puzzle is solvable or unique.
+- A frozen or memo-required associated token account blocks payouts through this SDK, which always pays the associated token account. A frozen vault or an issuer freeze can lock a token prize.
+- Token-2022 mints with fee, hook, delegate, pause, non-transferable, default-state or confidential extensions are rejected.
+- A commit first sent within about 90 seconds of `commit_deadline` gets one signature; its fee cannot be raised.
+- A wallet that can only sign and send by itself cannot be used. A wallet that replaces the blockhash gives `WalletChangedBlockhashError` and nothing is sent.
+- Stored solutions live in one browser or one directory. Losing them loses the prize.
+- `listBounties` relies on `getProgramAccounts`.
+- Bounty accounts stay open, with their rent, until every winner is paid.

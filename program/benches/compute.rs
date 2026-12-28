@@ -1,39 +1,174 @@
-//! Compute units per instruction and board size (spec 5.8), with Mollusk's
-//! bencher. Run with `cargo bench -p sudoku-bounty --bench compute`; the table is
-//! written to `target/benches/compute_units.md`.
+//! Compute units per instruction, board size, winners-list length, token kind
+//! and program-address search (spec 5.8), with Mollusk's bencher. Run with
+//! `cargo bench -p sudoku-bounty --bench compute`; the table is written to
+//! `target/benches/compute_units.md`, and the scans, slopes and stage
+//! breakdowns behind `docs/compute.md` to `target/benches/compute_analysis.md`.
 //!
 //! The clock is fixed after the commit deadline plus the reveal gap, so the
 //! fixtures that need another phase carry their own deadlines.
+//!
+//! Two kinds of rows:
+//!
+//! - The "legacy" rows are the ones of the first report (0 or 1 winners, SPL
+//!   Token only, addresses with whatever bump they happen to have). They are kept
+//!   unchanged so that the old figures stay comparable.
+//! - The other rows pin the bump of every address the program searches for to
+//!   255 (the search ends at its first candidate), so a row shows the base cost.
+//!   Rows named `[bump N]` repeat a row at a lower bump; the difference divided
+//!   by `255 - N` is the cost of one extra candidate.
+//!
+//! Every row is run once here first and must succeed, so a figure never comes
+//! from a failing run. The diagnostics in the analysis (stage breakdown of
+//! `reveal`) are failing runs by design and are not rows.
 
 #[path = "../tests/common/mod.rs"]
 mod common;
 
 use common::token::*;
 use common::*;
+use mollusk_svm::Mollusk;
 use mollusk_svm_bencher::MolluskComputeUnitBencher;
 use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::Instruction;
+use std::fmt::Write as _;
 
 const T: i64 = REVEAL_OPENS + 10;
 
 struct Row {
+    group: &'static str,
+    legacy: bool,
     name: String,
     ix: Instruction,
     accounts: Vec<(Address, Account)>,
 }
 
-fn row(name: &str, size: u8, case: Case) -> Row {
-    let n = board_side(size);
-    Row {
-        name: format!("{name} {n}x{n}"),
-        ix: case.ix,
-        accounts: case.accounts,
+fn make_mollusk() -> Mollusk {
+    let mut m = mollusk_tokens();
+    m.sysvars.clock.unix_timestamp = T;
+    m
+}
+
+/// Runs `case`, asserts that it succeeds and returns the units consumed.
+fn cu(m: &Mollusk, label: &str, case: &Case) -> u64 {
+    let res = case.run(m);
+    assert_eq!(res.raw_result, Ok(()), "row `{label}` must succeed");
+    res.compute_units_consumed
+}
+
+// ---------------------------------------------------------------------------
+// Addresses with a chosen bump
+// ---------------------------------------------------------------------------
+
+fn creator_with(id: u64, bump: u8) -> Address {
+    loop {
+        let c = unique();
+        if bounty_pda(&c, id).1 == bump {
+            return c;
+        }
     }
 }
 
-fn rows() -> Vec<Row> {
-    let mut rows = Vec::new();
+fn solver_with(bounty: &Address, bump: u8) -> Address {
+    loop {
+        let s = unique();
+        if submission_pda(bounty, &s).1 == bump {
+            return s;
+        }
+    }
+}
+
+fn ata_bump(wallet: &Address, program: &Address, mint: &Address) -> u8 {
+    Address::find_program_address(
+        &[wallet.as_ref(), program.as_ref(), mint.as_ref()],
+        &ata_program(),
+    )
+    .1
+}
+
+/// A wallet whose associated token account for `mint` has `bump`.
+fn wallet_for_ata(program: &Address, mint: &Address, bump: u8) -> Address {
+    loop {
+        let w = unique();
+        if ata_bump(&w, program, mint) == bump {
+            return w;
+        }
+    }
+}
+
+/// A mint for which `wallet`'s associated token account has `bump`.
+fn mint_for_ata(wallet: &Address, program: &Address, bump: u8) -> Address {
+    loop {
+        let mint = unique();
+        if ata_bump(wallet, program, &mint) == bump {
+            return mint;
+        }
+    }
+}
+
+fn kind_name(k: MintKind) -> &'static str {
+    match k {
+        MintKind::Spl => "SPL Token",
+        MintKind::Token2022 => "Token-2022",
+        MintKind::Token2022Allowed => "Token-2022 + all extensions",
+    }
+}
+
+/// A token bounty at rest whose Bounty address has `bounty_bump` and whose
+/// vault has `vault_bump`; the solver is chosen by the caller.
+fn tfx(kind: MintKind, bounty_bump: u8, vault_bump: u8) -> TokFx {
+    let creator = creator_with(1, bounty_bump);
+    let baddr = bounty_pda(&creator, 1).0;
+    let mint = mint_for_ata(&baddr, &kind.program(), vault_bump);
+    let mut bounty = BountyState::new(&creator, 1);
+    bounty.asset = kind.asset();
+    bounty.mint = mint;
+    bounty.prize = TOKEN_PRIZE;
+    bounty.commit_count = 1;
+    let vault = ata(&baddr, &kind.program(), &mint);
+    bounty.vault = vault;
+    TokFx {
+        kind,
+        token_program: kind.program(),
+        mint,
+        creator,
+        solver: unique(),
+        bounty,
+        vault,
+        solution: solution(2),
+    }
+}
+
+/// Token accounts that Token-2022 itself creates carry `ImmutableOwner`
+/// (170 bytes); the hand-built 165-byte ones of the fixtures do not. Give the
+/// Token-2022 ones the extension, so the token program parses what it parses on
+/// a real account.
+fn real(mut case: Case) -> Case {
+    for (_, a) in case.accounts.iter_mut() {
+        if a.owner == token_2022_program() && a.data.len() == 165 {
+            a.data.push(2);
+            a.data.extend_from_slice(&tlv(ext::IMMUTABLE_OWNER));
+        }
+    }
+    case
+}
+
+// ---------------------------------------------------------------------------
+// Rows of the first report, unchanged
+// ---------------------------------------------------------------------------
+
+fn legacy(rows: &mut Vec<Row>, name: &'static str, size: u8, case: Case) {
+    let n = board_side(size);
+    rows.push(Row {
+        group: name,
+        legacy: true,
+        name: format!("{name} {n}x{n}"),
+        ix: case.ix,
+        accounts: case.accounts,
+    });
+}
+
+fn legacy_rows(rows: &mut Vec<Row>) {
     // The same addresses for every board size, so that the cost of searching a
     // program address (it grows with the bump found) is the same in each row.
     let creator = unique();
@@ -51,34 +186,44 @@ fn rows() -> Vec<Row> {
             reveal_deadline: T + 100_000,
             ..CreateArgs::new(1)
         };
-        rows.push(row("create_bounty_sol", size, create_case(&creator, &args)));
+        legacy(
+            rows,
+            "create_bounty_sol",
+            size,
+            create_case(&creator, &args),
+        );
 
         let mut open = BountyState::new(&creator, 2).with_box(size);
         open.max_winners = 2;
         open.commit_deadline = RD - 4_000;
         let c = commitment(&open.address(), &solver, &sol);
-        rows.push(row("commit", size, commit_case(&open, &solver, &c, None)));
+        legacy(rows, "commit", size, commit_case(&open, &solver, &c, None));
 
         let mut b = BountyState::new(&creator, 3).with_box(size);
         b.max_winners = 2;
         b.commit_count = 1;
         let sub = SubState::new(&b, &solver, 0, &sol);
-        rows.push(row("reveal", size, reveal_case(&b, &sub, &solver, &sol)));
+        legacy(rows, "reveal", size, reveal_case(&b, &sub, &solver, &sol));
 
         let mut won = b.clone();
         won.winners = vec![0];
         let verified = sub.clone().verified();
-        rows.push(row("claim_sol", size, claim_case(&won, &verified, &solver)));
+        legacy(
+            rows,
+            "claim_sol",
+            size,
+            claim_case(&won, &verified, &solver),
+        );
 
         let mut done = won.clone();
         done.claimed = 1;
         done.reveal_deadline = T - 1;
         let mut close = close_bounty_case(&done, &creator);
         close.account_mut(&done.address()).lamports = rent(BOUNTY_LEN) + PRIZE;
-        rows.push(row("close_bounty_sol", size, close));
+        legacy(rows, "close_bounty_sol", size, close);
 
         let cs = close_submission_case(&sub, &solver, &b.address(), b.account());
-        rows.push(row("close_submission", size, cs));
+        legacy(rows, "close_submission", size, cs);
 
         // Token bounty fixtures (SPL Token).
         let mut fx = base.clone();
@@ -93,27 +238,958 @@ fn rows() -> Vec<Row> {
             ..fx.create_args(2)
         };
         let (case, _) = fx.create_case(&targs);
-        rows.push(row("create_bounty_token", size, case));
+        legacy(rows, "create_bounty_token", size, case);
 
         let mut tb = fx.clone();
         tb.bounty.winners = vec![0];
         let tsub = tb.committed(0).verified();
         let case = tb.claim_case(&tsub, 2 * TOKEN_PRIZE, tb.solver_ata(0), false);
-        rows.push(row("claim_token", size, case));
+        legacy(rows, "claim_token", size, case);
 
         let mut td = fx.clone();
         td.bounty.winners = vec![0];
         td.bounty.claimed = 1;
         td.bounty.reveal_deadline = T - 1;
         let case = td.close_case(2 * TOKEN_PRIZE, td.creator_dest(0));
-        rows.push(row("close_bounty_token", size, case));
+        legacy(rows, "close_bounty_token", size, case);
     }
-    rows
+}
+
+// ---------------------------------------------------------------------------
+// Fixture builders of the new rows
+// ---------------------------------------------------------------------------
+
+/// A SOL bounty with `max_winners = 32` and the given winners list, and a
+/// Committed submission with `seq`.
+fn list_bounty(size: u8, creator: &Address, winners: Vec<u32>) -> BountyState {
+    let mut b = BountyState::new(creator, 7).with_box(size);
+    b.max_winners = 32;
+    b.commit_count = 64;
+    b.winners = winners;
+    b
+}
+
+fn reveal_with(size: u8, creator: &Address, solver: &Address, winners: Vec<u32>, seq: u32) -> Case {
+    let sol = solution(size);
+    let b = list_bounty(size, creator, winners);
+    let sub = SubState::new(&b, solver, seq, &sol);
+    reveal_case(&b, &sub, solver, &sol)
+}
+
+/// The positions of `reveal` the report names: (label, winners before, seq).
+fn reveal_positions() -> Vec<(&'static str, Vec<u32>, u32)> {
+    let skip = |skip: u32, to: u32| (0..=to).filter(|s| *s != skip).collect::<Vec<u32>>();
+    vec![
+        ("empty list, 0 of 32", vec![], 0),
+        ("31 of 32, front", (1..=31).collect(), 0),
+        ("31 of 32, middle", skip(15, 31), 15),
+        ("31 of 32, end", (0..=30).collect(), 31),
+        (
+            "31 of 32, costliest found",
+            (0..31).map(|i| 2 * i).collect(),
+            57,
+        ),
+        ("32 of 32, front, drops the last", (1..=32).collect(), 0),
+        ("32 of 32, middle, drops the last", skip(15, 32), 15),
+        (
+            "32 of 32, costliest found",
+            (0..32).map(|i| 2 * i).collect(),
+            59,
+        ),
+        (
+            "32 of 32, just below the highest",
+            (0..=30).chain([40]).collect(),
+            35,
+        ),
+    ]
+}
+
+fn full_sol_bounty(creator: &Address) -> BountyState {
+    let mut b = BountyState::new(creator, 9);
+    b.max_winners = 32;
+    b.commit_count = 40;
+    b.winners = (0..32).collect();
+    b
+}
+
+/// `claim_sol` on a full list for the submission with `seq`.
+fn claim_sol_with(creator: &Address, solver: &Address, seq: u32) -> Case {
+    let b = full_sol_bounty(creator);
+    let sub = SubState::new(&b, solver, seq, &solution(2)).verified();
+    claim_case(&b, &sub, solver)
+}
+
+/// `claim_token` on a full list: the solver's associated token account has bump
+/// `ata_bump` for this kind, and the solver signs or not.
+fn claim_token_with(kind: MintKind, seq: u32, signed: bool, ata_bump_wanted: u8) -> Case {
+    let mut fx = tfx(kind, 255, 255);
+    fx.solver = wallet_for_ata(&fx.token_program, &fx.mint, ata_bump_wanted);
+    fx.bounty.max_winners = 32;
+    fx.bounty.commit_count = 40;
+    fx.bounty.winners = (0..32).collect();
+    let sub = fx.committed(seq).verified();
+    real(fx.claim_case(&sub, 32 * TOKEN_PRIZE, fx.solver_ata(0), signed))
+}
+
+/// The three forms of closing a SOL bounty.
+#[derive(Clone, Copy)]
+enum Form {
+    /// Refunds unwon prizes, then closes: the last payout was claimed.
+    RefundAndClose,
+    /// As above, and the vault holds more than the refund (a donation): a
+    /// second transfer sweeps it.
+    RefundAndCloseWithLeftover,
+    /// Refunds unwon prizes and leaves the accounts open: a winner is unpaid.
+    RefundOnly,
+    /// Nothing to refund; closes.
+    CloseOnly,
+}
+
+impl Form {
+    fn name(self) -> &'static str {
+        match self {
+            Form::RefundAndClose => "refund and close",
+            Form::RefundAndCloseWithLeftover => "refund, sweep a leftover and close",
+            Form::RefundOnly => "refund only",
+            Form::CloseOnly => "close only",
+        }
+    }
+
+    /// (max_winners, winners list, claimed) of the form.
+    fn shape(self) -> (u8, Vec<u32>, u8) {
+        match self {
+            Form::RefundAndClose | Form::RefundAndCloseWithLeftover => (2, vec![0], 1),
+            Form::RefundOnly => (3, vec![0, 1], 1),
+            Form::CloseOnly => (2, vec![0, 1], 2),
+        }
+    }
+
+    /// Prizes the vault (or the Bounty account, above its rent) holds.
+    fn pool(self) -> u64 {
+        match self {
+            Form::RefundAndClose => 1,
+            Form::RefundAndCloseWithLeftover => 2,
+            Form::RefundOnly => 2,
+            Form::CloseOnly => 0,
+        }
+    }
+}
+
+fn close_sol_with(form: Form, creator: &Address) -> Case {
+    let (max, winners, claimed) = form.shape();
+    let mut b = BountyState::new(creator, 4);
+    b.max_winners = max;
+    b.winners = winners;
+    b.claimed = claimed;
+    b.reveal_deadline = T - 1;
+    let mut case = close_bounty_case(&b, creator);
+    case.account_mut(&b.address()).lamports = rent(BOUNTY_LEN) + form.pool() * PRIZE;
+    case
+}
+
+/// Closing a SOL bounty whose list is full: 31 of 32 winners, all paid but
+/// one prize unwon.
+fn close_sol_full_list(creator: &Address) -> Case {
+    let mut b = BountyState::new(creator, 4);
+    b.max_winners = 32;
+    b.winners = (0..31).collect();
+    b.claimed = 31;
+    b.reveal_deadline = T - 1;
+    let mut case = close_bounty_case(&b, creator);
+    case.account_mut(&b.address()).lamports = rent(BOUNTY_LEN) + PRIZE;
+    case
+}
+
+fn close_token_with(kind: MintKind, form: Form) -> Case {
+    let mut fx = tfx(kind, 255, 255);
+    let (max, winners, claimed) = form.shape();
+    fx.bounty.max_winners = max;
+    fx.bounty.winners = winners;
+    fx.bounty.claimed = claimed;
+    fx.bounty.reveal_deadline = T - 1;
+    real(fx.close_case(form.pool() * TOKEN_PRIZE, fx.creator_dest(0)))
+}
+
+fn close_token_full_list(kind: MintKind) -> Case {
+    let mut fx = tfx(kind, 255, 255);
+    fx.bounty.max_winners = 32;
+    fx.bounty.winners = (0..31).collect();
+    fx.bounty.claimed = 31;
+    fx.bounty.reveal_deadline = T - 1;
+    real(fx.close_case(TOKEN_PRIZE, fx.creator_dest(0)))
+}
+
+fn create_sol_with(size: u8, bounty_bump: u8) -> Case {
+    let creator = creator_with(1, bounty_bump);
+    let args = CreateArgs {
+        box_side: size,
+        cells: givens(size),
+        max_winners: 2,
+        commit_deadline: T + 1_000,
+        reveal_deadline: T + 100_000,
+        ..CreateArgs::new(1)
+    };
+    create_case(&creator, &args)
+}
+
+fn create_token_with(kind: MintKind, size: u8, bounty_bump: u8, vault_bump: u8) -> Case {
+    let fx = tfx(kind, bounty_bump, vault_bump);
+    let args = CreateArgs {
+        box_side: size,
+        cells: givens(size),
+        commit_deadline: T + 1_000,
+        reveal_deadline: T + 100_000,
+        ..fx.create_args(2)
+    };
+    real(fx.create_case(&args).0)
+}
+
+/// `create_bounty_token` where the vault is already at its address (made by
+/// someone else with the idempotent create instruction).
+fn create_token_vault_exists(kind: MintKind) -> Case {
+    let fx = tfx(kind, 255, 255);
+    let args = CreateArgs {
+        commit_deadline: T + 1_000,
+        reveal_deadline: T + 100_000,
+        ..fx.create_args(2)
+    };
+    let mut case = fx.create_case(&args).0;
+    *case.account_mut(&fx.vault) = fx.ta(&fx.bounty.address(), 0);
+    real(case)
+}
+
+fn commit_with(solver_bump: u8, lamports_at_address: Option<u64>) -> Case {
+    let creator = unique();
+    let mut open = BountyState::new(&creator, 2);
+    open.max_winners = 2;
+    open.commit_deadline = RD - 4_000;
+    let solver = solver_with(&open.address(), solver_bump);
+    let c = commitment(&open.address(), &solver, &solution(2));
+    let mut case = commit_case(&open, &solver, &c, None);
+    if let Some(l) = lamports_at_address {
+        let sub = submission_pda(&open.address(), &solver).0;
+        case.account_mut(&sub).lamports = l;
+    }
+    case
+}
+
+fn commit_replace() -> Case {
+    let creator = unique();
+    let mut open = BountyState::new(&creator, 2);
+    open.max_winners = 2;
+    open.commit_count = 1;
+    open.commit_deadline = RD - 4_000;
+    let solver = solver_with(&open.address(), 255);
+    let sol = solution(2);
+    let old = SubState::new(&open, &solver, 0, &other_solution(2));
+    let c = commitment(&open.address(), &solver, &sol);
+    commit_case(&open, &solver, &c, Some(&old))
+}
+
+/// The cases of `close_submission` (5.3), in the order of the spec.
+fn close_sub_cases() -> Vec<(&'static str, Case)> {
+    let creator = unique();
+    let solver = unique();
+    let mut b = BountyState::new(&creator, 6);
+    b.max_winners = 32;
+    b.commit_count = 100;
+    let sol = solution(2);
+    let mut out = Vec::new();
+
+    // The submission is Committed.
+    let sub = SubState::new(&b, &solver, 0, &sol);
+    out.push((
+        "submission Committed",
+        close_submission_case(&sub, &solver, &b.address(), b.account()),
+    ));
+
+    // No Bounty at the address.
+    let verified = SubState::new(&b, &solver, 0, &sol).verified();
+    out.push((
+        "no Bounty at the address",
+        close_submission_case(&verified, &solver, &b.address(), wallet(0)),
+    ));
+
+    // The Bounty is another instance (created_slot differs).
+    let mut other = b.clone();
+    other.created_slot = b.created_slot + 1;
+    out.push((
+        "Bounty of another instance",
+        close_submission_case(&verified, &solver, &b.address(), other.account()),
+    ));
+
+    // Verified, seq not in a full winners list: the one that reads the list.
+    let mut full = b.clone();
+    full.winners = (0..32).map(|i| 2 * i).collect();
+    let sub = SubState::new(&full, &solver, 63, &sol).verified();
+    out.push((
+        "Verified, seq not in a list of 32",
+        close_submission_case(&sub, &solver, &full.address(), full.account()),
+    ));
+    out
+}
+
+/// `close_submission` for a Verified submission whose `seq` is not in a full
+/// list of the even numbers 0..=62.
+fn close_sub_seq(seq: u32) -> Case {
+    let creator = unique();
+    let solver = unique();
+    let mut b = BountyState::new(&creator, 6);
+    b.max_winners = 32;
+    b.commit_count = 100;
+    b.winners = (0..32).map(|i| 2 * i).collect();
+    let sub = SubState::new(&b, &solver, seq, &solution(2)).verified();
+    close_submission_case(&sub, &solver, &b.address(), b.account())
+}
+
+/// The associated token account program's idempotent create, new or already
+/// there, for a wallet whose address has `bump` under this kind.
+fn ata_create_with(kind: MintKind, existing: bool, bump: u8) -> Case {
+    let mint = unique();
+    let wallet_addr = wallet_for_ata(&kind.program(), &mint, bump);
+    let payer = unique();
+    let target = ata(&wallet_addr, &kind.program(), &mint);
+    let target_account = if existing {
+        token_account(&kind.program(), &mint, &wallet_addr, 0, &[])
+    } else {
+        common::wallet(0)
+    };
+    let accounts = vec![
+        (payer, common::wallet(100_000_000_000)),
+        (target, target_account),
+        (wallet_addr, common::wallet(0)),
+        (mint, kind.mint_account(&unique())),
+    ];
+    let ix = ata_create_ix(&payer, &wallet_addr, &mint, &kind.program());
+    let mut case = Case::new(ix, accounts);
+    for (a, acct) in program_accounts() {
+        if !case.accounts.iter().any(|(k, _)| *k == a) {
+            case.accounts.push((a, acct));
+        }
+    }
+    real(case)
+}
+
+// ---------------------------------------------------------------------------
+// All rows
+// ---------------------------------------------------------------------------
+
+fn add(rows: &mut Vec<Row>, group: &'static str, name: String, case: Case) {
+    rows.push(Row {
+        group,
+        legacy: false,
+        name,
+        ix: case.ix,
+        accounts: case.accounts,
+    });
+}
+
+fn new_rows(rows: &mut Vec<Row>) {
+    let creator = unique();
+    let solver = unique();
+
+    // 1. reveal, by list position and board size.
+    for size in [2u8, 3, 4] {
+        let n = board_side(size);
+        for (label, winners, seq) in reveal_positions() {
+            let case = reveal_with(size, &creator, &solver, winners, seq);
+            add(rows, "reveal", format!("reveal {n}x{n}: {label}"), case);
+        }
+    }
+    // The same on a token bounty (reveal moves no funds).
+    {
+        let fx = tfx(MintKind::Spl, 255, 255);
+        let (_, winners, seq) = reveal_positions().remove(1);
+        let mut case = reveal_with(2, &fx.creator, &solver, winners, seq);
+        let mut tb = list_bounty(2, &fx.creator, (1..=31).collect());
+        tb.asset = fx.kind.asset();
+        tb.mint = fx.mint;
+        tb.vault = fx.vault;
+        tb.prize = TOKEN_PRIZE;
+        *case.account_mut(&tb.address()) = tb.account_with(rent(BOUNTY_LEN));
+        add(
+            rows,
+            "reveal",
+            "reveal 4x4: 31 of 32, front, token bounty".into(),
+            case,
+        );
+    }
+
+    // 2. claim_sol and claim_token, first and last position of a full list.
+    for (label, seq) in [("first of 32", 0u32), ("last of 32", 31)] {
+        add(
+            rows,
+            "claim_sol",
+            format!("claim_sol: {label}"),
+            claim_sol_with(&creator, &solver, seq),
+        );
+    }
+    for kind in ACCEPTED {
+        for (label, seq) in [("first of 32", 0u32), ("last of 32", 31)] {
+            for (who, signed) in [("solver signs", true), ("sent by another", false)] {
+                add(
+                    rows,
+                    "claim_token",
+                    format!("claim_token {}: {label}, {who}", kind_name(kind)),
+                    claim_token_with(kind, seq, signed, 255),
+                );
+            }
+        }
+    }
+    add(
+        rows,
+        "claim_token",
+        "claim_token SPL Token: first of 32, sent by another [bump 250]".into(),
+        claim_token_with(MintKind::Spl, 0, false, 250),
+    );
+
+    // 3. create_bounty_sol / create_bounty_token and the closes.
+    for size in [2u8, 3, 4] {
+        let n = board_side(size);
+        add(
+            rows,
+            "create_bounty_sol",
+            format!("create_bounty_sol {n}x{n}: bump 255"),
+            create_sol_with(size, 255),
+        );
+    }
+    for b in [253u8, 250] {
+        add(
+            rows,
+            "create_bounty_sol",
+            format!("create_bounty_sol 4x4: [bump {b}]"),
+            create_sol_with(2, b),
+        );
+    }
+    for kind in ACCEPTED {
+        for size in [2u8, 3, 4] {
+            let n = board_side(size);
+            add(
+                rows,
+                "create_bounty_token",
+                format!("create_bounty_token {n}x{n}: {}", kind_name(kind)),
+                create_token_with(kind, size, 255, 255),
+            );
+        }
+        add(
+            rows,
+            "create_bounty_token",
+            format!(
+                "create_bounty_token 4x4: {}, vault already there",
+                kind_name(kind)
+            ),
+            create_token_vault_exists(kind),
+        );
+    }
+    add(
+        rows,
+        "create_bounty_token",
+        "create_bounty_token 4x4: SPL Token [bounty bump 250]".into(),
+        create_token_with(MintKind::Spl, 2, 250, 255),
+    );
+    add(
+        rows,
+        "create_bounty_token",
+        "create_bounty_token 4x4: SPL Token [vault bump 250]".into(),
+        create_token_with(MintKind::Spl, 2, 255, 250),
+    );
+
+    for form in [
+        Form::RefundAndClose,
+        Form::RefundAndCloseWithLeftover,
+        Form::RefundOnly,
+        Form::CloseOnly,
+    ] {
+        if !matches!(form, Form::RefundAndCloseWithLeftover) {
+            add(
+                rows,
+                "close_bounty_sol",
+                format!("close_bounty_sol: {}", form.name()),
+                close_sol_with(form, &creator),
+            );
+        }
+        for kind in ACCEPTED {
+            add(
+                rows,
+                "close_bounty_token",
+                format!("close_bounty_token {}: {}", kind_name(kind), form.name()),
+                close_token_with(kind, form),
+            );
+        }
+    }
+    add(
+        rows,
+        "close_bounty_sol",
+        "close_bounty_sol: refund and close, 31 winners of 32".into(),
+        close_sol_full_list(&creator),
+    );
+    for kind in ACCEPTED {
+        add(
+            rows,
+            "close_bounty_token",
+            format!(
+                "close_bounty_token {}: refund and close, 31 winners of 32",
+                kind_name(kind)
+            ),
+            close_token_full_list(kind),
+        );
+    }
+
+    // 4. commit and close_submission.
+    add(
+        rows,
+        "commit",
+        "commit: first, bump 255".into(),
+        commit_with(255, None),
+    );
+    add(
+        rows,
+        "commit",
+        "commit: first, lamports at the address cover the rent".into(),
+        commit_with(255, Some(rent(SUBMISSION_LEN))),
+    );
+    add(
+        rows,
+        "commit",
+        "commit: first, lamports at the address below the rent".into(),
+        commit_with(255, Some(1)),
+    );
+    add(
+        rows,
+        "commit",
+        "commit: replacement".into(),
+        commit_replace(),
+    );
+    add(
+        rows,
+        "commit",
+        "commit: first [bump 250]".into(),
+        commit_with(250, None),
+    );
+    for (label, case) in close_sub_cases() {
+        add(
+            rows,
+            "close_submission",
+            format!("close_submission: {label}"),
+            case,
+        );
+    }
+
+    // 6. Idempotent creation of an associated token account.
+    for kind in ACCEPTED {
+        for (label, existing) in [("new", false), ("already there", true)] {
+            add(
+                rows,
+                "ata_create_idempotent",
+                format!("ata create_idempotent {}: {label}", kind_name(kind)),
+                ata_create_with(kind, existing, 255),
+            );
+        }
+    }
+    for (label, existing) in [("new", false), ("already there", true)] {
+        add(
+            rows,
+            "ata_create_idempotent",
+            format!("ata create_idempotent SPL Token: {label} [bump 250]"),
+            ata_create_with(MintKind::Spl, existing, 250),
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Analysis: scans, stage breakdown, slopes
+// ---------------------------------------------------------------------------
+
+fn analysis(m: &Mollusk) -> String {
+    let mut out = String::new();
+    let creator = unique();
+    let solver = unique();
+
+    // reveal: every insertion position.
+    writeln!(out, "## reveal: every insertion position\n").unwrap();
+    writeln!(
+        out,
+        "| Board | List before | Positions | Min | Max | Costliest position (0 = front) |\n| --- | --- | ---: | ---: | ---: | --- |"
+    )
+    .unwrap();
+    for size in [2u8, 4] {
+        let n = board_side(size);
+        // 31 entries: 0, 2, .., 60; the new seq is 2k+1 for k in 0..=30 (before
+        // entry k+1... position k+1), and 61 at the end. 32 entries: 0, 2, ..,
+        // 62; 2k+1 for k in 0..=30 (63 would not be accepted).
+        for (len, last) in [(31u32, 31u32), (32, 31)] {
+            let winners: Vec<u32> = (0..len).map(|i| 2 * i).collect();
+            let mut best = (0u64, 0u32);
+            let mut worst = (u64::MAX, 0u32);
+            for k in 0..last {
+                let seq = 2 * k + 1;
+                let case = reveal_with(size, &creator, &solver, winners.clone(), seq);
+                let c = cu(m, "reveal scan", &case);
+                if c > best.0 {
+                    best = (c, k);
+                }
+                if c < worst.0 {
+                    worst = (c, k);
+                }
+            }
+            writeln!(
+                out,
+                "| {n}x{n} | {len} | {last} | {} | {} | {} |",
+                worst.0, best.0, best.1
+            )
+            .unwrap();
+        }
+    }
+
+    // reveal: stages of the checks, from failing diagnostic runs.
+    writeln!(
+        out,
+        "\n## reveal: where the units go (diagnostic failing runs)\n"
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "| Board | Fails at the length | Fails at the commitment | Fails at the board check | Succeeds (empty list) | Hash | Board check |\n| --- | ---: | ---: | ---: | ---: | ---: | ---: |"
+    )
+    .unwrap();
+    for size in [2u8, 3, 4] {
+        let n = board_side(size);
+        let sol = solution(size);
+        let b = list_bounty(size, &creator, vec![]);
+        let run = |sub: &SubState, sent: &[u8], code: u32| -> u64 {
+            let r = reveal_case(&b, sub, &solver, sent).run(m);
+            assert_eq!(r.raw_result, Err(custom(code)));
+            r.compute_units_consumed
+        };
+        let good = SubState::new(&b, &solver, 0, &sol);
+        let short = run(&good, &sol[..sol.len() - 1], code::INVALID_SOLUTION_LENGTH);
+        let wrong = SubState::new(&b, &solver, 0, &other_solution(size));
+        let mismatch = run(&wrong, &sol, code::COMMITMENT_MISMATCH);
+        let mut bad = sol.clone();
+        let last = bad.len() - 1;
+        bad[last] = bad[last] % (n as u8) + 1;
+        let committed_bad = SubState::new(&b, &solver, 0, &bad);
+        let invalid = run(&committed_bad, &bad, code::INVALID_SOLUTION);
+        let ok = cu(m, "reveal ok", &reveal_case(&b, &good, &solver, &sol));
+        writeln!(
+            out,
+            "| {n}x{n} | {short} | {mismatch} | {invalid} | {ok} | {} | {} |",
+            mismatch - short,
+            ok - mismatch
+        )
+        .unwrap();
+    }
+
+    // claim_sol: every position.
+    writeln!(out, "\n## claim_sol on a full list: every position\n").unwrap();
+    let (mut lo, mut hi) = ((u64::MAX, 0u32), (0u64, 0u32));
+    for seq in 0..32u32 {
+        let c = cu(m, "claim scan", &claim_sol_with(&creator, &solver, seq));
+        if c < lo.0 {
+            lo = (c, seq);
+        }
+        if c > hi.0 {
+            hi = (c, seq);
+        }
+    }
+    writeln!(
+        out,
+        "min {} at position {}, max {} at position {}",
+        lo.0, lo.1, hi.0, hi.1
+    )
+    .unwrap();
+
+    // close_submission: seq not in a full list, every gap.
+    writeln!(
+        out,
+        "\n## close_submission, Verified, list of 32: every gap\n"
+    )
+    .unwrap();
+    let (mut lo, mut hi) = ((u64::MAX, 0u32), (0u64, 0u32));
+    for k in 0..32u32 {
+        let c = cu(m, "close_sub scan", &close_sub_seq(2 * k + 1));
+        if c < lo.0 {
+            lo = (c, k);
+        }
+        if c > hi.0 {
+            hi = (c, k);
+        }
+    }
+    writeln!(
+        out,
+        "min {} (seq 2k+1, k = {}), max {} (k = {})",
+        lo.0, lo.1, hi.0, hi.1
+    )
+    .unwrap();
+
+    // Slopes: the cost of one extra candidate of a program-address search.
+    writeln!(
+        out,
+        "\n## Search cost: base at bump 255, extra per candidate\n"
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "| Row | At bump 255 | At lower bump | Bump | Per candidate |\n| --- | ---: | ---: | ---: | ---: |"
+    )
+    .unwrap();
+    let mut slope = |label: &str, base: &Case, low: &Case, bump: u64| {
+        let a = cu(m, label, base);
+        let b = cu(m, label, low);
+        let d = b - a;
+        writeln!(
+            out,
+            "| {label} | {a} | {b} | {bump} | {} ({d} / {}) |",
+            d as f64 / (255 - bump) as f64,
+            255 - bump
+        )
+        .unwrap();
+    };
+    slope(
+        "create_bounty_sol, bounty address",
+        &create_sol_with(2, 255),
+        &create_sol_with(2, 250),
+        250,
+    );
+    slope(
+        "create_bounty_sol, bounty address",
+        &create_sol_with(2, 255),
+        &create_sol_with(2, 253),
+        253,
+    );
+    slope(
+        "commit, submission address",
+        &commit_with(255, None),
+        &commit_with(250, None),
+        250,
+    );
+    slope(
+        "create_bounty_token SPL, bounty address",
+        &create_token_with(MintKind::Spl, 2, 255, 255),
+        &create_token_with(MintKind::Spl, 2, 250, 255),
+        250,
+    );
+    slope(
+        "create_bounty_token SPL, vault address",
+        &create_token_with(MintKind::Spl, 2, 255, 255),
+        &create_token_with(MintKind::Spl, 2, 255, 250),
+        250,
+    );
+    slope(
+        "create_bounty_token Token-2022, vault address",
+        &create_token_with(MintKind::Token2022, 2, 255, 255),
+        &create_token_with(MintKind::Token2022, 2, 255, 250),
+        250,
+    );
+    slope(
+        "claim_token SPL, solver's token account address (not signed)",
+        &claim_token_with(MintKind::Spl, 0, false, 255),
+        &claim_token_with(MintKind::Spl, 0, false, 250),
+        250,
+    );
+    slope(
+        "claim_token SPL, solver's token account address (signed: no search)",
+        &claim_token_with(MintKind::Spl, 0, true, 255),
+        &claim_token_with(MintKind::Spl, 0, true, 250),
+        250,
+    );
+    for (label, existing) in [("new", false), ("already there", true)] {
+        slope(
+            &format!("ata create_idempotent SPL, {label}"),
+            &ata_create_with(MintKind::Spl, existing, 255),
+            &ata_create_with(MintKind::Spl, existing, 250),
+            250,
+        );
+    }
+    out
+}
+
+/// The bumps of the searched addresses of the legacy rows, for the report.
+fn legacy_bumps(rows: &[Row]) -> String {
+    let mut out = String::new();
+    writeln!(
+        out,
+        "\n## Bumps of the legacy rows' searched addresses\n\n| Row | Searched address | Bump |\n| --- | --- | ---: |"
+    )
+    .unwrap();
+    for r in rows.iter().filter(|r| r.legacy && r.name.ends_with("4x4")) {
+        let a = &r.ix.accounts;
+        match r.group {
+            "create_bounty_sol" | "create_bounty_token" => {
+                // The creator is a[0], the bounty a[1]; the id is 1.
+                writeln!(
+                    out,
+                    "| {} | bounty | {} |",
+                    r.name,
+                    bounty_pda(&a[0].pubkey, 1).1
+                )
+                .unwrap();
+                if r.group == "create_bounty_token" {
+                    writeln!(
+                        out,
+                        "| {} | vault | {} |",
+                        r.name,
+                        ata_bump(&a[1].pubkey, &a[5].pubkey, &a[2].pubkey)
+                    )
+                    .unwrap();
+                }
+            }
+            "commit" => {
+                writeln!(
+                    out,
+                    "| {} | submission | {} |",
+                    r.name,
+                    submission_pda(&a[1].pubkey, &a[0].pubkey).1
+                )
+                .unwrap();
+            }
+            "claim_token" => {
+                writeln!(
+                    out,
+                    "| {} | solver's token account | {} |",
+                    r.name,
+                    ata_bump(&a[0].pubkey, &a[6].pubkey, &a[3].pubkey)
+                )
+                .unwrap();
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn budget_pair() -> [Instruction; 2] {
+    use std::str::FromStr;
+    let program = Address::from_str("ComputeBudget111111111111111111111111111111").unwrap();
+    let mut limit = vec![2u8];
+    limit.extend_from_slice(&200_000u32.to_le_bytes());
+    let mut price = vec![3u8];
+    price.extend_from_slice(&1_000u64.to_le_bytes());
+    [
+        Instruction {
+            program_id: program,
+            accounts: vec![],
+            data: limit,
+        },
+        Instruction {
+            program_id: program,
+            accounts: vec![],
+            data: price,
+        },
+    ]
+}
+
+/// Cross-check in LiteSVM, with the real token programs: the same operations
+/// as whole transactions, one instruction each, no compute-budget instruction.
+fn lite_check() -> String {
+    use solana_keypair::Keypair;
+    let mut out = String::new();
+    writeln!(out, "\n## LiteSVM cross-check (units of the instruction)\n").unwrap();
+    for (label, reverse) in [
+        ("revealed in commit order", false),
+        ("revealed in reverse", true),
+    ] {
+        let mut w = World::new(32, 32);
+        for i in 0..32 {
+            w.commit(i);
+        }
+        w.env.set_time(REVEAL_OPENS + 10);
+        let order: Vec<usize> = if reverse {
+            (0..32).rev().collect()
+        } else {
+            (0..32).collect()
+        };
+        let mut units = Vec::new();
+        for i in order {
+            let kp = Keypair::try_from(&w.solvers[i].to_bytes()[..]).unwrap();
+            let ix = w.reveal_ix(i);
+            let meta = w.env.send(&[ix], &[&kp]).expect("reveal succeeds");
+            units.push(meta.compute_units_consumed);
+        }
+        writeln!(
+            out,
+            "- 4x4 reveal, {label}: first {}, last {} (last has 31 entries before it), max {}",
+            units[0],
+            units[31],
+            units.iter().max().unwrap()
+        )
+        .unwrap();
+        if !reverse {
+            let mut claims = Vec::new();
+            for i in [0usize, 31] {
+                let ix = w.claim_ix(i);
+                let meta = w.env.send(&[ix], &[]).expect("claim succeeds");
+                claims.push(meta.compute_units_consumed);
+            }
+            writeln!(
+                out,
+                "- claim_sol on a list of 32: position 0 {}, position 31 {}",
+                claims[0], claims[1]
+            )
+            .unwrap();
+        }
+    }
+    {
+        // The last reveal of the reverse order, in a transaction with the
+        // compute-budget pair a client adds (SetComputeUnitLimit,
+        // SetComputeUnitPrice): the transaction total includes their units.
+        let mut w = World::new(32, 32);
+        for i in 0..32 {
+            w.commit(i);
+        }
+        w.env.set_time(REVEAL_OPENS + 10);
+        let mut total = 0;
+        for i in (0..32).rev() {
+            let kp = Keypair::try_from(&w.solvers[i].to_bytes()[..]).unwrap();
+            let mut ixs = if i == 0 {
+                budget_pair().to_vec()
+            } else {
+                vec![]
+            };
+            ixs.push(w.reveal_ix(i));
+            let meta = w.env.send(&ixs, &[&kp]).expect("reveal succeeds");
+            total = meta.compute_units_consumed;
+        }
+        writeln!(
+            out,
+            "- the same last reveal in a transaction with the compute-budget pair: {total} in total"
+        )
+        .unwrap();
+    }
+    for kind in ACCEPTED {
+        let mut w = TokenWorld::new(kind, 2, 1);
+        w.commit(0);
+        w.env.set_time(REVEAL_OPENS + 10);
+        let kp = Keypair::try_from(&w.solvers[0].to_bytes()[..]).unwrap();
+        let ix = w.reveal_ix(0);
+        w.env.send_ok(&[ix], &[&kp]);
+        let solver = pk(&w.solvers[0]);
+        let dest = w.create_ata(&solver);
+        let ix = w.claim_ix(0, &dest, false);
+        let claim = w.env.send(&[ix], &[]).expect("claim succeeds");
+        w.env.set_time(RD);
+        let creator_ta = w.creator_ta;
+        let ix = w.close_ix(&creator_ta);
+        let creator = Keypair::try_from(&w.creator.to_bytes()[..]).unwrap();
+        let close = w.env.send(&[ix], &[&creator]).expect("close succeeds");
+        writeln!(
+            out,
+            "- {}: claim_token (not signed, to the solver's token account) {}, close_bounty_token (refund and close) {}",
+            kind_name(kind),
+            claim.compute_units_consumed,
+            close.compute_units_consumed
+        )
+        .unwrap();
+    }
+    out
 }
 
 fn main() {
-    let mut rows = rows();
-    // Group by instruction, then board size, in the order of the spec.
+    let mut rows = Vec::new();
+    legacy_rows(&mut rows);
+    new_rows(&mut rows);
+
+    // Group by instruction in the order of the spec; legacy rows first.
     let order = [
         "create_bounty_sol",
         "create_bounty_token",
@@ -124,20 +1200,43 @@ fn main() {
         "close_bounty_sol",
         "close_bounty_token",
         "close_submission",
+        "ata_create_idempotent",
     ];
-    rows.sort_by_key(|r| {
-        let name = r.name.rsplit_once(' ').map_or(r.name.as_str(), |x| x.0);
+    let mut keyed: Vec<(usize, Row)> = rows.into_iter().enumerate().collect();
+    keyed.sort_by_key(|(i, r)| {
         (
-            order.iter().position(|o| *o == name).unwrap(),
-            r.name.clone(),
+            order.iter().position(|o| *o == r.group).unwrap(),
+            !r.legacy,
+            if r.legacy {
+                r.name.clone()
+            } else {
+                String::new()
+            },
+            *i,
         )
     });
-    let mollusk = {
-        let mut m = mollusk_tokens();
-        m.sysvars.clock.unix_timestamp = T;
-        m
-    };
-    let mut bencher = MolluskComputeUnitBencher::new(mollusk)
+    let rows: Vec<Row> = keyed.into_iter().map(|(_, r)| r).collect();
+
+    // Every row must succeed; the figures also go to the analysis file.
+    let check = make_mollusk();
+    let mut table = String::from("## All rows\n\n| Row | Units |\n| --- | ---: |\n");
+    for r in &rows {
+        let res = check.process_instruction(&r.ix, &r.accounts);
+        assert_eq!(res.raw_result, Ok(()), "row `{}` must succeed", r.name);
+        writeln!(table, "| {} | {} |", r.name, res.compute_units_consumed).unwrap();
+    }
+
+    let mut report = String::from("# Compute analysis (generated by benches/compute.rs)\n\n");
+    report.push_str(&analysis(&check));
+    report.push_str(&legacy_bumps(&rows));
+    report.push_str(&lite_check());
+    report.push('\n');
+    report.push_str(&table);
+    std::fs::create_dir_all("../target/benches").unwrap();
+    std::fs::write("../target/benches/compute_analysis.md", &report).unwrap();
+    println!("{report}");
+
+    let mut bencher = MolluskComputeUnitBencher::new(make_mollusk())
         .must_pass(true)
         .out_dir("../target/benches");
     for r in &rows {

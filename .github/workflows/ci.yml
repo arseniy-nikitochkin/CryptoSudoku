@@ -45,6 +45,11 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      # program/src/idl.rs exists only with the idl feature, so the step above
+      # never compiles it.
+      - name: Clippy with the idl feature
+        run: cargo clippy -p sudoku-bounty --features idl -- -D warnings
+
       - name: Install Agave
         run: |
           sh -c "$(curl -sSfL https://release.anza.xyz/v${AGAVE_VERSION}/install)"
@@ -57,6 +62,114 @@ jobs:
 
       - name: Test
         run: cargo test --workspace
+
+      # The client job loads the built program in LiteSVM. Only the .so is
+      # uploaded: target/deploy also holds a program keypair, which must not leave
+      # this job.
+      - name: Upload the built program
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: sudoku-bounty-program
+          path: target/deploy/sudoku_bounty.so
+          if-no-files-found: error
+          retention-days: 7
+
+  # Regenerates the IDL and the TypeScript client from the Rust annotations
+  # (spec 7.1) and fails if anything under idl/ or clients/js differs from what
+  # is committed. Needs Rust for Shank. Type checks the client afterwards and runs
+  # its tests, which send every instruction to the program built by the rust job
+  # (needs: rust), so the program is built once and the tests run on that build.
+  client:
+    needs: rust
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+
+      # scripts/generate.mjs installs shank-cli into target/tools/shank-<version> when it is missing.
+      - name: Cache Shank
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: target/tools/shank-0.4.9
+          key: ${{ runner.os }}-shank-0.4.9-rust-${{ env.RUST_TOOLCHAIN }}
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Everything the generator writes is deleted first, so a committed file that
+      # the generator no longer produces shows up as a deletion.
+      - name: Remove the generated files
+        run: find idl clients/js/src/generated -type f -delete
+
+      - name: Generate
+        run: pnpm generate
+
+      # Compared with HEAD, so changed, added and deleted files all fail the check.
+      # Only the generated paths are compared: clients/js/tests and the hand-written
+      # package.json are not generator output and cannot disturb it.
+      - name: Check that the generated files are committed
+        run: |
+          git add --intent-to-add --all -- idl clients/js/src/generated
+          git diff HEAD --exit-code -- idl clients/js/src/generated
+
+      - name: Type check
+        run: pnpm --filter @sudoku-bounty/client run typecheck
+
+      - name: Download the built program
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: sudoku-bounty-program
+          path: target/deploy
+
+      - name: Test
+        run: pnpm --filter @sudoku-bounty/client run test
+
+  # The TypeScript SDK (spec 7): lint, type check, build and tests. The flow tests
+  # run against the program built by the rust job (needs: rust), like the client's.
+  sdk:
+    needs: rust
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint
+        run: pnpm --filter @sudoku-bounty/sdk run lint
+
+      - name: Type check
+        run: pnpm --filter @sudoku-bounty/sdk run typecheck
+
+      - name: Build
+        run: pnpm --filter @sudoku-bounty/sdk run build
+
+      - name: Download the built program
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: sudoku-bounty-program
+          path: target/deploy
+
+      - name: Test
+        run: pnpm --filter @sudoku-bounty/sdk run test
 
   app:
     runs-on: ubuntu-latest
@@ -102,7 +215,7 @@ jobs:
   # environment, which only the deploying branches can use (spec 10). They are
   # given to the steps that need them and to no others (spec 14, row 29).
   deploy:
-    needs: [rust, app]
+    needs: [rust, app, client, sdk]
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/web-app')
     runs-on: ubuntu-latest
     permissions:

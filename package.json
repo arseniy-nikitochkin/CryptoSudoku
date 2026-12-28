@@ -4,5 +4,13 @@
   "packageManager": "pnpm@10.12.1",
   "engines": {
     "node": ">=24"
+  },
+  "devDependencies": {
+    "@codama/nodes-from-anchor": "1.5.6",
+    "@codama/renderers-js": "2.9.1",
+    "codama": "1.11.0"
+  },
+  "scripts": {
+    "generate": "node scripts/generate.mjs"
   }
 }
