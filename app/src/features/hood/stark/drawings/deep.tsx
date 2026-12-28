@@ -5,7 +5,7 @@
  */
 
 import { STARK_TITLES } from "../titles.ts";
-import { RIBBON_HEIGHT, RIBBON_Y } from "./commitment.tsx";
+import { RIBBON_HEIGHT, RibbonRow, ribbonPanel } from "./commitment.tsx";
 import { bezierPath, easeOut, n2, span, stagger, wire } from "./geometry.ts";
 import {
   Chip,
@@ -17,7 +17,6 @@ import {
   STARK,
   StarkSvg,
   share,
-  TranscriptRibbon,
   X0,
 } from "./kit.tsx";
 import { type StarkDrawingProps, shownProgress } from "./props.ts";
@@ -69,22 +68,19 @@ export function DeepDrawing(props: StarkDrawingProps) {
     ? deep.polynomial.coefficients.slice(0, 16)
     : Array.from({ length: 15 }, (_, k) => 50 + ((k * 89) % 160));
 
-  return (
-    <StarkSvg
-      stage="deep"
-      status={frame.status}
-      title={STARK_TITLES.deep}
-      desc={describeDeep(props)}
-      mode={mode}
-      height={RIBBON_HEIGHT}
-    >
+  const head = (
+    <g>
       <Eyebrow x={X0} y={30}>
         FRI, first step · combine the openings
       </Eyebrow>
       <Label x={X0} y={48} size={9.5} className="fill-ink-muted" mono opacity={span(p, 0, 0.08)}>
         {`D(x) = Σₖ λᵏ · (fₖ(x) − fₖ(zₖ)) / (x − zₖ)${deep ? `, λ = ${deep.lambda}` : ""}`}
       </Label>
+    </g>
+  );
 
+  const termsNode = (
+    <g>
       {terms.map((t, k) => {
         const y = ROW0 + k * PITCH;
         const c = easeOut(stagger(chips, k, terms.length, 0, 1));
@@ -149,7 +145,11 @@ export function DeepDrawing(props: StarkDrawingProps) {
         strokeWidth={1}
         className="stroke-line-strong"
       />
+    </g>
+  );
 
+  const dNode = (
+    <g>
       {/* D: one polynomial, degree below 16. */}
       <g opacity={n2(span(out, 0.1, 0.3))}>
         <Label x={SUM[0] + 40} y={SUM[1] - 34} size={11.5} className="fill-ink" weight="medium">
@@ -226,12 +226,37 @@ export function DeepDrawing(props: StarkDrawingProps) {
           {line}
         </Label>
       ))}
-      {mode === "drawn" ? (
-        <Label x={X0} y={RIBBON_Y} size={10.5} className="fill-ink-faint">
-          The stub combines nothing: drawn, not computed.
-        </Label>
-      ) : null}
-      {ribbon.length > 0 ? <TranscriptRibbon items={ribbon} y={RIBBON_Y} t={p} at={[0.0]} /> : null}
+    </g>
+  );
+
+  const ribbonNode = (
+    <RibbonRow
+      items={ribbon}
+      t={p}
+      at={[0.0]}
+      drawn={mode === "drawn" ? "The stub combines nothing: drawn, not computed." : null}
+    />
+  );
+
+  return (
+    <StarkSvg
+      stage="deep"
+      status={frame.status}
+      title={STARK_TITLES.deep}
+      desc={describeDeep(props)}
+      mode={mode}
+      height={RIBBON_HEIGHT}
+      panels={[
+        { key: "head", box: [16, 18, 320, 54], node: head },
+        { key: "terms", box: [16, 52, 320, 240], node: termsNode },
+        { key: "d", box: [318, 104, 462, 258], node: dNode },
+        ribbonPanel(ribbonNode),
+      ]}
+    >
+      {head}
+      {termsNode}
+      {dNode}
+      {ribbonNode}
     </StarkSvg>
   );
 }

@@ -5,7 +5,7 @@
  */
 
 import { STARK_TITLES } from "../titles.ts";
-import { RIBBON_HEIGHT, RIBBON_Y } from "./commitment.tsx";
+import { RIBBON_HEIGHT, RibbonRow, ribbonPanel } from "./commitment.tsx";
 import { DLOG, easeInOut, easeOut, n2, onCircle, span, stagger } from "./geometry.ts";
 import {
   CheckMark,
@@ -13,18 +13,19 @@ import {
   Eyebrow,
   Label,
   modeFor,
+  Para,
   ribbonFor,
   STARK,
   StarkSvg,
-  TranscriptRibbon,
+  useNarrow,
   X0,
   X1,
 } from "./kit.tsx";
 import { type StarkDrawingProps, shownProgress } from "./props.ts";
 
 const CX = 108;
-const CY = 150;
-const R = 70;
+const CY = 146;
+const R = 62;
 const turnsOf = (d: number) => d / 256;
 
 export function describeOutOfDomain(props: StarkDrawingProps): string {
@@ -60,23 +61,28 @@ export function OutOfDomainDrawing(props: StarkDrawingProps) {
   const ribbon = ribbonFor(events.slice(0, 8), (e) => e.index === 6 || e.index === 7, 2);
   const trace = o?.check.values.slice(0, 8) ?? [];
   const quotient = o?.check.values.slice(8) ?? [];
+  const narrow = useNarrow();
 
-  return (
-    <StarkSvg
-      stage="out-of-domain"
-      status={frame.status}
-      title={STARK_TITLES["out-of-domain"]}
-      desc={describeOutOfDomain(props)}
-      mode={mode}
-      height={RIBBON_HEIGHT}
-    >
+  const head = (
+    <g>
       <Eyebrow x={X0} y={30}>
         Out-of-domain point
       </Eyebrow>
-      <Label x={X0} y={48} size={9.5} className="fill-ink-muted" opacity={span(p, 0, 0.08)}>
+      <Para
+        x={X0}
+        y={48}
+        width={narrow ? 290 : X1 - X0}
+        size={9.5}
+        className="fill-ink-muted"
+        opacity={span(p, 0, 0.08)}
+      >
         ζ comes from the transcript; the prover reads every committed polynomial there
-      </Label>
+      </Para>
+    </g>
+  );
 
+  const ringNode = (
+    <g>
       {/* The multiplicative group as a ring, by discrete log. */}
       <g opacity={n2(easeOut(ring))}>
         <circle cx={CX} cy={CY} r={R} fill="none" strokeWidth={0.8} className="stroke-line" />
@@ -152,7 +158,7 @@ export function OutOfDomainDrawing(props: StarkDrawingProps) {
       })}
       <Label
         x={CX}
-        y={CY + R + 22}
+        y={CY + R + 44}
         size={9.5}
         anchor="middle"
         className="fill-ink-faint"
@@ -160,88 +166,96 @@ export function OutOfDomainDrawing(props: StarkDrawingProps) {
       >
         ζ and its shifts: in neither domain
       </Label>
+    </g>
+  );
 
-      {/* The values read at ζ. */}
-      {o ? (
-        <g>
-          <Label x={230} y={72} size={9.5} className="fill-ink-faint" opacity={span(read, 0, 0.1)}>
-            Trace, opened
-          </Label>
-          {trace.map((v, k) => (
-            <ValueRow
-              key={v.label}
-              x={230}
-              y={90 + k * 17}
-              label={v.label}
-              value={v.value}
-              t={stagger(read, k, 11, 0, 1)}
-            />
-          ))}
-          <Label
-            x={358}
-            y={72}
-            size={9.5}
-            className="fill-ink-faint"
-            opacity={span(read, 0.6, 0.7)}
-          >
-            Quotient chunks
-          </Label>
-          {quotient.map((v, k) => (
-            <ValueRow
-              key={v.label}
-              x={358}
-              y={90 + k * 17}
-              label={v.label}
-              value={v.value}
-              t={stagger(read, 8 + k, 11, 0, 1)}
-            />
-          ))}
-          <g opacity={n2(equation)}>
-            <Label x={358} y={160} size={9.5} className="fill-ink-faint">
-              At ζ the constraints hold:
-            </Label>
-            <Label x={358} y={178} size={10} className="fill-ink" mono>
-              {`C(ζ) = ${o.check.composition}`}
-            </Label>
-            <Label x={358} y={195} size={10} className="fill-ink" mono>
-              {`Q(ζ)·(ζ¹⁶−1)`}
-            </Label>
-            <Label x={358} y={211} size={10} className="fill-ink" mono>
-              {`= ${o.check.quotient}·${o.check.vanishing} = ${o.check.expected}`}
-            </Label>
-            {o.check.holds ? (
-              <CheckMark
-                x={X1 - 8}
-                y={192}
-                s={12}
-                t={span(p, 0.84, 0.9)}
-                className="stroke-success"
-              />
-            ) : (
-              <CrossMark
-                x={X1 - 8}
-                y={192}
-                s={11}
-                t={span(p, 0.84, 0.9)}
-                className="stroke-danger"
-              />
-            )}
-          </g>
-          <Label x={230} y={232} size={9.5} className="fill-ink-faint" opacity={equation}>
-            C(ζ) from the 8 trace values and the public columns
-          </Label>
-          <Label x={230} y={246} size={9.5} className="fill-ink-faint" opacity={equation}>
-            {"Q(ζ) = Q₀(ζ) + ζ¹⁶·Q₁(ζ) + ζ³²·Q₂(ζ)"}
-          </Label>
-        </g>
-      ) : mode === "not-reached" ? null : (
-        <Label x={230} y={120} size={10.5} className="fill-ink-faint">
-          The stub draws no ζ: drawn, not computed.
+  /* The values read at ζ. */
+  const valuesNode = o ? (
+    <g>
+      <Label x={230} y={66} size={9.5} className="fill-ink-faint" opacity={span(read, 0, 0.1)}>
+        Trace, opened
+      </Label>
+      {trace.map((v, k) => (
+        <ValueRow
+          key={v.label}
+          x={230}
+          y={84 + k * 17}
+          label={v.label}
+          value={v.value}
+          t={stagger(read, k, 11, 0, 1)}
+        />
+      ))}
+      <Label x={358} y={66} size={9.5} className="fill-ink-faint" opacity={span(read, 0.6, 0.7)}>
+        Quotient chunks
+      </Label>
+      {quotient.map((v, k) => (
+        <ValueRow
+          key={v.label}
+          x={358}
+          y={84 + k * 17}
+          label={v.label}
+          value={v.value}
+          t={stagger(read, 8 + k, 11, 0, 1)}
+        />
+      ))}
+      <g opacity={n2(equation)}>
+        <Label x={358} y={154} size={9.5} className="fill-ink-faint">
+          At ζ the constraints hold:
         </Label>
-      )}
-      {ribbon.length > 0 ? (
-        <TranscriptRibbon items={ribbon} y={RIBBON_Y} t={p} at={[0.38, 0.88]} />
-      ) : null}
+        <Label x={358} y={172} size={10} className="fill-ink" mono>
+          {`C(ζ) = ${o.check.composition}`}
+        </Label>
+        <Label x={358} y={189} size={10} className="fill-ink" mono>
+          {`Q(ζ)·(ζ¹⁶−1)`}
+        </Label>
+        <Label x={358} y={205} size={10} className="fill-ink" mono>
+          {`= ${o.check.quotient}·${o.check.vanishing} = ${o.check.expected}`}
+        </Label>
+        {o.check.holds ? (
+          <CheckMark x={X1 - 8} y={186} s={12} t={span(p, 0.84, 0.9)} className="stroke-success" />
+        ) : (
+          <CrossMark x={X1 - 8} y={186} s={11} t={span(p, 0.84, 0.9)} className="stroke-danger" />
+        )}
+      </g>
+      <Label x={230} y={226} size={9.5} className="fill-ink-faint" opacity={equation}>
+        C(ζ): from the 8 trace values
+      </Label>
+      <Label x={230} y={239} size={9.5} className="fill-ink-faint" opacity={equation}>
+        and the public columns
+      </Label>
+      <Label x={230} y={252} size={9.5} className="fill-ink-faint" opacity={equation}>
+        {"Q(ζ) = Q₀(ζ) + ζ¹⁶·Q₁(ζ) + ζ³²·Q₂(ζ)"}
+      </Label>
+    </g>
+  ) : mode === "not-reached" ? null : (
+    <Para x={230} y={120} width={X1 - 230}>
+      The stub draws no ζ: drawn, not computed.
+    </Para>
+  );
+
+  const ribbonNode = <RibbonRow items={ribbon} t={p} at={[0.38, 0.88]} />;
+
+  return (
+    <StarkSvg
+      stage="out-of-domain"
+      status={frame.status}
+      title={STARK_TITLES["out-of-domain"]}
+      desc={describeOutOfDomain(props)}
+      mode={mode}
+      height={RIBBON_HEIGHT}
+      panels={[
+        { key: "head", box: [16, 18, 320, 66], node: head },
+        { key: "ring", box: [2, 54, 214, 258], node: ringNode },
+        ...(valuesNode
+          ? [{ key: "values", box: [222, 54, 462, 258] as const, node: valuesNode }]
+          : []),
+        ribbonPanel(ribbonNode),
+      ]}
+    >
+      {head}
+      {ringNode}
+      {valuesNode}
+      {ribbonNode}
     </StarkSvg>
   );
 }

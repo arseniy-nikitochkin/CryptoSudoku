@@ -14,14 +14,15 @@ import {
 } from "../proof.ts";
 import { STARK_TITLES } from "../titles.ts";
 import { easeOut, n2, span } from "./geometry.ts";
-import { Eyebrow, Label, STARK, StarkSvg, X0, X1 } from "./kit.tsx";
+import { Eyebrow, Label, Para, STARK, StarkSvg, useNarrow, X0, X1 } from "./kit.tsx";
 import { STUB_PROOF_BYTES, type StarkDrawingProps, shownProgress } from "./props.ts";
 
 const BAR_Y = 62;
 const BAR_H = 22;
 const ZOOM_Y = 128;
 const ZOOM_H = 18;
-const W = X1 - X0;
+/** Narrow: the drawing is this wide, and stacks as one panel scaled up. */
+const NARROW_W = 290;
 
 /** A segment's colour: roots strong, values mid, salts faint, paths soft. */
 export function segmentClass(s: ProofSegment): { className: string; opacity?: number } {
@@ -71,6 +72,11 @@ export function AnatomyDrawing(props: StarkDrawingProps) {
   // Not reached: the fixed layout's shape alone, faded under the reason.
   const a = own ?? proofAnatomy();
   const quiet = own === null;
+  const narrow = useNarrow();
+  const W = narrow ? NARROW_W : X1 - X0;
+  const right = X0 + W;
+  // Narrow: two more lines for the small parts and the openings' caption.
+  const dy = narrow ? 28 : 0;
   const fill = easeOut(span(p, 0, 0.45));
   const zoom = easeOut(span(p, 0.45, 0.7));
   const inside = easeOut(span(p, 0.7, 1));
@@ -88,31 +94,25 @@ export function AnatomyDrawing(props: StarkDrawingProps) {
       .reduce((sum, s) => sum + s.length, 0),
   );
 
-  return (
-    <StarkSvg
-      stage="proof"
-      status={frame.status}
-      title={STARK_TITLES.proof}
-      desc={describeAnatomy(props)}
-      mode={mode}
-      tag={a.placeholder ? "placeholder proportions" : undefined}
-      reason="Not reached: the prover made no proof."
-    >
+  const body = (
+    <g>
       <Eyebrow x={X0} y={30}>
         {quiet
           ? "The proof"
           : a.placeholder
-            ? `The stub's proof · ${formatInteger(total)} placeholder bytes`
+            ? `${narrow ? "The proof" : "The stub's proof"} · ${formatInteger(total)} placeholder bytes`
             : `The proof · ${formatInteger(total)} bytes`}
       </Eyebrow>
       {!quiet ? (
         <g>
-          <Label x={X1} y={BAR_Y - 8} size={10} anchor="end" className="fill-ink-muted" mono>
+          <Label x={right} y={BAR_Y - 8} size={10} anchor="end" className="fill-ink-muted" mono>
             {`${formatInteger(shownBytes)} B`}
           </Label>
           <Label x={X0} y={BAR_Y - 8} size={9.5} className="fill-ink-faint">
             {a.placeholder
-              ? "the toy proof's parts, scaled: not a measurement"
+              ? narrow
+                ? "parts scaled, not measured"
+                : "the toy proof's parts, scaled: not a measurement"
               : "every byte, in order"}
           </Label>
           <rect x={X0} y={BAR_Y} width={W} height={BAR_H} rx={3} className="fill-sunken" />
@@ -160,13 +160,15 @@ export function AnatomyDrawing(props: StarkDrawingProps) {
           {zoom > 0 ? (
             <g opacity={zoom < 1 ? n2(zoom) : undefined}>
               <path
-                d={`M${X0} ${BAR_Y + BAR_H}L${X0} ${ZOOM_Y}M${n2(xOf(headerBytes))} ${BAR_Y + BAR_H}L${X1} ${ZOOM_Y}`}
+                d={`M${X0} ${BAR_Y + BAR_H}L${X0} ${ZOOM_Y}M${n2(xOf(headerBytes))} ${BAR_Y + BAR_H}L${right} ${ZOOM_Y}`}
                 strokeWidth={0.8}
                 strokeDasharray="2 3"
                 className="stroke-line-strong"
               />
               <Label x={X0} y={ZOOM_Y - 8} size={9.5} className="fill-ink-faint">
-                {`the first ${formatInteger(headerBytes)} B, magnified: roots, out-of-domain values, final layer, nonce`}
+                {narrow
+                  ? `the first ${formatInteger(headerBytes)} B, magnified`
+                  : `the first ${formatInteger(headerBytes)} B, magnified: roots, out-of-domain values, final layer, nonce`}
               </Label>
               {header.map((s) => {
                 const look = segmentClass(s);
@@ -183,7 +185,7 @@ export function AnatomyDrawing(props: StarkDrawingProps) {
                       opacity={look.opacity}
                       className={look.className}
                     />
-                    {w > 30 ? (
+                    {w > labelRoom(SHORT[s.key] ?? s.label, narrow) ? (
                       <>
                         <Label
                           x={x + w / 2}
@@ -212,7 +214,9 @@ export function AnatomyDrawing(props: StarkDrawingProps) {
               })}
               {(() => {
                 const small = header.filter(
-                  (s) => zoomX(s.offset + s.length) - zoomX(s.offset) <= 30,
+                  (s) =>
+                    zoomX(s.offset + s.length) - zoomX(s.offset) <=
+                    labelRoom(SHORT[s.key] ?? s.label, narrow),
                 );
                 if (small.length === 0) return null;
                 const last = small[small.length - 1] as ProofSegment;
@@ -224,16 +228,30 @@ export function AnatomyDrawing(props: StarkDrawingProps) {
                       strokeWidth={0.8}
                       className="stroke-line-strong"
                     />
-                    <Label
-                      x={X1}
-                      y={ZOOM_Y + 52}
-                      size={8.5}
-                      anchor="end"
-                      className="fill-ink-muted"
-                      mono
-                    >
-                      {small.map((s) => `${SHORT[s.key] ?? s.label} ${s.length} B`).join(" · ")}
-                    </Label>
+                    {narrow ? (
+                      <Para
+                        x={X0}
+                        y={ZOOM_Y + 52}
+                        width={W}
+                        size={8.5}
+                        lineHeight={1.4}
+                        className="fill-ink-muted"
+                        mono
+                      >
+                        {small.map((s) => `${SHORT[s.key] ?? s.label} ${s.length} B`).join(" · ")}
+                      </Para>
+                    ) : (
+                      <Label
+                        x={X1}
+                        y={ZOOM_Y + 52}
+                        size={8.5}
+                        anchor="end"
+                        className="fill-ink-muted"
+                        mono
+                      >
+                        {small.map((s) => `${SHORT[s.key] ?? s.label} ${s.length} B`).join(" · ")}
+                      </Label>
+                    )}
                   </g>
                 );
               })()}
@@ -243,13 +261,20 @@ export function AnatomyDrawing(props: StarkDrawingProps) {
           {/* Inside the query openings. */}
           {inside > 0 ? (
             <g opacity={inside < 1 ? n2(inside) : undefined}>
-              <Label x={X0} y={214} size={10.5} className="fill-ink">
+              <Label x={X0} y={214 + dy / 2} size={10.5} className="fill-ink">
                 {`Query openings · ${formatInteger(queryBytes)} B, ${Math.round((queryBytes / total) * 100)}%`}
               </Label>
-              <Label x={X0} y={229} size={9.5} className="fill-ink-faint">
-                4 queries × (trace row, quotient row, a pair in each of 4 FRI rounds), each with its
-                Merkle path
-              </Label>
+              {narrow ? (
+                <Para x={X0} y={229 + dy / 2} width={W} size={9.5}>
+                  4 queries × (trace row, quotient row, a pair in each of 4 FRI rounds), each with
+                  its Merkle path
+                </Para>
+              ) : (
+                <Label x={X0} y={229} size={9.5} className="fill-ink-faint">
+                  4 queries × (trace row, quotient row, a pair in each of 4 FRI rounds), each with
+                  its Merkle path
+                </Label>
+              )}
               {(() => {
                 const [values = 0, salts = 0, paths = 0] = kinds
                   ? [kinds.values, kinds.salts, kinds.paths]
@@ -284,7 +309,7 @@ export function AnatomyDrawing(props: StarkDrawingProps) {
                     <g key={part.key}>
                       <rect
                         x={n2(at)}
-                        y={240}
+                        y={240 + dy}
                         width={n2(Math.max(0.6, w - 1))}
                         height={14}
                         rx={2}
@@ -292,8 +317,8 @@ export function AnatomyDrawing(props: StarkDrawingProps) {
                         className={part.look.className}
                       />
                       <Label
-                        x={part.key === "paths" ? X1 : at + (part.key === "salts" ? 30 : 0)}
-                        y={part.key === "paths" ? 268 : part.key === "salts" ? 280 : 268}
+                        x={part.key === "paths" ? right : at + (part.key === "salts" ? 30 : 0)}
+                        y={dy + (part.key === "salts" ? 280 : 268)}
                         size={9}
                         anchor={part.key === "paths" ? "end" : "start"}
                         className="fill-ink-muted"
@@ -323,6 +348,27 @@ export function AnatomyDrawing(props: StarkDrawingProps) {
           ))}
         </g>
       )}
+    </g>
+  );
+
+  return (
+    <StarkSvg
+      stage="proof"
+      status={frame.status}
+      title={STARK_TITLES.proof}
+      desc={describeAnatomy(props)}
+      mode={mode}
+      tag={a.placeholder ? "placeholder proportions" : undefined}
+      reason="Not reached: the prover made no proof."
+      height={300 + dy}
+      panels={[{ key: "proof", box: [16, 18, X0 + NARROW_W + 8, 290 + dy], node: body }]}
+    >
+      {body}
     </StarkSvg>
   );
+}
+
+/** Room a zoomed segment needs for its label, in view-box units. */
+function labelRoom(label: string, narrow: boolean): number {
+  return Math.max(30, label.length * (narrow ? 6.2 : 5.2) + 4);
 }

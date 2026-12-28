@@ -257,7 +257,8 @@ function useFigureView(ref: RefObject<HTMLElement | null>): HoodView {
     if (!el || typeof ResizeObserver === "undefined") return;
     const apply = (width: number) => {
       if (width <= 0) return;
-      const pxPerUnit = Math.round((width / VIEW_W) * 50) / 50;
+      // Rounded down, so a text size floor computed from it is met on screen.
+      const pxPerUnit = Math.floor((width / VIEW_W) * 50) / 50;
       const narrow = pxPerUnit < NARROW_PX_PER_UNIT;
       setView((v) =>
         v.pxPerUnit === pxPerUnit && v.narrow === narrow ? v : { pxPerUnit, narrow },

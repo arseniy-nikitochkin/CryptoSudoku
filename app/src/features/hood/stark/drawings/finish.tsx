@@ -6,7 +6,20 @@
 import { shortenAddress } from "../../../../lib/format.ts";
 import { STARK_TITLES } from "../titles.ts";
 import { bezierPath, easeOut, n2, span, wire } from "./geometry.ts";
-import { CheckMark, CrossMark, DrawPath, Eyebrow, Label, STARK, StarkSvg, X0, X1 } from "./kit.tsx";
+import {
+  CheckMark,
+  CrossMark,
+  DrawPath,
+  Eyebrow,
+  Label,
+  Para,
+  STARK,
+  StarkSvg,
+  useNarrow,
+  wrapWords,
+  X0,
+  X1,
+} from "./kit.tsx";
 import { type StarkDrawingProps, shownProgress } from "./props.ts";
 
 function walletOf(props: StarkDrawingProps): string | null {
@@ -41,20 +54,16 @@ export function FinalTransactionDrawing(props: StarkDrawingProps) {
   const state = run ? (p >= 1 ? "drawn" : "") : (live?.finish ?? "pending");
   const failed = !run && live?.finish === "failed";
 
+  // Narrow: the boxes come closer, so the drawing stacks as one panel scaled up.
+  const narrow = useNarrow();
+  const right = narrow ? X0 + 290 : X1;
   const tx: readonly [number, number] = [X0 + 70, 150];
-  const winners: readonly [number, number] = [330, 92];
-  const solver: readonly [number, number] = [330, 206];
+  const boxX = narrow ? 200 : 330;
+  const winners: readonly [number, number] = [boxX, 92];
+  const solver: readonly [number, number] = [boxX, 206];
 
-  return (
-    <StarkSvg
-      stage="final-transaction"
-      status={frame.status}
-      title={STARK_TITLES["final-transaction"]}
-      desc={describeFinalTransaction(props)}
-      mode={mode}
-      tag={tag}
-      reason="Not reached: the proof was not accepted."
-    >
+  const body = (
+    <g>
       <Eyebrow x={X0} y={30}>
         Final transaction
       </Eyebrow>
@@ -100,7 +109,7 @@ export function FinalTransactionDrawing(props: StarkDrawingProps) {
         <rect
           x={winners[0]}
           y={winners[1] - 26}
-          width={X1 - winners[0]}
+          width={right - winners[0]}
           height={52}
           rx={8}
           strokeWidth={1}
@@ -123,7 +132,7 @@ export function FinalTransactionDrawing(props: StarkDrawingProps) {
         <rect
           x={solver[0]}
           y={solver[1] - 26}
-          width={X1 - solver[0]}
+          width={right - solver[0]}
           height={52}
           rx={8}
           strokeWidth={1}
@@ -138,17 +147,43 @@ export function FinalTransactionDrawing(props: StarkDrawingProps) {
         >
           Solver's wallet
         </Label>
-        <Label x={solver[0] + 12} y={solver[1] + 11} size={9.5} className="fill-ink-muted">
-          the share, from the vault
-        </Label>
+        {narrow ? (
+          <g>
+            <Label x={solver[0] + 12} y={solver[1] + 9} size={9.5} className="fill-ink-muted">
+              the share,
+            </Label>
+            <Label x={solver[0] + 12} y={solver[1] + 21} size={9.5} className="fill-ink-muted">
+              from the vault
+            </Label>
+          </g>
+        ) : (
+          <Label x={solver[0] + 12} y={solver[1] + 11} size={9.5} className="fill-ink-muted">
+            the share, from the vault
+          </Label>
+        )}
       </g>
       {reached ? (
-        <Label x={X0} y={272} size={9.5} className="fill-ink-faint">
+        <Para x={X0} y={272} width={right - X0} size={9.5}>
           {run
             ? "The lab draws this transaction; no bounty, no vault and no payment exist here."
             : "The amounts are the bounty's; this drawing shows the flow only."}
-        </Label>
+        </Para>
       ) : null}
+    </g>
+  );
+
+  return (
+    <StarkSvg
+      stage="final-transaction"
+      status={frame.status}
+      title={STARK_TITLES["final-transaction"]}
+      desc={describeFinalTransaction(props)}
+      mode={mode}
+      tag={tag}
+      reason="Not reached: the proof was not accepted."
+      panels={[{ key: "finish", box: [16, 18, X0 + 298, 296], node: body }]}
+    >
+      {body}
     </StarkSvg>
   );
 }
@@ -170,6 +205,7 @@ export function describeVerdict(props: StarkDrawingProps): string {
 export function VerdictDrawing(props: StarkDrawingProps) {
   const { run, frame, live } = props;
   const p = shownProgress(props);
+  const narrow = useNarrow();
   const outcome = run ? run.verdict.outcome : (live?.outcome ?? null);
   const t = easeOut(span(p, 0, 0.5));
   const mark = span(p, 0.2, 0.7);
@@ -253,7 +289,10 @@ export function VerdictDrawing(props: StarkDrawingProps) {
           >
             {heading}
           </Label>
-          {lines.filter(Boolean).map((line, k) => (
+          {(narrow
+            ? lines.filter(Boolean).flatMap((l) => wrapWords(l, 44))
+            : lines.filter(Boolean)
+          ).map((line, k) => (
             <Label
               key={line}
               x={cx}

@@ -16,7 +16,20 @@ import {
   span,
   stagger,
 } from "./geometry.ts";
-import { Chip, DrawPath, Eyebrow, Label, modeFor, STARK, StarkSvg, share, X0, X1 } from "./kit.tsx";
+import {
+  Chip,
+  DrawPath,
+  Eyebrow,
+  Label,
+  modeFor,
+  Para,
+  STARK,
+  StarkSvg,
+  share,
+  useNarrow,
+  X0,
+  X1,
+} from "./kit.tsx";
 import { type StarkDrawingProps, shownProgress } from "./props.ts";
 
 /** Values the picture uses when nothing is computed. */
@@ -44,6 +57,7 @@ export function describeExtension(props: StarkDrawingProps): string {
 export function ExtensionDrawing(props: StarkDrawingProps) {
   const { run, frame } = props;
   const p = shownProgress(props);
+  const narrow = useNarrow();
   const lde = run?.prover?.lde ?? null;
   const mode = modeFor(run, lde !== null);
   const traceV = lde ? (lde.columns[0]?.onTrace ?? SCHEMATIC_V) : SCHEMATIC_V;
@@ -57,17 +71,12 @@ export function ExtensionDrawing(props: StarkDrawingProps) {
   const curve: Pt[] = [];
   for (let d = 0; d <= 256; d += 2) curve.push([xOf(d), yOf(cyclicSpline(traceV, d / 16))]);
   const n = run ? TRACE_LENGTH : (props.live?.boxSide ?? 2) ** 4;
+  const legend = narrow ? { y: 64, h: X0 + 3, c: X0 + 98 } : { y: 48, h: X1 - 152, c: X1 - 80 };
 
-  return (
-    <StarkSvg
-      stage="lde"
-      status={frame.status}
-      title={STARK_TITLES.lde}
-      desc={describeExtension(props)}
-      mode={mode}
-    >
+  const head = (
+    <g>
       <Eyebrow x={X0} y={30}>
-        {run
+        {run && !narrow
           ? `Low-degree extension · ${n} points to ${n * BLOWUP}, blowup ${BLOWUP}`
           : `Low-degree extension · blowup ${BLOWUP}`}
       </Eyebrow>
@@ -75,16 +84,20 @@ export function ExtensionDrawing(props: StarkDrawingProps) {
         A picture over the real numbers, not to scale
       </Label>
       <g opacity={n2(span(p, 0, 0.1))}>
-        <circle cx={X1 - 152} cy={44.5} r={3} className="fill-ink" />
-        <Label x={X1 - 145} y={48} size={9.5} className="fill-ink-muted">
+        <circle cx={legend.h} cy={legend.y - 3.5} r={3} className="fill-ink" />
+        <Label x={legend.h + 7} y={legend.y} size={9.5} className="fill-ink-muted">
           {run ? `H, ${n} points` : "H, the trace rows"}
         </Label>
-        <circle cx={X1 - 80} cy={44.5} r={2.4} className={STARK.fill} />
-        <Label x={X1 - 73} y={48} size={9.5} className="fill-ink-muted">
+        <circle cx={legend.c} cy={legend.y - 3.5} r={2.4} className={STARK.fill} />
+        <Label x={legend.c + 7} y={legend.y} size={9.5} className="fill-ink-muted">
           {run ? `coset, ${n * BLOWUP}` : `coset, ${BLOWUP}×`}
         </Label>
       </g>
+    </g>
+  );
 
+  const chart = (
+    <g>
       {/* Axis: the group unrolled, H every 16th element, the coset between. */}
       <path d={`M${X0} ${AXIS_Y}H${X1}`} strokeWidth={1} className="stroke-line-strong" />
       {traceV.map((v, i) => {
@@ -129,21 +142,20 @@ export function ExtensionDrawing(props: StarkDrawingProps) {
           </g>
         );
       })}
+    </g>
+  );
 
-      {/* The computed values: the same polynomial, in the field. */}
-      {lde ? (
-        <g>
-          <Label
-            x={X0}
-            y={186}
-            size={9.5}
-            className="fill-ink-faint"
-            opacity={span(sample, 0, 0.1)}
-          >
-            {`v at the ${LDE_SIZE} coset points, computed in F₂₅₇: in a finite field the values look scattered`}
-          </Label>
-          <path d={`M${X0} ${BAR_BASE}H${X1}`} strokeWidth={0.8} className="stroke-line" />
-          {ldeV.map((v, j) => {
+  const caption = lde ? (
+    <Para x={X0} y={186} width={narrow ? 272 : X1 - X0} size={9.5} opacity={span(sample, 0, 0.1)}>
+      {`v at the ${LDE_SIZE} coset points, computed in F₂₅₇: in a finite field the values look scattered`}
+    </Para>
+  ) : null;
+
+  const bars = (
+    <g>
+      <path d={`M${X0} ${BAR_BASE}H${X1}`} strokeWidth={0.8} className="stroke-line" />
+      {lde
+        ? ldeV.map((v, j) => {
             if (j >= sampled) return null;
             const x = xOf(1 + 4 * j);
             const h = Math.max(1, share(v) * BAR_H);
@@ -158,18 +170,8 @@ export function ExtensionDrawing(props: StarkDrawingProps) {
                 className={STARK.fill}
               />
             );
-          })}
-          <ExtendedRow
-            t={row}
-            x={lde.rows[0]?.x ?? 0}
-            values={lde.rows[0]?.values ?? []}
-            salt={lde.rows[0]?.salt ?? ""}
-          />
-        </g>
-      ) : (
-        <g>
-          <path d={`M${X0} ${BAR_BASE}H${X1}`} strokeWidth={0.8} className="stroke-line" />
-          {Array.from({ length: LDE_SIZE }, (_, j) =>
+          })
+        : Array.from({ length: LDE_SIZE }, (_, j) =>
             j < sampled ? (
               <rect
                 // biome-ignore lint/suspicious/noArrayIndexKey: positional marks of a fixed drawing
@@ -183,13 +185,47 @@ export function ExtensionDrawing(props: StarkDrawingProps) {
               />
             ) : null,
           )}
-          {mode === "drawn" ? (
-            <Label x={X0} y={268} size={10.5} className="fill-ink-faint">
-              The stub extends nothing: the points and bars are drawn, not computed.
-            </Label>
-          ) : null}
-        </g>
-      )}
+    </g>
+  );
+
+  const foot = lde ? (
+    <ExtendedRow
+      t={row}
+      x={lde.rows[0]?.x ?? 0}
+      values={lde.rows[0]?.values ?? []}
+      salt={lde.rows[0]?.salt ?? ""}
+      narrow={narrow}
+    />
+  ) : mode === "drawn" ? (
+    <Para x={X0} y={268} width={narrow ? 272 : X1 - X0}>
+      The stub extends nothing: the points and bars are drawn, not computed.
+    </Para>
+  ) : null;
+
+  const half = xOf(128);
+  return (
+    <StarkSvg
+      stage="lde"
+      status={frame.status}
+      title={STARK_TITLES.lde}
+      desc={describeExtension(props)}
+      mode={mode}
+      panels={[
+        { key: "head", box: [16, 18, 300, 70], node: head },
+        { key: "chart-1", box: [18, 40, half - 8, 168], node: chart, clip: true },
+        { key: "chart-2", box: [half - 8, 40, 462, 168], node: chart, clip: true },
+        ...(caption ? [{ key: "caption", box: [16, 176, 304, 204] as const, node: caption }] : []),
+        { key: "bars", box: [16, 194, 464, 242], node: bars },
+        ...(foot
+          ? [{ key: "foot", box: [16, 252, 320, lde ? 326 : 296] as const, node: foot }]
+          : []),
+      ]}
+    >
+      {head}
+      {chart}
+      {caption}
+      {bars}
+      {foot}
     </StarkSvg>
   );
 }
@@ -199,14 +235,20 @@ function ExtendedRow({
   x,
   values,
   salt,
+  narrow,
 }: {
   t: number;
   x: number;
   values: readonly number[];
   salt: string;
+  narrow: boolean;
 }) {
   if (t <= 0) return null;
   const o = easeOut(t);
+  // Wide: one line. Narrow: the label, then the chips, then the note.
+  const chipsX = narrow ? X0 : X0 + 128;
+  const chipsY = narrow ? 274 : 254;
+  const saltX = chipsX + values.length * 36 + 4;
   return (
     <g opacity={o < 1 ? n2(o) : undefined}>
       <Label x={X0} y={266} size={10.5} className="fill-ink-muted">
@@ -217,13 +259,13 @@ function ExtendedRow({
       </Label>
       {values.map((v, k) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: positional marks of a fixed drawing
-        <Chip key={`${k}-${v}`} x={X0 + 128 + k * 36} y={254} w={32} h={17} size={9.5}>
+        <Chip key={`${k}-${v}`} x={chipsX + k * 36} y={chipsY} w={32} h={17} size={9.5}>
           {String(v)}
         </Chip>
       ))}
       <Chip
-        x={X0 + 278}
-        y={254}
+        x={saltX}
+        y={chipsY}
         w={96}
         h={17}
         size={9.5}
@@ -232,12 +274,18 @@ function ExtendedRow({
       >
         {`salt ${salt}`}
       </Chip>
-      <Label x={X1} y={266} size={10} anchor="end" className="fill-ink-faint">
+      <Label
+        x={narrow ? saltX + 102 : X1}
+        y={chipsY + 12}
+        size={10}
+        anchor={narrow ? "start" : "end"}
+        className="fill-ink-faint"
+      >
         → leaf 0
       </Label>
-      <Label x={X0} y={290} size={9.5} className="fill-ink-faint">
+      <Para x={X0} y={narrow ? 308 : 290} width={narrow ? 272 : X1 - X0} size={9.5}>
         The salt, 4 bytes per leaf from a fixed seed, stands in for the hiding mode's randomness.
-      </Label>
+      </Para>
     </g>
   );
 }

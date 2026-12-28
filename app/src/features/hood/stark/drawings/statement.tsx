@@ -81,21 +81,15 @@ export function StatementDrawing(props: StarkDrawingProps) {
   const events = run?.prover?.transcript ?? run?.verification?.transcript ?? [];
   const ribbon = ribbonFor(events.slice(0, 3), (e) => e.index > 0, 1);
   const givensWire = drop(
-    [BOARD.x + BOARD.size / 2, BOARD.y + BOARD.size + 2],
+    [BOARD.x + BOARD.size - 12, BOARD.y + BOARD.size + 2],
     [GIVENS_CHIP, 244],
     0.5,
   );
   const walletWire = drop([WALLET.x + WALLET.w - 24, WALLET.y + 24], [WALLET_CHIP, 244], 0.5);
   const piY = 208 + travel * 44;
 
-  return (
-    <StarkSvg
-      stage="statement"
-      status={frame.status}
-      title={STARK_TITLES.statement}
-      desc={describeStatement(props)}
-      mode={mode}
-    >
+  const privateNode = (
+    <g>
       {/* This browser: the private side. */}
       <rect
         x={X0}
@@ -130,7 +124,46 @@ export function StatementDrawing(props: StarkDrawingProps) {
           private, stays here
         </Label>
       </g>
+      {/* Only the proof will leave. */}
+      {travel > 0 ? (
+        <g>
+          <path
+            d={`M${X0 + 96} 208V${n2(piY)}`}
+            strokeWidth={1}
+            strokeDasharray="2 3"
+            className="stroke-line-strong"
+          />
+          <g transform={`translate(${X0 + 96} ${n2(piY)})`} opacity={n2(Math.min(1, travel * 3))}>
+            <rect x={-18} y={-10} width={36} height={20} rx={6} className={STARK.fill} />
+            <Label
+              x={0}
+              y={4.3}
+              size={12}
+              anchor="middle"
+              className="fill-canvas"
+              mono
+              weight="medium"
+            >
+              π
+            </Label>
+          </g>
+        </g>
+      ) : null}
+      <Label
+        x={X0 + 96}
+        y={286}
+        size={10.5}
+        anchor="middle"
+        className="fill-ink-muted"
+        opacity={span(p, 0.92, 1)}
+      >
+        only the proof leaves
+      </Label>
+    </g>
+  );
 
+  const publicNode = (
+    <g>
       {/* The public side. */}
       <Eyebrow x={BOARD.x} y={56} opacity={span(p, 0, 0.08)}>
         Public inputs
@@ -139,13 +172,11 @@ export function StatementDrawing(props: StarkDrawingProps) {
         Givens
       </Label>
       <Label
-        x={BOARD.x + BOARD.size}
-        y={78}
-        size={10}
-        anchor="end"
+        x={BOARD.x}
+        y={BOARD.y + BOARD.size + 14}
+        size={9.5}
         className="fill-ink-faint"
         opacity={span(p, 0.08, 0.2)}
-        mono
       >
         {b.givens ? `${givenIdx.length} cells` : `${b.side}×${b.side}`}
       </Label>
@@ -176,7 +207,11 @@ export function StatementDrawing(props: StarkDrawingProps) {
           made for it
         </Label>
       </g>
+    </g>
+  );
 
+  const wires = (
+    <g>
       {/* Public inputs absorbed first. */}
       <DrawPath
         d={bezierPath(givensWire)}
@@ -190,50 +225,39 @@ export function StatementDrawing(props: StarkDrawingProps) {
         strokeWidth={0.9}
         className="stroke-line-strong"
       />
-      {ribbon.length > 0 ? (
-        <TranscriptRibbon
-          items={ribbon}
-          y={268}
-          t={span(absorb, 0.45, 1)}
-          x={RIBBON_X}
-          width={RIBBON_W}
-        />
-      ) : (
-        <SchematicRibbon y={268} t={span(absorb, 0.45, 1)} />
-      )}
+    </g>
+  );
 
-      {/* Only the proof will leave. */}
-      {travel > 0 ? (
-        <g>
-          <path
-            d={`M${X0 + 96} 208V${n2(piY)}`}
-            strokeWidth={1}
-            strokeDasharray="2 3"
-            className="stroke-line-strong"
-          />
-          <g transform={`translate(${X0 + 96} ${n2(piY)})`} opacity={n2(Math.min(1, travel * 3))}>
-            <rect x={-18} y={-10} width={36} height={20} rx={6} className={STARK.fill} />
-            <text
-              dy="0.36em"
-              textAnchor="middle"
-              fontSize={12}
-              className="fill-canvas font-medium font-mono"
-            >
-              π
-            </text>
-          </g>
-        </g>
-      ) : null}
-      <Label
-        x={X0 + 96}
-        y={286}
-        size={10.5}
-        anchor="middle"
-        className="fill-ink-muted"
-        opacity={span(p, 0.92, 1)}
-      >
-        only the proof leaves
-      </Label>
+  const ribbonNode =
+    ribbon.length > 0 ? (
+      <TranscriptRibbon
+        items={ribbon}
+        y={268}
+        t={span(absorb, 0.45, 1)}
+        x={RIBBON_X}
+        width={RIBBON_W}
+      />
+    ) : (
+      <SchematicRibbon y={268} t={span(absorb, 0.45, 1)} />
+    );
+
+  return (
+    <StarkSvg
+      stage="statement"
+      status={frame.status}
+      title={STARK_TITLES.statement}
+      desc={describeStatement(props)}
+      mode={mode}
+      panels={[
+        { key: "private", box: [16, 30, 224, 294], node: privateNode },
+        { key: "public", box: [248, 44, 464, 188], node: publicNode },
+        { key: "ribbon", box: [176, 238, 464, 294], node: ribbonNode },
+      ]}
+    >
+      {privateNode}
+      {publicNode}
+      {wires}
+      {ribbonNode}
     </StarkSvg>
   );
 }

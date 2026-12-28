@@ -17,6 +17,7 @@
  */
 
 import type { HoodContext, HoodStage, HoodTrack } from "../model.ts";
+import { SAMPLE_SOLUTION } from "../sample.ts";
 import { statementStage } from "../shared/statement.tsx";
 import { verdictStage } from "../shared/verdict.tsx";
 import { describeAnatomy } from "./drawings/anatomy.tsx";
@@ -77,7 +78,7 @@ const trace: Stage = {
   side: "prover",
   title: STARK_TITLES.trace,
   summary: summary.trace,
-  describe: (ctx) => describeTrace(finalProps(ctx)),
+  describe: (ctx) => describeTrace(finalProps(ctx, "trace")),
   facts: facts.trace,
   notes: notes.trace,
   honesty: honesty.trace,
@@ -305,14 +306,16 @@ export const starkTrack: HoodTrack<StarkData> = {
   /**
    * The toy run of the lab's 4x4 sample. A live board gets none: its drawings
    * show no computed value. For the wrong-solution variation the input's
-   * solution is already the wrong board.
+   * solution is the wrong board, and the sample's valid solution goes beside
+   * it, so the run knows which cells were changed.
    */
   prepare: async (input) => {
     if (!input.sample || input.boxSide !== 2) return null;
+    const wrong = input.variation === "wrong-solution";
     return prepareStark({
       givens: input.givens,
-      solution: input.solution,
-      wrongSolution: input.solution,
+      solution: wrong ? SAMPLE_SOLUTION : input.solution,
+      ...(wrong ? { wrongSolution: input.solution } : {}),
       wallet: input.prover,
       otherWallet: input.sender,
       variation: input.variation,

@@ -6,7 +6,7 @@
 
 import { LDE_SIZE, QUERY_COUNT } from "../params.ts";
 import { STARK_TITLES } from "../titles.ts";
-import { RIBBON_HEIGHT, RIBBON_Y } from "./commitment.tsx";
+import { RIBBON_HEIGHT, RibbonRow, ribbonPanel } from "./commitment.tsx";
 import { easeOut, linePath, n2, type Pt, span, stagger } from "./geometry.ts";
 import {
   Chip,
@@ -17,7 +17,7 @@ import {
   ribbonFor,
   STARK,
   StarkSvg,
-  TranscriptRibbon,
+  useNarrow,
   X0,
   X1,
 } from "./kit.tsx";
@@ -98,19 +98,17 @@ export function QueriesDrawing(props: StarkDrawingProps) {
   const events = run?.prover?.transcript ?? [];
   const ribbon = ribbonFor(events.slice(0, 24), (e) => e.index >= 20 && e.index <= 23, 2);
 
-  return (
-    <StarkSvg
-      stage="queries"
-      status={frame.status}
-      title={STARK_TITLES.queries}
-      desc={describeQueries(props)}
-      mode={mode}
-      height={RIBBON_HEIGHT}
-    >
-      <Eyebrow x={X0} y={30}>
-        {`Queries · ${QUERY_COUNT} positions from the transcript`}
-      </Eyebrow>
+  const narrow = useNarrow();
+  const maxLevel = Math.max(0, ...levels);
 
+  const head = (
+    <Eyebrow x={X0} y={30}>
+      {`Queries · ${QUERY_COUNT} positions from the transcript`}
+    </Eyebrow>
+  );
+
+  const strip = (
+    <g>
       {/* The 64 extended points, and the four drawn. */}
       <g opacity={n2(span(p, 0, 0.06))}>
         {Array.from({ length: LDE_SIZE }, (_, i) => (
@@ -150,7 +148,7 @@ export function QueriesDrawing(props: StarkDrawingProps) {
               box={`${STARK.fill} ${STARK.stroke}`}
               text="fill-canvas"
             >
-              {pr ? `q${SUB[q]}=${pos}` : `q${SUB[q]}`}
+              {pr && !narrow ? `q${SUB[q]}=${pos}` : `q${SUB[q]}`}
             </Chip>
             <path
               d={`M${n2(x)} ${STRIP_Y - 11 - lift}V${STRIP_Y - 1}`}
@@ -160,115 +158,147 @@ export function QueriesDrawing(props: StarkDrawingProps) {
           </g>
         );
       })}
-
-      {/* Every tree, with the four paths climbing to its root. */}
-      {trees.map((tree, k) => {
-        const depth = Math.round(Math.log2(tree.leaves));
-        const x0 = X0 + k * (TREE_W + TREE_GAP);
-        const apex: Pt = [x0 + TREE_W / 2, TREE_BASE - depth * LEVEL];
-        const t = span(climb, k * 0.1, k * 0.1 + 0.5);
-        const nodeX = (level: number, i: number) =>
-          x0 + ((i + 0.5) * TREE_W * 2 ** level) / tree.leaves;
-        return (
-          <g key={tree.label}>
-            <path
-              d={`M${n2(x0)} ${TREE_BASE}L${n2(apex[0])} ${n2(apex[1])}L${n2(x0 + TREE_W)} ${TREE_BASE}Z`}
-              strokeWidth={0.8}
-              className={pr ? `${STARK.softStroke} fill-sunken` : "stroke-line fill-sunken"}
-              opacity={n2(span(p, 0.2, 0.34))}
-            />
-            {positions.map((_, q) => {
-              const leaf = tree.leafOf(q);
-              const points: Pt[] = [];
-              for (let level = 0; level <= depth; level++)
-                points.push([nodeX(level, leaf >> level), TREE_BASE - level * LEVEL]);
-              const siblings = points.slice(0, -1).map((pt, level) => {
-                const sib = (leaf >> level) ^ 1;
-                return [nodeX(level, sib), pt[1]] as Pt;
-              });
-              const qt = stagger(t, q, QUERY_COUNT, 0, 1, 0.8);
-              const reached = Math.floor(qt * depth + 1e-9);
-              return (
-                // biome-ignore lint/suspicious/noArrayIndexKey: positional marks of a fixed drawing
-                <g key={`p${q}`}>
-                  <DrawPath
-                    d={linePath(points)}
-                    t={qt}
-                    strokeWidth={1.1}
-                    className={pr ? STARK.stroke : "stroke-ink-faint"}
-                  />
-                  {siblings.map((s, level) =>
-                    level < reached ? (
-                      <circle
-                        // biome-ignore lint/suspicious/noArrayIndexKey: positional marks of a fixed drawing
-                        key={`s${level}`}
-                        cx={n2(s[0])}
-                        cy={n2(s[1])}
-                        r={1.7}
-                        fill="none"
-                        strokeWidth={0.8}
-                        className="stroke-ink-muted"
-                      />
-                    ) : null,
-                  )}
-                  {qt > 0 ? (
-                    <circle
-                      cx={n2(points[0]?.[0] ?? 0)}
-                      cy={TREE_BASE}
-                      r={2}
-                      className={pr ? STARK.fill : "fill-ink-faint"}
-                    />
-                  ) : null}
-                </g>
-              );
-            })}
-            <circle
-              cx={n2(apex[0])}
-              cy={n2(apex[1])}
-              r={3}
-              className={t >= 1 ? STARK.fill : "fill-line-strong"}
-              opacity={n2(span(p, 0.2, 0.34))}
-            />
-            {tree.root ? (
-              <Label
-                x={apex[0]}
-                y={apex[1] - 8}
-                size={8.5}
-                anchor="middle"
-                className="fill-ink-faint"
-                mono
-                opacity={span(p, 0.25, 0.34)}
-              >
-                {tree.root.slice(0, 4)}
-              </Label>
-            ) : null}
-            <Label
-              x={x0 + TREE_W / 2}
-              y={TREE_BASE + 14}
-              size={9.5}
-              anchor="middle"
-              className="fill-ink-muted"
-              opacity={span(p, 0.2, 0.34)}
-            >
-              {tree.label}
-            </Label>
-            <Label
-              x={x0 + TREE_W / 2}
-              y={TREE_BASE + 26}
-              size={8.5}
-              anchor="middle"
-              className="fill-ink-faint"
-              mono
-              opacity={span(p, 0.2, 0.34)}
-            >
-              {`${tree.leaves} leaves`}
-            </Label>
-          </g>
-        );
-      })}
-      {ribbon.length > 0 ? (
-        <TranscriptRibbon items={ribbon} y={RIBBON_Y} t={p} at={[0.04, 0.11, 0.18, 0.25]} />
+      {narrow && pr ? (
+        <Label x={X0} y={STRIP_Y + 36} size={9.5} className="fill-ink-muted" mono opacity={drop}>
+          {positions.map((pos, q) => `q${SUB[q]} = ${pos}`).join(" · ")}
+        </Label>
       ) : null}
+    </g>
+  );
+
+  /* Every tree, with the four paths climbing to its root. */
+  const treeNodes = trees.map((tree, k) => {
+    const depth = Math.round(Math.log2(tree.leaves));
+    const x0 = X0 + k * (TREE_W + TREE_GAP);
+    const apex: Pt = [x0 + TREE_W / 2, TREE_BASE - depth * LEVEL];
+    const t = span(climb, k * 0.1, k * 0.1 + 0.5);
+    const nodeX = (level: number, i: number) =>
+      x0 + ((i + 0.5) * TREE_W * 2 ** level) / tree.leaves;
+    return (
+      <g key={tree.label}>
+        <path
+          d={`M${n2(x0)} ${TREE_BASE}L${n2(apex[0])} ${n2(apex[1])}L${n2(x0 + TREE_W)} ${TREE_BASE}Z`}
+          strokeWidth={0.8}
+          className={pr ? `${STARK.softStroke} fill-sunken` : "stroke-line fill-sunken"}
+          opacity={n2(span(p, 0.2, 0.34))}
+        />
+        {positions.map((_, q) => {
+          const leaf = tree.leafOf(q);
+          const points: Pt[] = [];
+          for (let level = 0; level <= depth; level++)
+            points.push([nodeX(level, leaf >> level), TREE_BASE - level * LEVEL]);
+          const siblings = points.slice(0, -1).map((pt, level) => {
+            const sib = (leaf >> level) ^ 1;
+            return [nodeX(level, sib), pt[1]] as Pt;
+          });
+          const qt = stagger(t, q, QUERY_COUNT, 0, 1, 0.8);
+          const reached = Math.floor(qt * depth + 1e-9);
+          return (
+            // biome-ignore lint/suspicious/noArrayIndexKey: positional marks of a fixed drawing
+            <g key={`p${q}`}>
+              <DrawPath
+                d={linePath(points)}
+                t={qt}
+                strokeWidth={1.1}
+                className={pr ? STARK.stroke : "stroke-ink-faint"}
+              />
+              {siblings.map((s, level) =>
+                level < reached ? (
+                  <circle
+                    // biome-ignore lint/suspicious/noArrayIndexKey: positional marks of a fixed drawing
+                    key={`s${level}`}
+                    cx={n2(s[0])}
+                    cy={n2(s[1])}
+                    r={1.7}
+                    fill="none"
+                    strokeWidth={0.8}
+                    className="stroke-ink-muted"
+                  />
+                ) : null,
+              )}
+              {qt > 0 ? (
+                <circle
+                  cx={n2(points[0]?.[0] ?? 0)}
+                  cy={TREE_BASE}
+                  r={2}
+                  className={pr ? STARK.fill : "fill-ink-faint"}
+                />
+              ) : null}
+            </g>
+          );
+        })}
+        <circle
+          cx={n2(apex[0])}
+          cy={n2(apex[1])}
+          r={3}
+          className={t >= 1 ? STARK.fill : "fill-line-strong"}
+          opacity={n2(span(p, 0.2, 0.34))}
+        />
+        {tree.root ? (
+          <Label
+            x={apex[0]}
+            y={apex[1] - 8}
+            size={8.5}
+            anchor="middle"
+            className="fill-ink-faint"
+            mono
+            opacity={span(p, 0.25, 0.34)}
+          >
+            {tree.root.slice(0, 4)}
+          </Label>
+        ) : null}
+        <Label
+          x={x0 + TREE_W / 2}
+          y={TREE_BASE + 14}
+          size={9.5}
+          anchor="middle"
+          className="fill-ink-muted"
+          opacity={span(p, 0.2, 0.34)}
+        >
+          {tree.label}
+        </Label>
+        <Label
+          x={x0 + TREE_W / 2}
+          y={TREE_BASE + 26}
+          size={8.5}
+          anchor="middle"
+          className="fill-ink-faint"
+          mono
+          opacity={span(p, 0.2, 0.34)}
+        >
+          {`${tree.leaves} leaves`}
+        </Label>
+      </g>
+    );
+  });
+
+  const ribbonNode = <RibbonRow items={ribbon} t={p} at={[0.04, 0.11, 0.18, 0.25]} />;
+  const half = X0 + 3 * TREE_W + 2.5 * TREE_GAP;
+
+  return (
+    <StarkSvg
+      stage="queries"
+      status={frame.status}
+      title={STARK_TITLES.queries}
+      desc={describeQueries(props)}
+      mode={mode}
+      height={RIBBON_HEIGHT}
+      panels={[
+        { key: "head", box: [16, 18, 330, 36], node: head },
+        {
+          key: "strip",
+          box: [16, STRIP_Y - 30 - maxLevel * 18, 464, STRIP_Y + (narrow && pr ? 42 : 22)],
+          node: strip,
+        },
+        { key: "trees-1", box: [X0 - 6, 116, half, 256], node: treeNodes.slice(0, 3) },
+        { key: "trees-2", box: [half, 116, X1 + 6, 256], node: treeNodes.slice(3) },
+        ribbonPanel(ribbonNode),
+      ]}
+    >
+      {head}
+      {strip}
+      {treeNodes}
+      {ribbonNode}
     </StarkSvg>
   );
 }

@@ -6,7 +6,7 @@
 
 import { QUOTIENT_CHUNKS, TRACE_LENGTH } from "../params.ts";
 import { STARK_TITLES } from "../titles.ts";
-import { RIBBON_HEIGHT, RIBBON_Y } from "./commitment.tsx";
+import { RIBBON_HEIGHT, RibbonRow, ribbonPanel } from "./commitment.tsx";
 import { countIn, easeInOut, easeOut, lerp, n2, span } from "./geometry.ts";
 import {
   Chip,
@@ -18,7 +18,7 @@ import {
   StarkSvg,
   share,
   shortHex,
-  TranscriptRibbon,
+  useNarrow,
   X0,
   X1,
 } from "./kit.tsx";
@@ -64,23 +64,21 @@ export function QuotientDrawing(props: StarkDrawingProps) {
   const cShown = countIn(span(b, 0, 0.5), cCoef.length, 0, 1);
   const qShown = countIn(span(b, 0.5, 1), qCoef.length, 0, 1);
   const values = mode !== "drawn" && q !== null;
+  const narrow = useNarrow();
 
-  return (
-    <StarkSvg
-      stage="quotient"
-      status={frame.status}
-      title={STARK_TITLES.quotient}
-      desc={describeQuotient(props)}
-      mode={mode}
-      height={RIBBON_HEIGHT}
-    >
+  const head = (
+    <g>
       <Eyebrow x={X0} y={30}>
         Composition and quotient
       </Eyebrow>
       <Label x={X0} y={48} size={9.5} className="fill-ink-muted" mono opacity={span(p, 0, 0.08)}>
         {`C(x) = Σⱼ αʲ · selⱼ(x) · ruleⱼ(x)${q ? `, α = ${q.alpha}` : ""}`}
       </Label>
+    </g>
+  );
 
+  const chart = (
+    <g>
       {/* C on the group unrolled: zero on H, anything on the coset. */}
       <path d={`M${X0} ${AXIS_Y}H${X1}`} strokeWidth={1} className="stroke-line-strong" />
       {cLde.map((v, j) => {
@@ -117,20 +115,29 @@ export function QuotientDrawing(props: StarkDrawingProps) {
           </g>
         );
       })}
+    </g>
+  );
+
+  const chartLabels = (
+    <g>
       <Label x={X0} y={AXIS_Y + 16} size={9.5} className={STARK.fill} opacity={span(a, 0.85, 1)}>
         {`C = 0 at all ${TRACE_LENGTH} points of H`}
       </Label>
       <Label
-        x={X1}
-        y={AXIS_Y + 16}
+        x={narrow ? X0 : X1}
+        y={AXIS_Y + (narrow ? 30 : 16)}
         size={9.5}
-        anchor="end"
+        anchor={narrow ? "start" : "end"}
         className="fill-ink-faint"
         opacity={span(a, 0.85, 1)}
       >
         bars: C on the 64 coset points
       </Label>
+    </g>
+  );
 
+  const cStrip = (
+    <g>
       {/* Coefficients: C, then C ÷ (x¹⁶ − 1) = Q. */}
       <Label
         x={C_X}
@@ -163,6 +170,11 @@ export function QuotientDrawing(props: StarkDrawingProps) {
           />
         );
       })}
+    </g>
+  );
+
+  const qPart = (
+    <g>
       <Label
         x={(C_X + 61 * PITCH + Q_X) / 2}
         y={STRIP_BASE - 8}
@@ -241,54 +253,72 @@ export function QuotientDrawing(props: StarkDrawingProps) {
       >
         Q = Q₀ + x¹⁶·Q₁ + x³²·Q₂
       </Label>
+    </g>
+  );
 
-      {/* Committed: 64 salted rows of chunk values under one root. */}
-      {d > 0 ? (
-        <g opacity={d < 1 ? n2(d) : undefined}>
+  const commit =
+    d > 0 ? (
+      <g opacity={d < 1 ? n2(d) : undefined}>
+        <path
+          d={`M${X0 + 8} 246L${X0 + 52} 200L${X0 + 96} 246Z`}
+          fill="none"
+          strokeWidth={0.9}
+          className={values ? STARK.stroke : "stroke-line-strong"}
+        />
+        {Array.from({ length: 16 }, (_, k) => (
           <path
-            d={`M${X0 + 8} 246L${X0 + 52} 200L${X0 + 96} 246Z`}
-            fill="none"
-            strokeWidth={0.9}
-            className={values ? STARK.stroke : "stroke-line-strong"}
+            // biome-ignore lint/suspicious/noArrayIndexKey: positional marks of a fixed drawing
+            key={k}
+            d={`M${n2(X0 + 10 + k * 5.6)} 249v3`}
+            strokeWidth={0.8}
+            className="stroke-line-strong"
           />
-          {Array.from({ length: 16 }, (_, k) => (
-            <path
-              // biome-ignore lint/suspicious/noArrayIndexKey: positional marks of a fixed drawing
-              key={k}
-              d={`M${n2(X0 + 10 + k * 5.6)} 249v3`}
-              strokeWidth={0.8}
-              className="stroke-line-strong"
-            />
-          ))}
-          <circle
-            cx={X0 + 52}
-            cy={200}
-            r={3}
-            className={values ? STARK.fill : "fill-line-strong"}
-          />
-          <Label x={X0 + 108} y={216} size={9.5} className="fill-ink-muted">
-            64 salted rows (Q₀, Q₁, Q₂)(x)
-          </Label>
-          <Chip
-            x={X0 + 106}
-            y={224}
-            w={150}
-            h={18}
-            size={9.5}
-            box={`${STARK.soft} ${STARK.stroke}`}
-          >
-            {q ? `root ${shortHex(q.tree.root, 6, 4)}` : "quotient root"}
-          </Chip>
-        </g>
-      ) : null}
-      {mode === "drawn" ? (
-        <Label x={X0} y={RIBBON_Y} size={10.5} className="fill-ink-faint">
-          The stub composes nothing: the shapes are drawn, not computed.
+        ))}
+        <circle cx={X0 + 52} cy={200} r={3} className={values ? STARK.fill : "fill-line-strong"} />
+        <Label x={X0 + 108} y={216} size={9.5} className="fill-ink-muted">
+          64 salted rows (Q₀, Q₁, Q₂)(x)
         </Label>
-      ) : null}
-      {ribbon.length > 0 ? (
-        <TranscriptRibbon items={ribbon} y={RIBBON_Y} t={span(p, 0.88, 1)} />
-      ) : null}
+        <Chip x={X0 + 106} y={224} w={150} h={18} size={9.5} box={`${STARK.soft} ${STARK.stroke}`}>
+          {q ? `root ${shortHex(q.tree.root, 6, 4)}` : "quotient root"}
+        </Chip>
+      </g>
+    ) : null;
+
+  const ribbonNode = (
+    <RibbonRow
+      items={ribbon}
+      t={span(p, 0.88, 1)}
+      drawn={
+        mode === "drawn" ? "The stub composes nothing: the shapes are drawn, not computed." : null
+      }
+    />
+  );
+
+  return (
+    <StarkSvg
+      stage="quotient"
+      status={frame.status}
+      title={STARK_TITLES.quotient}
+      desc={describeQuotient(props)}
+      mode={mode}
+      height={RIBBON_HEIGHT}
+      panels={[
+        { key: "head", box: [16, 18, 300, 54], node: head },
+        { key: "chart", box: [18, 62, 462, 112], node: chart },
+        { key: "chart-labels", box: [16, 110, 300, 142], node: chartLabels },
+        { key: "c", box: [16, 126, 232, 174], node: cStrip },
+        { key: "q", box: [226, 126, 462, 258], node: qPart },
+        ...(commit ? [{ key: "commit", box: [16, 194, 262, 254] as const, node: commit }] : []),
+        ribbonPanel(ribbonNode),
+      ]}
+    >
+      {head}
+      {chart}
+      {chartLabels}
+      {cStrip}
+      {qPart}
+      {commit}
+      {ribbonNode}
     </StarkSvg>
   );
 }

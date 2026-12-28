@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { cn } from "../../../../lib/cn.ts";
 import { symbolOf } from "../../../../sudoku/format.ts";
 import { clamp01, n2 } from "./geometry.ts";
+import { useText } from "./kit.tsx";
 
 export function MiniBoard({
   x,
@@ -40,6 +41,9 @@ export function MiniBoard({
 }) {
   const box = Math.round(Math.sqrt(side));
   const cell = size / side;
+  // A digit that cannot render at the smallest text size in its cell is drawn as a mark.
+  const digit = useText(cell * 0.5);
+  const marks = digit > cell * 0.86;
   const grid: ReactNode[] = [];
   for (let i = 1; i < side; i++) {
     const heavy = i % box === 0;
@@ -122,6 +126,22 @@ export function MiniBoard({
         const o = reveal ? clamp01(reveal(i)) : 1;
         if (o <= 0) return null;
         const given = (givens?.[i] ?? 0) !== 0;
+        if (marks) {
+          const m = cell * 0.44;
+          return (
+            <rect
+              // biome-ignore lint/suspicious/noArrayIndexKey: a cell is its index
+              key={i}
+              x={n2(cx + (cell - m) / 2)}
+              y={n2(cy + (cell - m) / 2)}
+              width={n2(m)}
+              height={n2(m)}
+              rx={n2(m / 4)}
+              opacity={o < 1 ? n2(o) : undefined}
+              className={given ? "fill-ink" : valueClass}
+            />
+          );
+        }
         return (
           <text
             // biome-ignore lint/suspicious/noArrayIndexKey: a cell is its index
@@ -130,7 +150,7 @@ export function MiniBoard({
             y={n2(cy + cell / 2)}
             dy="0.36em"
             textAnchor="middle"
-            fontSize={n2(cell * 0.5)}
+            fontSize={n2(digit)}
             opacity={o < 1 ? n2(o) : undefined}
             className={cn("font-mono", given ? "fill-ink font-medium" : valueClass)}
           >

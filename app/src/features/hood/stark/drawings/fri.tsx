@@ -6,7 +6,7 @@
 
 import { FINAL_LAYER_SIZE, FRI_ROUNDS, LDE_SIZE } from "../params.ts";
 import { STARK_TITLES } from "../titles.ts";
-import { RIBBON_HEIGHT, RIBBON_Y } from "./commitment.tsx";
+import { RIBBON_HEIGHT, RibbonRow, ribbonPanel } from "./commitment.tsx";
 import { countIn, easeInOut, easeOut, lerp, n2, span } from "./geometry.ts";
 import {
   CheckMark,
@@ -19,7 +19,7 @@ import {
   StarkSvg,
   share,
   shortHex,
-  TranscriptRibbon,
+  useNarrow,
   X0,
   X1,
 } from "./kit.tsx";
@@ -69,135 +69,137 @@ export function FriDrawing(props: StarkDrawingProps) {
   const at = [0, 1, 2, 3].flatMap((k) => [roundStart(k), roundStart(k) + 0.03]).concat([0.9]);
   const final = layers[FRI_ROUNDS] ?? [];
   const finalT = span(p, roundStart(3) + 0.13, roundStart(3) + 0.2);
+  const narrow = useNarrow();
 
-  return (
-    <StarkSvg
-      stage="fri"
-      status={frame.status}
-      title={STARK_TITLES.fri}
-      desc={describeFri(props)}
-      mode={mode}
-      height={RIBBON_HEIGHT}
-    >
+  const head = (
+    <g>
       <Eyebrow x={X0} y={30}>
         {`FRI · fold ${[0, 1, 2, 3, 4].map((k) => LDE_SIZE >> k).join(" → ")}`}
       </Eyebrow>
       <Label x={X0} y={46} size={9} className="fill-ink-muted" mono opacity={span(p, 0, 0.06)}>
         f′(x²) = (f(x) + f(−x))/2 + β·(f(x) − f(−x))/(2x)
       </Label>
+    </g>
+  );
 
-      {[0, 1, 2, 3].map((k) => {
-        const values = layers[k] ?? [];
-        const n = values.length;
-        const appear =
-          k === 0 ? span(p, 0, 0.08) : span(p, roundStart(k - 1) + 0.13, roundStart(k - 1) + 0.2);
-        const shown = countIn(appear, n, 0, 1);
-        const root = easeOut(span(p, roundStart(k), roundStart(k) + 0.03));
-        const beta = easeOut(span(p, roundStart(k) + 0.03, roundStart(k) + 0.06));
-        const fold = span(p, roundStart(k) + 0.06, roundStart(k) + 0.2);
-        const slide = easeInOut(span(fold, 0, 0.5));
-        const ghost = slide > 0 && fold < 1 ? 1 - span(fold, 0.6, 1) : 0;
-        const round = fri?.rounds[k];
-        const base = baseY(k);
-        return (
-          <g key={`r${n}`}>
-            <Label
-              x={X0}
-              y={labelY(k)}
-              size={9.5}
-              className="fill-ink-muted"
-              opacity={span(appear, 0, 0.3)}
-            >
-              {round
-                ? `round ${k} · ${n} values · degree ${round.degree} < ${round.degreeBound}`
-                : `round ${k} · ${n} values`}
-            </Label>
-            <path
-              d={`M${X0} ${base}H${n2(X0 + n * PITCH)}`}
-              strokeWidth={0.7}
-              className="stroke-line"
-              opacity={n2(span(appear, 0, 0.2))}
+  const rounds = [0, 1, 2, 3].map((k) => {
+    const values = layers[k] ?? [];
+    const n = values.length;
+    const appear =
+      k === 0 ? span(p, 0, 0.08) : span(p, roundStart(k - 1) + 0.13, roundStart(k - 1) + 0.2);
+    const shown = countIn(appear, n, 0, 1);
+    const root = easeOut(span(p, roundStart(k), roundStart(k) + 0.03));
+    const beta = easeOut(span(p, roundStart(k) + 0.03, roundStart(k) + 0.06));
+    const fold = span(p, roundStart(k) + 0.06, roundStart(k) + 0.2);
+    const slide = easeInOut(span(fold, 0, 0.5));
+    const ghost = slide > 0 && fold < 1 ? 1 - span(fold, 0.6, 1) : 0;
+    const round = fri?.rounds[k];
+    const base = baseY(k);
+    // Narrow: the root and β go on a line under the bars.
+    const chipY = narrow ? base + 6 : base - 18;
+    const rootX = narrow ? X0 : ROOT_X;
+    const betaX = narrow ? X0 + 76 : BETA_X;
+    return (
+      <g key={`r${n}`}>
+        <Label
+          x={X0}
+          y={labelY(k)}
+          size={9.5}
+          className="fill-ink-muted"
+          opacity={span(appear, 0, 0.3)}
+        >
+          {round
+            ? `round ${k} · ${n} values · degree ${round.degree} < ${round.degreeBound}`
+            : `round ${k} · ${n} values`}
+        </Label>
+        <path
+          d={`M${X0} ${base}H${n2(X0 + n * PITCH)}`}
+          strokeWidth={0.7}
+          className="stroke-line"
+          opacity={n2(span(appear, 0, 0.2))}
+        />
+        {values.map((v, j) => {
+          if (j >= shown) return null;
+          const h = Math.max(1, share(v) * BAR_H);
+          return (
+            <rect
+              // biome-ignore lint/suspicious/noArrayIndexKey: positional marks of a fixed drawing
+              key={`b${j}`}
+              x={n2(X0 + j * PITCH)}
+              y={n2(base - h)}
+              width={BAR_W}
+              height={n2(h)}
+              rx={0.8}
+              className={fri ? STARK.fill : "fill-line-strong"}
             />
-            {values.map((v, j) => {
-              if (j >= shown) return null;
+          );
+        })}
+        {ghost > 0
+          ? values.slice(n / 2).map((v, j) => {
               const h = Math.max(1, share(v) * BAR_H);
+              const x = lerp(X0 + (j + n / 2) * PITCH, X0 + j * PITCH + 1.6, slide);
               return (
                 <rect
                   // biome-ignore lint/suspicious/noArrayIndexKey: positional marks of a fixed drawing
-                  key={`b${j}`}
-                  x={n2(X0 + j * PITCH)}
-                  y={n2(base - h)}
+                  key={`g${j}`}
+                  x={n2(x)}
+                  y={n2(base - h + slide * 4)}
                   width={BAR_W}
                   height={n2(h)}
                   rx={0.8}
-                  className={fri ? STARK.fill : "fill-line-strong"}
+                  opacity={n2(0.7 * ghost)}
+                  className="fill-ink-muted"
                 />
               );
-            })}
-            {ghost > 0
-              ? values.slice(n / 2).map((v, j) => {
-                  const h = Math.max(1, share(v) * BAR_H);
-                  const x = lerp(X0 + (j + n / 2) * PITCH, X0 + j * PITCH + 1.6, slide);
-                  return (
-                    <rect
-                      // biome-ignore lint/suspicious/noArrayIndexKey: positional marks of a fixed drawing
-                      key={`g${j}`}
-                      x={n2(x)}
-                      y={n2(base - h + slide * 4)}
-                      width={BAR_W}
-                      height={n2(h)}
-                      rx={0.8}
-                      opacity={n2(0.7 * ghost)}
-                      className="fill-ink-muted"
-                    />
-                  );
-                })
-              : null}
-            {ghost > 0 ? (
-              <Label
-                x={k === 0 ? ROOT_X - 8 : X0 + n * PITCH + 10}
-                y={k === 0 ? labelY(0) : base - 6}
-                size={9}
-                anchor={k === 0 ? "end" : "start"}
-                className="fill-ink-muted"
-                opacity={ghost}
-                mono
-              >
-                {`pairs fold with β${SUB[k]}`}
-              </Label>
-            ) : null}
-            {root > 0 ? (
-              <Chip
-                x={ROOT_X}
-                y={base - 18}
-                w={70}
-                h={15}
-                size={8.5}
-                opacity={root}
-                box="fill-surface stroke-line-strong"
-                text="fill-ink-muted"
-              >
-                {round ? shortHex(round.tree.root, 4, 4) : "root"}
-              </Chip>
-            ) : null}
-            {beta > 0 ? (
-              <Chip
-                x={BETA_X}
-                y={base - 18}
-                w={46}
-                h={15}
-                size={8.5}
-                opacity={beta}
-                box={`${STARK.fill} ${STARK.stroke}`}
-                text="fill-canvas"
-              >
-                {round ? `β${SUB[k]}=${round.beta}` : `β${SUB[k]}`}
-              </Chip>
-            ) : null}
-          </g>
-        );
-      })}
+            })
+          : null}
+        {ghost > 0 ? (
+          <Label
+            x={narrow ? X0 + 132 : k === 0 ? ROOT_X - 8 : X0 + n * PITCH + 10}
+            y={narrow ? base + 17 : k === 0 ? labelY(0) : base - 6}
+            size={9}
+            anchor={!narrow && k === 0 ? "end" : "start"}
+            className="fill-ink-muted"
+            opacity={ghost}
+            mono
+          >
+            {`pairs fold with β${SUB[k]}`}
+          </Label>
+        ) : null}
+        {root > 0 ? (
+          <Chip
+            x={rootX}
+            y={chipY}
+            w={70}
+            h={15}
+            size={8.5}
+            opacity={root}
+            box="fill-surface stroke-line-strong"
+            text="fill-ink-muted"
+          >
+            {round ? shortHex(round.tree.root, 4, 4) : "root"}
+          </Chip>
+        ) : null}
+        {beta > 0 ? (
+          <Chip
+            x={betaX}
+            y={chipY}
+            w={46}
+            h={15}
+            size={8.5}
+            opacity={beta}
+            box={`${STARK.fill} ${STARK.stroke}`}
+            text="fill-canvas"
+          >
+            {round ? `β${SUB[k]}=${round.beta}` : `β${SUB[k]}`}
+          </Chip>
+        ) : null}
+      </g>
+    );
+  });
 
+  const finalNode = (
+    <g>
       {/* The final layer: four values, one constant. */}
       <Label
         x={X0}
@@ -238,11 +240,45 @@ export function FriDrawing(props: StarkDrawingProps) {
         </g>
       ) : null}
       {mode === "drawn" ? (
-        <Label x={X1} y={labelY(4) + 12} size={10.5} anchor="end" className="fill-ink-faint">
+        <Label
+          x={narrow ? X0 + 164 : X1}
+          y={labelY(4) + 12}
+          size={10.5}
+          anchor={narrow ? "start" : "end"}
+          className="fill-ink-faint"
+        >
           drawn, not computed
         </Label>
       ) : null}
-      {ribbon.length > 0 ? <TranscriptRibbon items={ribbon} y={RIBBON_Y} t={p} at={at} /> : null}
+    </g>
+  );
+
+  const ribbonNode = <RibbonRow items={ribbon} t={p} at={at} />;
+  const roundW = X0 + LDE_SIZE * PITCH + 10;
+
+  return (
+    <StarkSvg
+      stage="fri"
+      status={frame.status}
+      title={STARK_TITLES.fri}
+      desc={describeFri(props)}
+      mode={mode}
+      height={RIBBON_HEIGHT}
+      panels={[
+        { key: "head", box: [16, 18, 320, 52], node: head },
+        ...rounds.map((node, k) => ({
+          key: `round-${k}`,
+          box: [16, labelY(k) - 12, roundW, baseY(k) + 24] as const,
+          node,
+        })),
+        { key: "final", box: [16, labelY(4) - 18, roundW, labelY(4) + 20], node: finalNode },
+        ribbonPanel(ribbonNode),
+      ]}
+    >
+      {head}
+      {rounds}
+      {finalNode}
+      {ribbonNode}
     </StarkSvg>
   );
 }

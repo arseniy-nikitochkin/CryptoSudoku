@@ -6,7 +6,7 @@
 
 import { STARK_TITLES } from "../titles.ts";
 import type { GrindingAttempt } from "../types.ts";
-import { RIBBON_HEIGHT, RIBBON_Y } from "./commitment.tsx";
+import { RIBBON_HEIGHT, RibbonRow, ribbonPanel } from "./commitment.tsx";
 import { easeOut, n2, span } from "./geometry.ts";
 import {
   CheckMark,
@@ -18,7 +18,6 @@ import {
   STARK,
   StarkSvg,
   shortHex,
-  TranscriptRibbon,
   X0,
   X1,
 } from "./kit.tsx";
@@ -80,22 +79,19 @@ export function GrindingDrawing(props: StarkDrawingProps) {
   const events = run?.prover?.transcript ?? [];
   const ribbon = ribbonFor(events.slice(0, 20), (e) => e.index === 18 || e.index === 19, 2);
 
-  return (
-    <StarkSvg
-      stage="grinding"
-      status={frame.status}
-      title={STARK_TITLES.grinding}
-      desc={describeGrinding(props)}
-      mode={mode}
-      height={RIBBON_HEIGHT}
-    >
+  const head = (
+    <g>
       <Eyebrow x={X0} y={30}>
         {`Grinding · ${bits} leading zero bits`}
       </Eyebrow>
       <Label x={X0} y={48} size={9.5} className="fill-ink-muted" mono opacity={span(p, 0, 0.08)}>
         {`SHA-256(state ‖ 0x02 ‖ nonce)${g ? ` · state ${shortHex(g.state, 4, 4)}` : ""}`}
       </Label>
+    </g>
+  );
 
+  const table = (
+    <g>
       {/* Column heads and the zero-bit target. */}
       <g opacity={n2(span(p, 0.02, 0.1))}>
         <Label x={BITS_X - 14} y={70} size={9} anchor="end" className="fill-ink-faint">
@@ -188,7 +184,11 @@ export function GrindingDrawing(props: StarkDrawingProps) {
           </g>
         );
       })}
+    </g>
+  );
 
+  const count = (
+    <g>
       {/* The count, and the nonce found. */}
       {g ? (
         <g opacity={n2(span(p, 0.06, 0.14))}>
@@ -217,14 +217,37 @@ export function GrindingDrawing(props: StarkDrawingProps) {
           </Label>
         </g>
       ) : null}
-      {mode === "drawn" ? (
-        <Label x={X0} y={RIBBON_Y} size={10.5} className="fill-ink-faint">
-          The stub grinds nothing: drawn, not computed.
-        </Label>
-      ) : null}
-      {ribbon.length > 0 ? (
-        <TranscriptRibbon items={ribbon} y={RIBBON_Y} t={p} at={[0.02, 0.92]} />
-      ) : null}
+    </g>
+  );
+
+  const ribbonNode = (
+    <RibbonRow
+      items={ribbon}
+      t={p}
+      at={[0.02, 0.92]}
+      drawn={mode === "drawn" ? "The stub grinds nothing: drawn, not computed." : null}
+    />
+  );
+
+  return (
+    <StarkSvg
+      stage="grinding"
+      status={frame.status}
+      title={STARK_TITLES.grinding}
+      desc={describeGrinding(props)}
+      mode={mode}
+      height={RIBBON_HEIGHT}
+      panels={[
+        { key: "head", box: [16, 18, 320, 54], node: head },
+        { key: "table", box: [16, 58, 340, 210], node: table },
+        ...(g ? [{ key: "count", box: [350, 72, 462, 216] as const, node: count }] : []),
+        ribbonPanel(ribbonNode),
+      ]}
+    >
+      {head}
+      {table}
+      {count}
+      {ribbonNode}
     </StarkSvg>
   );
 }

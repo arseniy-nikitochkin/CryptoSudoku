@@ -72,9 +72,10 @@ export function starkProps(
   return { run: shownRun(ctx), frame, reducedMotion, live: liveFactsOf(ctx, finish) };
 }
 
-/** The props a stage's text equivalent describes: the drawing played to its end. */
-export function finalProps(ctx: Ctx): StarkDrawingProps {
-  return starkProps(ctx, { status: "done", progress: 1 }, true);
+/** The props a stage's text equivalent describes: the drawing played to its end, failed when the run failed there. */
+export function finalProps(ctx: Ctx, stage?: string): StarkDrawingProps {
+  const failed = stage !== undefined && ctx.outcome.failedStage === stage;
+  return starkProps(ctx, { status: failed ? "failed" : "done", progress: 1 }, true);
 }
 
 const adapt = (p: Props, finish?: LiveStarkFacts["finish"]) =>

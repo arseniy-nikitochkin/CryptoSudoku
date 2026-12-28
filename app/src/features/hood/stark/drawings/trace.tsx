@@ -4,13 +4,14 @@
  * broken constraint: no valid trace, so no valid proof can exist.
  */
 
+import type { ReactNode } from "react";
 import { type CellPosition, type ConstraintKey, cellOf } from "../air.ts";
 import { STARK_TITLES } from "../titles.ts";
 import type { StarkTraceView } from "../types.ts";
 import { MiniBoard } from "./board.tsx";
 import { easeOut, n2, span } from "./geometry.ts";
-import { Eyebrow, Label, STARK, StarkSvg, X0, X1 } from "./kit.tsx";
-import { type StarkDrawingProps, shownProgress } from "./props.ts";
+import { Eyebrow, Label, STARK, StarkSvg, useNarrow, X0, X1 } from "./kit.tsx";
+import { type StarkDrawingProps, type StarkStageStatus, shownProgress } from "./props.ts";
 
 const GROUPS: readonly { label: string; keys: readonly ConstraintKey[] }[] = [
   { label: "range", keys: ["range"] },
@@ -47,20 +48,50 @@ export function describeTrace(props: StarkDrawingProps): string {
   const t = props.run?.trace;
   if (!t) {
     const n = (props.live?.boxSide ?? 2) ** 2;
-    return `A table with one row per cell, ${n * n} rows, and four columns: the cell's value and running products for its row, column and box. Constraint marks beside each row show the rules checked there: value in range, equals the given, and each row, column and box holding every value once. Drawn, not computed.`;
+    const failed =
+      props.frame.status === "failed"
+        ? " The prover stops at the first constraint the solution breaks: this solution has no valid witness, so no valid proof can exist."
+        : "";
+    return `A table with one row per cell, ${n * n} rows, and four columns: the cell's value and running products for its row, column and box. Constraint marks beside each row show the rules checked there: value in range, equals the given, and each row, column and box holding every value once. Drawn, not computed.${failed}`;
   }
   const head = `A table of 16 rows, one per cell in reading order, with four columns: v, the cell's value, and z_row, z_col and z_box, running products of (γ − v) with γ fixed at ${t.permutation.gamma}. Beside each row, marks for the ${t.constraints.length} constraints that apply to it.`;
   if (t.firstFailure) {
     const c = t.constraints.find((k) => k.key === t.firstFailure?.constraint);
-    return `${head} The prover checks row by row and stops at trace row ${t.firstFailure.row}: "${c?.label}", ${c?.formula}, gives ${t.firstFailure.residual} instead of 0. A wrong solution has no valid trace, so no valid proof can exist.`;
+    const changed = props.run?.statement.changedCells ?? [];
+    const where =
+      changed.length > 0
+        ? ` The wrong board changes ${changed.map((i) => `the cell at row ${cellOf(i).row + 1}, column ${cellOf(i).column + 1}`).join(" and ")}, marked on the board.`
+        : "";
+    return `${head}${where} The prover checks row by row and stops at trace row ${t.firstFailure.row}: "${c?.label}", ${c?.formula}, gives ${t.firstFailure.residual} instead of 0. This solution has no valid witness, so no valid proof can exist.`;
   }
   return `${head} All ${t.checks.length} checks hold: every value is in 1..4, every given is kept, and every row, column and box multiplies out to T = ${t.permutation.target}.`;
+}
+
+/** The regions a narrow drawing stacks: board, value table, constraint marks, foot. */
+const BOARD_BOX = [16, 18, 200, 254] as const;
+const TABLE_BOX = [128, 30, 276, TOP + 15 * PITCH + 8] as const;
+const MARKS_BOX = [264, 30, 462, TOP + 15 * PITCH + 8] as const;
+const FOOT_Y = TOP + 16 * PITCH;
+
+interface TraceNodes {
+  readonly board: ReactNode;
+  readonly table: ReactNode;
+  readonly marks: ReactNode;
+  readonly foot: ReactNode;
+  /** Height of the foot's region. */
+  readonly footHeight: number;
+  /** Bottom of the board's region. */
+  readonly boardBottom: number;
 }
 
 export function TraceDrawing(props: StarkDrawingProps) {
   const { run, frame } = props;
   const p = shownProgress(props);
+  const narrow = useNarrow();
   const t = run?.trace ?? null;
+  const nodes = t
+    ? computedTrace(t, p, narrow, run?.statement.changedCells ?? [])
+    : schematicTrace(p, (props.live?.boxSide ?? 2) ** 2, narrow, frame.status);
   return (
     <StarkSvg
       stage="trace"
@@ -69,27 +100,30 @@ export function TraceDrawing(props: StarkDrawingProps) {
       desc={describeTrace(props)}
       mode={t ? "computed" : "drawn"}
       height={312}
+      panels={[
+        {
+          key: "board",
+          box: [BOARD_BOX[0], BOARD_BOX[1], BOARD_BOX[2], nodes.boardBottom],
+          node: nodes.board,
+          maxScale: 1.4,
+        },
+        { key: "table", box: TABLE_BOX, node: nodes.table },
+        { key: "marks", box: MARKS_BOX, node: nodes.marks },
+        { key: "foot", box: [16, FOOT_Y, 342, FOOT_Y + nodes.footHeight], node: nodes.foot },
+      ]}
     >
-      {t ? (
-        <ComputedTrace t={t} p={p} />
-      ) : (
-        <SchematicTrace p={p} side={(props.live?.boxSide ?? 2) ** 2} />
-      )}
+      {nodes.board}
+      {nodes.table}
+      {nodes.marks}
+      {nodes.foot}
     </StarkSvg>
   );
 }
 
-function Header({ opacity }: { opacity: number }) {
+/** The value columns' header: row, v and the running products. */
+function TableHeader({ opacity }: { opacity: number }) {
   return (
     <g opacity={n2(opacity)}>
-      <path
-        d={`M${RULE_X} ${TOP - 20}V${TOP + 15 * PITCH + 4}`}
-        strokeWidth={0.8}
-        className="stroke-line"
-      />
-      <Label x={X1 - 4} y={TOP - 26} size={9} anchor="end" className="fill-ink-faint">
-        constraints checked on each row
-      </Label>
       {(
         [
           ["row", COL.row, "end"],
@@ -99,30 +133,48 @@ function Header({ opacity }: { opacity: number }) {
           ["box", COL.zBox, "middle"],
         ] as const
       ).map(([w, x, a]) => (
-        <Label key={x} x={x} y={TOP - 10} size={9.5} anchor={a} className="fill-ink-faint" mono>
+        <Label key={x} x={x} y={TOP - 13} size={9.5} anchor={a} className="fill-ink-faint" mono>
           {w}
         </Label>
       ))}
-      <Label x={COL.zColumn} y={TOP - 26} size={9} anchor="middle" className="fill-ink-faint">
+      <Label x={COL.zColumn} y={TOP - 29} size={9} anchor="middle" className="fill-ink-faint">
         running products z
       </Label>
       <path
-        d={`M${COL.zRow - 10} ${TOP - 21}H${COL.zBox + 10}`}
+        d={`M${COL.zRow - 10} ${TOP - 24}H${COL.zBox + 10}`}
         strokeWidth={0.8}
         className="stroke-line-strong"
       />
+    </g>
+  );
+}
+
+/** The constraint marks' header: the rule, the caption and the five groups. */
+function MarksHeader({ opacity, narrow }: { opacity: number; narrow: boolean }) {
+  return (
+    <g opacity={n2(opacity)}>
+      {narrow ? null : (
+        <path
+          d={`M${RULE_X} ${TOP - 22}V${TOP + 15 * PITCH + 4}`}
+          strokeWidth={0.8}
+          className="stroke-line"
+        />
+      )}
+      <Label x={X1 - 4} y={TOP - 29} size={9} anchor="end" className="fill-ink-faint">
+        constraints checked on each row
+      </Label>
       {GROUPS.map((g) => {
         const first = MARK_KEYS.indexOf(g.keys[0] as ConstraintKey);
         const last = first + g.keys.length - 1;
         const x = (markX(first) + markX(last)) / 2;
         return (
           <g key={g.label}>
-            <Label x={x} y={TOP - 10} size={9} anchor="middle" className="fill-ink-faint">
+            <Label x={x} y={TOP - 13} size={9} anchor="middle" className="fill-ink-faint">
               {g.label}
             </Label>
             {g.keys.length > 1 ? (
               <path
-                d={`M${n2(markX(first) - 3)} ${TOP - 6}H${n2(markX(last) + 3)}`}
+                d={`M${n2(markX(first) - 3)} ${TOP - 9}H${n2(markX(last) + 3)}`}
                 strokeWidth={0.8}
                 className="stroke-line-strong"
               />
@@ -134,7 +186,49 @@ function Header({ opacity }: { opacity: number }) {
   );
 }
 
-function ComputedTrace({ t, p }: { t: StarkTraceView; p: number }) {
+/** A row's index; the marks repeat it when they stack apart from the table. */
+function RowIndex({
+  x,
+  y,
+  index,
+  opacity = 1,
+}: {
+  x: number;
+  y: number;
+  index: number;
+  opacity?: number;
+}) {
+  return (
+    <Label x={x} y={y} size={9.5} anchor="end" className="fill-ink-faint" mono opacity={opacity}>
+      {String(index)}
+    </Label>
+  );
+}
+
+/** A highlighted row, across the table and the marks, or one of them when they stack. */
+function RowWash({
+  y,
+  part,
+  narrow,
+  className,
+}: {
+  y: number;
+  part: "table" | "marks";
+  narrow: boolean;
+  className: string;
+}) {
+  if (!narrow && part === "marks") return null;
+  const x0 = part === "marks" ? RULE_X : COL.row - 18;
+  const x1 = narrow && part === "table" ? RULE_X - 4 : X1 + 4;
+  return <rect x={x0} y={y - 9} width={x1 - x0} height={PITCH} rx={3} className={className} />;
+}
+
+function computedTrace(
+  t: StarkTraceView,
+  p: number,
+  narrow: boolean,
+  changed: readonly number[],
+): TraceNodes {
   const fail = t.firstFailure;
   const reached = fail ? fail.row + 1 : 16;
   const fill = span(p, 0.05, 0.84) * reached;
@@ -154,7 +248,10 @@ function ComputedTrace({ t, p }: { t: StarkTraceView; p: number }) {
     ring.set(current, STARK.stroke);
   }
   const v = t.columns.find((c) => c.key === "v")?.values ?? [];
-  return (
+  const cellSize = 25;
+  const showChanged = changed.length > 0 && span(p, 0, 0.12) > 0;
+
+  const board = (
     <g>
       <Eyebrow x={X0} y={30}>
         Execution trace · 16 rows
@@ -171,7 +268,29 @@ function ComputedTrace({ t, p }: { t: StarkTraceView; p: number }) {
         ring={ring}
         reveal={(i) => (i < rowsShown || (i === current && fill > i) ? 1 : 0.18)}
       />
+      {showChanged
+        ? changed.map((i) => {
+            // A corner flag on each cell the wrong board changes.
+            const cx = X0 + (i % 4) * cellSize + cellSize;
+            const cy = TOP - 14 + Math.floor(i / 4) * cellSize;
+            return (
+              <path
+                key={i}
+                d={`M${cx - 9} ${cy + 1}H${cx - 1}V${cy + 9}Z`}
+                className="fill-danger"
+              />
+            );
+          })
+        : null}
       <g opacity={n2(span(p, 0, 0.12))}>
+        {changed.length > 0 ? (
+          <g>
+            <path d={`M${X0} ${TOP + 90}h8v8Z`} className="fill-danger" />
+            <Label x={X0 + 13} y={TOP + 98} size={9.5} className="fill-ink-faint">
+              changed cell
+            </Label>
+          </g>
+        ) : null}
         <Label x={X0} y={TOP + 112} size={10} className="fill-ink-muted" mono>
           {`γ = ${t.permutation.gamma}, fixed`}
         </Label>
@@ -184,54 +303,37 @@ function ComputedTrace({ t, p }: { t: StarkTraceView; p: number }) {
           "ends at T only if the",
           "unit holds 1..4",
         ].map((line, k) => (
-          <Label key={line} x={X0} y={TOP + 146 + k * 12} size={9.5} className="fill-ink-faint">
+          <Label key={line} x={X0} y={TOP + 146 + k * 12.5} size={9.5} className="fill-ink-faint">
             {line}
           </Label>
         ))}
       </g>
-      <Header opacity={span(p, 0, 0.06)} />
+    </g>
+  );
+
+  const rowState = (index: number) => {
+    const shown =
+      index < rowsShown ? 1 : index === current && fill > index ? easeOut(fill - index) : 0;
+    const notReached = fail !== null && index >= reached;
+    const failing = stopped && fail?.row === index;
+    const moving = index === current && fill > 0 && fill < reached;
+    return { shown, notReached, failing, moving };
+  };
+
+  const table = (
+    <g>
+      <TableHeader opacity={span(p, 0, 0.06)} />
       {t.rows.map((r) => {
         const y = TOP + r.index * PITCH;
-        const shown =
-          r.index < rowsShown
-            ? 1
-            : r.index === current && fill > r.index
-              ? easeOut(fill - r.index)
-              : 0;
-        const notReached = fail !== null && r.index >= reached;
-        const failing = stopped && fail?.row === r.index;
+        const { shown, notReached, failing, moving } = rowState(r.index);
         return (
           <g key={r.index}>
             {failing ? (
-              <rect
-                x={COL.row - 18}
-                y={y - 9}
-                width={X1 - COL.row + 22}
-                height={PITCH}
-                rx={3}
-                className="fill-danger-soft"
-              />
-            ) : r.index === current && fill > 0 && fill < reached ? (
-              <rect
-                x={COL.row - 18}
-                y={y - 9}
-                width={X1 - COL.row + 22}
-                height={PITCH}
-                rx={3}
-                className={STARK.soft}
-              />
+              <RowWash y={y} part="table" narrow={narrow} className="fill-danger-soft" />
+            ) : moving ? (
+              <RowWash y={y} part="table" narrow={narrow} className={STARK.soft} />
             ) : null}
-            <Label
-              x={COL.row}
-              y={y}
-              size={9.5}
-              anchor="end"
-              className="fill-ink-faint"
-              mono
-              opacity={notReached ? 0.5 : 1}
-            >
-              {String(r.index)}
-            </Label>
+            <RowIndex x={COL.row} y={y} index={r.index} opacity={notReached ? 0.5 : 1} />
             {notReached ? (
               <path
                 d={`M${COL.v - 8} ${y - 3}H${COL.zBox + 14}`}
@@ -270,6 +372,28 @@ function ComputedTrace({ t, p }: { t: StarkTraceView; p: number }) {
                 </Label>
               </g>
             )}
+          </g>
+        );
+      })}
+    </g>
+  );
+
+  const marks = (
+    <g>
+      <MarksHeader opacity={span(p, 0, 0.06)} narrow={narrow} />
+      {t.rows.map((r) => {
+        const y = TOP + r.index * PITCH;
+        const { shown, notReached, failing, moving } = rowState(r.index);
+        return (
+          <g key={r.index}>
+            {failing ? (
+              <RowWash y={y} part="marks" narrow={narrow} className="fill-danger-soft" />
+            ) : moving ? (
+              <RowWash y={y} part="marks" narrow={narrow} className={STARK.soft} />
+            ) : null}
+            {narrow ? (
+              <RowIndex x={RULE_X + 6} y={y} index={r.index} opacity={notReached ? 0.5 : 1} />
+            ) : null}
             {MARK_KEYS.map((key, k) => {
               if (!r.constraints.includes(key)) return null;
               const ok = checked.get(`${r.index}:${key}`);
@@ -305,45 +429,63 @@ function ComputedTrace({ t, p }: { t: StarkTraceView; p: number }) {
           </g>
         );
       })}
-      {stopped && fail && failInfo ? (
-        <g>
-          <Label
-            x={X0}
-            y={TOP + 16 * PITCH + 14}
-            size={11.5}
-            className="fill-danger"
-            weight="medium"
-          >
-            {`Stops at trace row ${fail.row}: “${failInfo.label}” fails`}
-          </Label>
-          <Label x={X0} y={TOP + 16 * PITCH + 30} size={10.5} className="fill-ink-muted" mono>
-            {`${failInfo.formula} gives ${fail.residual}, not 0`}
-          </Label>
-          <Label x={X1} y={TOP + 16 * PITCH + 30} size={10.5} anchor="end" className="fill-danger">
-            no valid proof can exist
-          </Label>
-        </g>
-      ) : (
-        <Label
-          x={X0}
-          y={TOP + 16 * PITCH + 22}
-          size={10.5}
-          className="fill-ink-faint"
-          opacity={span(p, 0.1, 0.2)}
-        >
-          {`${Math.round((t.checks.length * Math.min(rowsShown, 16)) / 16)} of ${t.checks.length} checks hold${rowsShown >= 16 ? ": a valid trace" : ""}`}
-        </Label>
-      )}
     </g>
   );
+
+  let foot: ReactNode;
+  let footHeight = 36;
+  if (stopped && fail && failInfo) {
+    footHeight = narrow ? 54 : 36;
+    foot = (
+      <g>
+        <Label x={X0} y={FOOT_Y + 14} size={11.5} className="fill-danger" weight="medium">
+          {`Stops at trace row ${fail.row}: “${failInfo.label}” fails`}
+        </Label>
+        <Label x={X0} y={FOOT_Y + 30} size={10.5} className="fill-ink-muted" mono>
+          {`${failInfo.formula} gives ${fail.residual}, not 0`}
+        </Label>
+        <Label
+          x={narrow ? X0 : X1}
+          y={FOOT_Y + (narrow ? 46 : 30)}
+          size={10.5}
+          anchor={narrow ? "start" : "end"}
+          className="fill-danger"
+        >
+          no valid proof can exist
+        </Label>
+      </g>
+    );
+  } else {
+    foot = (
+      <Label
+        x={X0}
+        y={FOOT_Y + 22}
+        size={10.5}
+        className="fill-ink-faint"
+        opacity={span(p, 0.1, 0.2)}
+      >
+        {`${Math.round((t.checks.length * Math.min(rowsShown, 16)) / 16)} of ${t.checks.length} checks hold${rowsShown >= 16 ? ": a valid trace" : ""}`}
+      </Label>
+    );
+  }
+  return { board, table, marks, foot, footHeight, boardBottom: BOARD_BOX[3] };
 }
 
-function SchematicTrace({ p, side }: { p: number; side: number }) {
+function schematicTrace(
+  p: number,
+  side: number,
+  narrow: boolean,
+  status: StarkStageStatus,
+): TraceNodes {
   const cells = side * side;
   const visible = Math.min(16, cells);
   const elided = cells > 16;
   const fill = span(p, 0.05, 0.84) * visible;
-  return (
+  const failed = status === "failed";
+  const rowIndex = (k: number) => (elided && k === visible - 1 ? cells - 1 : k);
+  const gap = (k: number) => elided && k === visible - 2;
+
+  const board = (
     <g>
       <Eyebrow x={X0} y={30}>
         {`Execution trace · ${cells} rows`}
@@ -352,12 +494,15 @@ function SchematicTrace({ p, side }: { p: number; side: number }) {
       <Label x={X0} y={TOP + 112} size={10} className="fill-ink-faint">
         one row per cell
       </Label>
-      <Header opacity={1} />
+    </g>
+  );
+
+  const table = (
+    <g>
+      <TableHeader opacity={1} />
       {Array.from({ length: visible }, (_, k) => {
-        const index = elided && k === visible - 1 ? cells - 1 : k;
         const y = TOP + k * PITCH;
-        const shown = k < fill ? 1 : 0.3;
-        if (elided && k === visible - 2) {
+        if (gap(k)) {
           return (
             <Label
               key="gap"
@@ -373,10 +518,8 @@ function SchematicTrace({ p, side }: { p: number; side: number }) {
           );
         }
         return (
-          <g key={index} opacity={n2(shown)}>
-            <Label x={COL.row} y={y} size={9.5} anchor="end" className="fill-ink-faint" mono>
-              {String(index)}
-            </Label>
+          <g key={rowIndex(k)} opacity={n2(k < fill ? 1 : 0.3)}>
+            <RowIndex x={COL.row} y={y} index={rowIndex(k)} />
             {[COL.v, COL.zRow, COL.zColumn, COL.zBox].map((x) => (
               <rect
                 key={x}
@@ -388,6 +531,35 @@ function SchematicTrace({ p, side }: { p: number; side: number }) {
                 className="fill-line"
               />
             ))}
+          </g>
+        );
+      })}
+    </g>
+  );
+
+  const marks = (
+    <g>
+      <MarksHeader opacity={1} narrow={narrow} />
+      {Array.from({ length: visible }, (_, k) => {
+        const y = TOP + k * PITCH;
+        if (gap(k)) {
+          return narrow ? (
+            <Label
+              key="gap"
+              x={RULE_X + 6}
+              y={y}
+              size={11}
+              anchor="end"
+              className="fill-ink-faint"
+              mono
+            >
+              ⋮
+            </Label>
+          ) : null;
+        }
+        return (
+          <g key={rowIndex(k)} opacity={n2(k < fill ? 1 : 0.3)}>
+            {narrow ? <RowIndex x={RULE_X + 6} y={y} index={rowIndex(k)} /> : null}
             {MARK_KEYS.map((key, j) => (
               <circle
                 key={key}
@@ -401,9 +573,30 @@ function SchematicTrace({ p, side }: { p: number; side: number }) {
           </g>
         );
       })}
-      <Label x={X0} y={TOP + 16 * PITCH + 22} size={10.5} className="fill-ink-faint">
-        The stub builds no trace: the rows and marks are drawn, not computed.
-      </Label>
     </g>
   );
+
+  const lines = failed
+    ? narrow
+      ? ["The prover stops at the first broken", "constraint: no valid proof can exist."]
+      : ["The prover stops at the first constraint the solution breaks: no valid proof can exist."]
+    : narrow
+      ? ["The stub builds no trace: the rows and", "marks are drawn, not computed."]
+      : ["The stub builds no trace: the rows and marks are drawn, not computed."];
+  const foot = (
+    <g>
+      {lines.map((line, k) => (
+        <Label
+          key={line}
+          x={X0}
+          y={FOOT_Y + 22 + k * 15}
+          size={10.5}
+          className={failed ? "fill-danger" : "fill-ink-faint"}
+        >
+          {line}
+        </Label>
+      ))}
+    </g>
+  );
+  return { board, table, marks, foot, footHeight: 22 + lines.length * 15, boardBottom: TOP + 120 };
 }

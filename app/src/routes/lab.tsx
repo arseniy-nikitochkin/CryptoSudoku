@@ -2,10 +2,8 @@ import { createFileRoute, redirect, useHydrated, useNavigate } from "@tanstack/r
 import { Suspense, useState } from "react";
 import type { BoardCheckDetail } from "../chain/events.ts";
 import { BoardFigure } from "../features/activity/BoardFigure.tsx";
-import { BeingBuilt } from "../features/hood/BeingBuilt.tsx";
 import { LabTheatre, warmTheatre } from "../features/hood/lazy.ts";
 import { HOOD_SYSTEMS, type HoodSystem, type HoodVariation } from "../features/hood/model.ts";
-import { hasHoodTrack } from "../features/hood/registry.ts";
 import {
   SAMPLE_GIVENS,
   SAMPLE_SOLUTION,
@@ -103,7 +101,6 @@ function Lab() {
   const hydrated = useHydrated();
   const [variation, setVariation] = useState<HoodVariation>("valid");
   usePreloadOnIdle(warmTheatre("lab", system));
-  const built = hasHoodTrack(system);
 
   return (
     <Page>
@@ -126,7 +123,6 @@ function Lab() {
                   value: s,
                   label: PROOF_SYSTEM_LABELS[s],
                   leading: <Dot className={toneClasses[s].dot} />,
-                  ...(hasHoodTrack(s) ? {} : { reason: "This track is being built." }),
                 }))}
                 value={system}
                 onChange={(next) =>
@@ -148,7 +144,6 @@ function Lab() {
                   value: v.value,
                   label: v.label,
                   reason: v.reason,
-                  disabled: !built,
                 }))}
                 value={variation}
                 onChange={setVariation}
@@ -160,9 +155,7 @@ function Lab() {
         </div>
 
         <section aria-label="Stages" className="min-h-[28rem]">
-          {!built ? (
-            <BeingBuilt system={system} />
-          ) : hydrated ? (
+          {hydrated ? (
             <Suspense fallback={<TheatreSkeleton />}>
               <LabTheatre system={system} variation={variation} />
             </Suspense>

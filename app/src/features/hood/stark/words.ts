@@ -130,9 +130,11 @@ export const summary = {
         ? `The execution trace is a table with one row per step: here one row per cell, ${cells} rows, holding the cell's value and running products for its row, column and box. Every row is checked: each value is 1 to 4, each given is kept, and each running product ends where only 1, 2, 3 and 4 lead.`
         : `The execution trace is a table with one row per step: one row per cell, ${formatInteger(cells)} rows, with the columns the constraints need. Every row is checked: each value is in range, each given is kept, and each row, column and box holds every value once.`;
     const broken = brokenWords(ctx);
-    return broken
-      ? `${head} Building it, the prover finds that ${broken}. No valid trace exists, so no valid proof can be made.`
-      : head;
+    if (broken)
+      return `${head} Building it, the prover finds that ${broken}. No valid trace exists, so no valid proof can be made.`;
+    if (ctx.outcome.failure === "wrong-solution" && ctx.outcome.failedStage === "trace")
+      return `${head} The prover stops at the first constraint the solution breaks. This solution has no valid witness, so no valid proof can exist.`;
+    return head;
   },
   lde(ctx: Ctx): string {
     const run = shownRun(ctx);
