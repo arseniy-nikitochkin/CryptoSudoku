@@ -1,0 +1,328 @@
+import { ChainError } from "../../chain/errors.ts";
+import type { OperationKind } from "../../chain/events.ts";
+import { type ErrorName, errorInfo } from "../../chain/program.ts";
+
+/** An action that needs an account was started with none chosen. */
+export class NoSignerError extends Error {
+  constructor() {
+    super("Choose who acts first: use a demo key, or connect a wallet.");
+    this.name = "NoSignerError";
+  }
+}
+
+/** An error written for a person. */
+export type PlainError = {
+  /** What happened, in a sentence or two. */
+  readonly summary: string;
+  /** The 5.7 error name, or the error's own name, for those who want it. */
+  readonly name: string | null;
+  /** True for something the person did on purpose, such as cancelling. */
+  readonly quiet: boolean;
+  /**
+   * "notice" for what is not a failure: an outcome that is not known, or a
+   * create that had landed already. The default is a failure.
+   */
+  readonly tone?: "failure" | "notice";
+  /** Signatures to show, for an outcome that is not known. */
+  readonly signatures?: readonly string[];
+  /** A bounty to link to. */
+  readonly bounty?: string;
+};
+
+/** What each operation is called in a sentence about its outcome. */
+const OPERATIONS: Record<OperationKind, string> = {
+  "create-bounty": "creation of the bounty",
+  commit: "commit",
+  reveal: "reveal",
+  "reveal-and-claim": "reveal and claim",
+  claim: "claim",
+  "close-bounty": "close",
+  "close-submission": "recovery of the rent",
+  "prove-and-submit": "proof submission",
+  airdrop: "airdrop",
+  "mint-test-tokens": "minting of test tokens",
+  "move-clock": "move of the clock",
+  reset: "reset",
+};
+
+/** Sentences for the errors a person is most likely to meet; the rest use the table's own words. */
+const SENTENCES: Partial<Record<ErrorName, string>> = {
+  InvalidBoard: "This board size is not supported. Use 4×4, 9×9 or 16×16.",
+  InvalidGivens:
+    "The puzzle has a given that breaks the rules: a value repeats in a row, column or box, or one is too large.",
+  InvalidWinnerCount: "The number of winners must be from 1 to 32.",
+  InvalidPrize: "The prize per winner must be more than zero.",
+  InvalidSchedule:
+    "The deadlines are outside the allowed range: commits stay open at least a minute, and reveals at least an hour after a one-minute gap.",
+  AmountOverflow: "The prize times the number of winners is too large to hold.",
+  UnsupportedMintExtension:
+    "This token has an extension the program does not accept, so a bounty cannot be paid in it.",
+  UnsupportedMode: "This bounty's admission mode is not one the program accepts.",
+  CommitClosed: "Commits for this bounty have closed.",
+  RevealNotOpen: "Reveals have not opened yet.",
+  RevealClosed: "The reveal window is over, or the unwon prizes were already refunded.",
+  ClaimNotOpen: "This winner can be paid only after the reveal deadline.",
+  CloseNotAllowed: "This cannot be closed yet, or not by this action.",
+  CommitmentMismatch: "The stored solution does not match what was committed.",
+  InvalidSolution: "The solution breaks the rules of the puzzle.",
+  AlreadyVerified: "This submission has already been revealed.",
+  NotAWinner: "This submission does not hold a winner slot.",
+  NotVerified: "This submission has not been revealed yet, so it cannot be paid.",
+  SystemInsufficientLamports:
+    "This account has too little SOL for the deposit, the rent and the fee.",
+  TokenInsufficientFunds: "This account has too few tokens for the deposit.",
+  InsufficientFunds: "This account has too little SOL for the move.",
+  InsufficientFundsForFee: "This account cannot pay the transaction fee. Add SOL first.",
+  AlreadyWon: "This account already holds a winner slot on this bounty.",
+  NoFreeSlot: "Every winner slot is taken.",
+  BountyExpired: "This bounty has expired.",
+  SchemeNotAccepted: "This bounty does not accept that proof scheme.",
+};
+
+function sentenceFor(name: ErrorName): string {
+  return SENTENCES[name] ?? errorInfo(name).message;
+}
+
+const INSTRUCTIONS: Record<string, string> = {
+  create_bounty_sol: "creating the bounty",
+  create_bounty_token: "creating the bounty",
+  commit: "the commit",
+  reveal: "the reveal",
+  claim_sol: "the claim",
+  claim_token: "the claim",
+  close_bounty_sol: "closing the bounty",
+  close_bounty_token: "closing the bounty",
+  close_submission: "closing the submission",
+  submit_proof_sol: "the proof submission",
+  submit_proof_token: "the proof submission",
+};
+
+/*
+ * The browsers' messages for a module that could not be fetched: Chrome and
+ * Edge, Firefox, Safari. The same test as TanStack Router's own.
+ */
+const MODULE_NOT_FETCHED =
+  /^(?:(?:Failed to fetch|error loading) dynamically imported module|Importing a module script failed)/;
+
+/**
+ * True when part of the app could not be fetched. After a deploy the files of
+ * the previous version are gone, so a page opened before it fails this way;
+ * reloading gets the new version.
+ */
+export function isStaleBuildError(error: unknown): boolean {
+  return error instanceof Error && MODULE_NOT_FETCHED.test(error.message);
+}
+
+/** Says a failed action in plain words. Every `ChainError` detail has a sentence. */
+export function describeError(
+  error: unknown,
+  options: { readonly memoryOnly?: boolean } = {},
+): PlainError {
+  if (error instanceof NoSignerError) {
+    return { summary: error.message, name: null, quiet: false };
+  }
+  if (isStaleBuildError(error)) {
+    return {
+      summary:
+        "Part of the app could not be loaded. A newer version is probably out: reload the page.",
+      name: null,
+      quiet: false,
+    };
+  }
+  if (!(error instanceof ChainError)) {
+    const message = error instanceof Error ? error.message : String(error);
+    return {
+      summary: `Something went wrong: ${message}`,
+      name: error instanceof Error ? error.name : null,
+      quiet: false,
+    };
+  }
+  const d = error.detail;
+  switch (d.kind) {
+    case "program": {
+      const what = INSTRUCTIONS[d.instruction];
+      const lead = what ? `The program refused ${what}.` : "The program refused the action.";
+      const fee = d.landed
+        ? "The transaction landed, so the fee was paid, but nothing changed."
+        : "It was stopped before landing, so no fee was paid.";
+      return { summary: `${lead} ${sentenceFor(d.error)} ${fee}`, name: d.error, quiet: false };
+    }
+    case "precheck":
+      return {
+        summary: `${sentenceFor(d.error)} Nothing was sent.`,
+        name: d.error,
+        quiet: false,
+      };
+    case "expired":
+      return {
+        summary: d.phaseOver
+          ? `The transaction was sent, in ${d.attempts} ${d.attempts === 1 ? "attempt" : "attempts"}, but did not land before the deadline. ${d.feePaid ? "Only the fee of an earlier attempt, which failed on-chain, was paid." : "Nothing changed on-chain, and no fee was paid."} It cannot be sent again: the phase it needed is over.`
+          : `The transaction did not land, even after ${d.attempts} attempts. ${d.feePaid ? "The fee of an earlier attempt, which failed on-chain, was paid; nothing else changed." : "Nothing changed."} Try again.`,
+        name: "BlockhashExpired",
+        quiet: false,
+      };
+    case "transaction":
+      return { summary: sentenceFor(d.error), name: d.error, quiet: false };
+    case "wallet-rejected":
+      return {
+        summary: "The wallet declined to sign. Nothing changed on-chain.",
+        name: null,
+        quiet: false,
+      };
+    case "solution-missing":
+      return {
+        summary:
+          "This browser has no stored solution for this commitment. The solution is kept only in the browser that committed it, and clearing site data removes it. To reveal, enter the solution you committed on the board, or fill it in, then reveal.",
+        name: null,
+        quiet: false,
+      };
+    case "not-found":
+      return {
+        summary: `No ${d.what.replace("-", " ")} was found at that address.`,
+        name: null,
+        quiet: false,
+      };
+    case "cancelled":
+      return { summary: "Cancelled.", name: null, quiet: true };
+    case "commit-pending":
+      return {
+        summary:
+          "A commit from this account on this bounty is still pending, in this tab or another one. Nothing was sent. Wait until it is confirmed or has failed, then try again if you still need to.",
+        name: null,
+        quiet: false,
+      };
+    case "submission-changed":
+      return {
+        summary:
+          "Nothing was sent: the commitment on-chain changed, or the app read an older one. The chain holds another commitment from this account on this bounty than the app expected, for example from another tab, or because an earlier read was behind. Press Commit to read the warning again for what the chain holds now.",
+        name: null,
+        quiet: false,
+      };
+    case "not-wired":
+      return {
+        summary:
+          "Proof mode is not offered on devnet until phase 2 builds it. The simulated chain shows it.",
+        name: "NotWiredError",
+        quiet: false,
+      };
+    case "outcome-unknown": {
+      const create = d.action === "create-bounty";
+      return {
+        summary: `It is not known whether the ${OPERATIONS[d.action]} landed. It was signed, and the network has not said what became of it. ${
+          d.signatures.length > 0
+            ? `Its ${d.signatures.length === 1 ? "signature is" : "signatures are"} below, to look up in an explorer. `
+            : ""
+        }The page reads the chain again by itself.${
+          create
+            ? options.memoryOnly
+              ? " While this page stays open, and until the app has told you that the bounty exists, pressing Create again cannot deposit twice: the app looks for the earlier bounty first. After a reload, or from another tab, it can, because this browser could not keep the record."
+              : " Until the app has told you that the bounty exists, in this tab or another, pressing Create again cannot deposit twice: the app looks for the earlier bounty first and sends nothing when it exists."
+            : ""
+        }`,
+        name: null,
+        quiet: false,
+        tone: "notice",
+        signatures: d.signatures,
+        ...(d.bounty ? { bounty: d.bounty } : {}),
+      };
+    }
+    case "bounty-exists": {
+      const sent =
+        d.signature === null
+          ? "Nothing was sent now."
+          : d.landed
+            ? "This create was signed and sent, but the bounty existed, so it failed on-chain and its fee was paid. Its signature is below."
+            : "This create was signed before the bounty was seen. Its signature is below.";
+      return {
+        summary: `An earlier create of yours had landed, so the bounty exists. It has the settings of that earlier create (board, prize, winners, schedule), not those in the form now. ${sent} Press Create again only for another bounty, with another deposit.`,
+        name: null,
+        quiet: false,
+        tone: "notice",
+        bounty: d.bounty,
+        ...(d.signature !== null ? { signatures: [d.signature] } : {}),
+      };
+    }
+    case "create-pending":
+      return {
+        summary:
+          "Another create from this account is still running in this browser, in this tab or another. This one was refused, not queued, and nothing was sent. Wait for the other to end, then press Create again if you still need to.",
+        name: null,
+        quiet: false,
+      };
+    case "wallet-unsupported":
+      return {
+        summary:
+          "This wallet cannot be used: it can only sign and send by itself, or it cannot sign. The app has to send and resend its own transactions. Nothing was sent. Connect another wallet or use the devnet demo key.",
+        name: null,
+        quiet: false,
+      };
+    case "unavailable":
+      return {
+        summary:
+          d.reason === "server"
+            ? "Chain actions run only in the browser."
+            : "This browser has no WebCrypto, which the chain gateway needs.",
+        name: null,
+        quiet: false,
+      };
+    case "unsupported-mode":
+      return {
+        summary: `This bounty uses admission mode ${d.mode}, which this version of the app does not know, so it neither shows nor acts on it.`,
+        name: "UnsupportedMode",
+        quiet: false,
+      };
+    case "unknown-program-error": {
+      const fee = d.landed
+        ? "The transaction landed, so the fee was paid, but nothing changed."
+        : "It was stopped before landing, so no fee was paid.";
+      return {
+        summary: `The program refused the action with an error this version of the app does not know (${d.raw}). ${fee}`,
+        name: d.code !== null ? `Custom(${d.code})` : null,
+        quiet: false,
+      };
+    }
+    case "token-program-error": {
+      const fee = d.landed
+        ? "The transaction landed, so the fee was paid, but nothing changed."
+        : "It was stopped before landing, so no fee was paid.";
+      const lead =
+        d.name === "AccountFrozen"
+          ? "The token program refused the transfer because a token account is frozen by the token's issuer."
+          : `The token program refused the transfer (${d.name ?? d.raw}).`;
+      return { summary: `${lead} ${fee}`, name: d.name, quiet: false };
+    }
+    case "network": {
+      const lead =
+        d.reason === "rate-limited"
+          ? "The network endpoint is limiting requests."
+          : d.reason === "timeout"
+            ? "The network did not answer in time."
+            : d.reason === "unreachable"
+              ? "The network endpoint could not be reached."
+              : `The network endpoint returned an error (${d.raw}).`;
+      const outcome = d.mayHaveLanded
+        ? "The transaction was sent and may still have landed: check before you try again."
+        : "Nothing was sent. Try again.";
+      // A transaction that may still land is not a failure: its outcome is not known.
+      return {
+        summary: `${lead} ${outcome}`,
+        name: null,
+        quiet: false,
+        ...(d.mayHaveLanded ? { tone: "notice" as const } : {}),
+      };
+    }
+    case "client-check":
+      return {
+        summary: `The app refused to send this: ${d.raw.replace(/\.?$/, ".")} Nothing was sent.`,
+        name: d.check,
+        quiet: false,
+      };
+  }
+}
+
+/** The `precheck` or `program` error name of a failure, for mapping it to a form field. */
+export function errorNameOf(error: unknown): ErrorName | null {
+  return error instanceof ChainError && error.detail.kind === "precheck"
+    ? error.detail.error
+    : null;
+}

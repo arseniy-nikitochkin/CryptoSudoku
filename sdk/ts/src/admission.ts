@@ -1,0 +1,182 @@
+/**
+ * The admission method (plan 2.5, spec 7.2 "Mode-aware"): what decides who
+ * wins and when. Phase 1 ships one, commit-reveal (mode 0). This module holds
+ * the pure rules: phase from the clock and the deadlines (5.4), and the
+ * solver's and creator's next action. Nothing here reads the chain.
+ */
+
+import type { BountyAccount, SubmissionAccount } from "./accounts.ts";
+import { MODE_COMMIT_REVEAL, REVEAL_GAP } from "./constants.ts";
+
+/** Commit-reveal phases from the clock (spec 5.4). */
+export type BountyPhase = "commit" | "gap" | "reveal" | "settlement" | "closed";
+
+/**
+ * The solver's result (spec 8 "Solver mode"). A paid winner's submission is
+ * closed by the claim, so the chain alone shows "none" for it afterwards.
+ */
+export type SolverOutcome = "none" | "pending" | "won-unpaid" | "not-a-winner" | "missed";
+
+/** The solver's next allowed action and when it opens; times are unix seconds. */
+export type SolverNextAction =
+  | { readonly kind: "commit"; readonly closesAt: number }
+  | { readonly kind: "reveal"; readonly closesAt: number; readonly alsoClaims: boolean }
+  | { readonly kind: "claim"; readonly reason: "seq-below-n" | "reveal-deadline-passed" }
+  | {
+      readonly kind: "recover-rent";
+      readonly reason: "missed-reveal" | "cannot-win" | "not-a-winner" | "stale";
+    }
+  | {
+      readonly kind: "wait";
+      readonly waitsFor: "reveal" | "claim";
+      readonly opensAt: number;
+      /** While commits are open, a committed solver may commit again until this time; else null. */
+      readonly commitAgainUntil: number | null;
+    }
+  | {
+      readonly kind: "nothing";
+      readonly reason: "commit-closed" | "paid" | "bounty-closed";
+    };
+
+/** What the creator can do now (spec 5.3 `close_bounty_*`). */
+export type CreatorAction =
+  | { readonly kind: "close"; readonly refund: bigint; readonly closesAccounts: boolean }
+  | { readonly kind: "pay-winners"; readonly unpaid: number }
+  | { readonly kind: "wait"; readonly until: number }
+  | { readonly kind: "nothing" };
+
+/**
+ * One admission method. Phase 1 has `commitReveal` only; a later mode adds
+ * another implementation without touching this one.
+ */
+export interface AdmissionMethod {
+  /** The `mode` value it handles. */
+  readonly mode: number;
+  /** The phase at `now`. */
+  phase(bounty: BountyAccount, now: number): BountyPhase;
+  /** Whether the winners list can no longer change, so the refund and close may run. */
+  winnersFinal(bounty: BountyAccount, now: number): boolean;
+  /** The solver's next action; `submission` null when the solver has none. */
+  solverAction(
+    bounty: BountyAccount,
+    submission: SubmissionAccount | null,
+    now: number,
+  ): SolverNextAction;
+  /** The creator's next action. */
+  creatorAction(bounty: BountyAccount, now: number): CreatorAction;
+}
+
+/** Whether `seq` is in the winners list. */
+export function isWinner(bounty: BountyAccount, seq: number): boolean {
+  return bounty.winners.includes(seq);
+}
+
+/** Whether a submission with `seq` could still enter the winners list (spec 5.3 `reveal`). */
+export function canStillWin(bounty: BountyAccount, seq: number): boolean {
+  const highest = bounty.winners[bounty.winners.length - 1];
+  return bounty.winnersLen < bounty.maxWinners || (highest !== undefined && seq < highest);
+}
+
+/** Whether the submission belongs to this instance of the bounty (`bounty_created_slot`). */
+export function belongsToBounty(bounty: BountyAccount, submission: SubmissionAccount): boolean {
+  return submission.bountyCreatedSlot === bounty.createdSlot;
+}
+
+/** The commit-reveal admission method (mode 0). */
+export const commitReveal: AdmissionMethod = {
+  mode: MODE_COMMIT_REVEAL,
+
+  phase(bounty, now) {
+    if (bounty.claimed === bounty.maxWinners) return "closed";
+    if (now >= bounty.revealDeadline && bounty.refunded && bounty.claimed === bounty.winnersLen) {
+      return "closed";
+    }
+    if (now < bounty.commitDeadline) return "commit";
+    if (now < bounty.commitDeadline + REVEAL_GAP) return "gap";
+    if (now < bounty.revealDeadline) return "reveal";
+    return "settlement";
+  },
+
+  winnersFinal(bounty, now) {
+    return now >= bounty.revealDeadline || bounty.claimed === bounty.maxWinners;
+  },
+
+  solverAction(bounty, submission, now) {
+    const opensAt = bounty.commitDeadline + REVEAL_GAP;
+    const revealOpen = now >= opensAt && now < bounty.revealDeadline && !bounty.refunded;
+    if (submission === null) {
+      return now < bounty.commitDeadline
+        ? { kind: "commit", closesAt: bounty.commitDeadline }
+        : { kind: "nothing", reason: "commit-closed" };
+    }
+    if (!belongsToBounty(bounty, submission)) {
+      return { kind: "recover-rent", reason: "stale" };
+    }
+    if (submission.state === 1) {
+      if (revealOpen) {
+        return canStillWin(bounty, submission.seq)
+          ? {
+              kind: "reveal",
+              closesAt: bounty.revealDeadline,
+              alsoClaims: submission.seq < bounty.maxWinners,
+            }
+          : { kind: "recover-rent", reason: "cannot-win" };
+      }
+      if (now < opensAt) {
+        return {
+          kind: "wait",
+          waitsFor: "reveal",
+          opensAt,
+          commitAgainUntil: now < bounty.commitDeadline ? bounty.commitDeadline : null,
+        };
+      }
+      return { kind: "recover-rent", reason: "missed-reveal" };
+    }
+    if (isWinner(bounty, submission.seq)) {
+      if (submission.seq < bounty.maxWinners) return { kind: "claim", reason: "seq-below-n" };
+      if (now >= bounty.revealDeadline) return { kind: "claim", reason: "reveal-deadline-passed" };
+      return {
+        kind: "wait",
+        waitsFor: "claim",
+        opensAt: bounty.revealDeadline,
+        commitAgainUntil: null,
+      };
+    }
+    return { kind: "recover-rent", reason: "not-a-winner" };
+  },
+
+  creatorAction(bounty, now) {
+    const unpaid = bounty.winnersLen - bounty.claimed;
+    if (!this.winnersFinal(bounty, now)) return { kind: "wait", until: bounty.revealDeadline };
+    const refund = bounty.refunded
+      ? 0n
+      : BigInt(bounty.maxWinners - bounty.winnersLen) * bounty.prizePerWinner;
+    if (unpaid > 0) {
+      return refund > 0n
+        ? { kind: "close", refund, closesAccounts: false }
+        : { kind: "pay-winners", unpaid };
+    }
+    return { kind: "close", refund, closesAccounts: true };
+  },
+};
+
+/** The admission method for a mode, or null for one this SDK does not know. */
+export function admissionFor(mode: number): AdmissionMethod | null {
+  return mode === commitReveal.mode ? commitReveal : null;
+}
+
+/** The result of a solver's submission (spec 8). */
+export function solverOutcome(
+  bounty: BountyAccount,
+  submission: SubmissionAccount | null,
+  now: number,
+): SolverOutcome {
+  if (submission === null || !belongsToBounty(bounty, submission)) return "none";
+  if (submission.state === 2) {
+    if (isWinner(bounty, submission.seq)) return "won-unpaid";
+    return "not-a-winner";
+  }
+  const over =
+    now >= bounty.revealDeadline || bounty.refunded || !canStillWin(bounty, submission.seq);
+  return over && now >= bounty.commitDeadline ? "missed" : "pending";
+}

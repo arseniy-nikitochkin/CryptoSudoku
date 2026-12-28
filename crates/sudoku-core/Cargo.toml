@@ -3,5 +3,10 @@ name = "sudoku-core"
 version = "0.1.0"
 edition.workspace = true
 
+[dev-dependencies]
+# Reads tests/vectors.json, the vectors shared with the program tests and the SDKs.
+# Same version as the one already in Cargo.lock.
+serde_json = "=1.0.157"
+
 [lints]
 workspace = true

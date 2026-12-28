@@ -54,7 +54,28 @@ What to expect:
 - The first `cargo build-sbf` downloads platform-tools v1.57 into `~/.cache/solana`, which takes a few minutes.
 - `cargo build-sbf` writes `target/deploy/sudoku_bounty.so` and a throwaway keypair next to it. Both are git-ignored.
 - `cargo build-sbf` prints a warning that it was installed with the Solana CLI and suggests `cargo install cargo-build-sbf`. Ignore it: newer versions default to platform-tools v1.58, which has no Intel Mac build.
-- `pnpm install` has nothing to install until the TypeScript packages exist.
+- `pnpm install` installs the web app's dependencies.
+
+## Web app
+
+The app in `app/` is a TanStack Start app that runs on a Cloudflare Worker. Run these from the repository root after `pnpm install`:
+
+```sh
+pnpm --filter @sudoku-bounty/app run dev
+pnpm --filter @sudoku-bounty/app run lint
+pnpm --filter @sudoku-bounty/app run typecheck
+pnpm --filter @sudoku-bounty/app run test
+pnpm --filter @sudoku-bounty/app run build
+```
+
+CI runs lint, type check, tests and build on every push to `main` and `web-app` and on pull requests to `main`. When the `rust` and `app` jobs both pass on a push to `main` or `web-app`, CI deploys the app to its Worker (`sudoku`, at https://sudoku.chainworks.workers.dev) with Wrangler. The deploy changes nothing on-chain. The deploy job fails if the secrets below are missing.
+
+Secrets of the GitHub environment `workers-dev`, whose deployment branches are limited to `main` and `web-app`:
+
+- `CLOUDFLARE_API_TOKEN`: an account API token created from the "Edit Cloudflare Workers" template, with its account resources scoped to the one account that hosts the Worker.
+- `CLOUDFLARE_ACCOUNT_ID`: the id of that account.
+
+There is no local deploy: only CI deploys (spec 10). The deploy job ships the build output that the `app` job tested, and skips with a notice when a newer commit has reached the branch. It fails if the secrets are missing.
 
 ## Layout
 
@@ -74,6 +95,6 @@ clients/rust/         not yet
 sdk/ts/               not yet
 sdk/rust/             not yet
 cli/                  not yet
-app/                  not yet
+app/                  web app (TanStack Start on a Cloudflare Worker)
 tests/                not yet
 ```
