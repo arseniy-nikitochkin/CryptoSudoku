@@ -48,9 +48,9 @@ const SCHEDULE: Array<[string, string]> = [
   ["Schedule", "≤ 365 days"],
 ];
 
-/** Verification cost on Solana, as published by the projects (spec 15.4). Estimates. */
+/** Verification cost on Solana, estimated (spec 15.4). */
 const PROOF_SYSTEMS: Array<[ProofSystem, string]> = [
-  ["groth16", "78k–109k CU"],
+  ["groth16", "80k–120k CU"],
   ["plonk", "≈968k CU"],
   ["stark", "several transactions"],
 ];
@@ -149,7 +149,7 @@ function Landing() {
           />
         </div>
         <p className="text-ink-faint text-xs">
-          Verification costs are the projects' published estimates, not measurements.
+          Verification costs are estimates, not measurements.
         </p>
       </section>
 
@@ -176,7 +176,10 @@ function SectionHeading({ id, eyebrow, title }: { id: string; eyebrow: string; t
   );
 }
 
-/** One admission route: its name and status, a line on how it works, three numbered steps. */
+/**
+ * One admission route: its name and status, a line on how it works, three numbered steps.
+ * Side by side, both routes share five rows (header, three steps, footer), so they line up.
+ */
 function AdmissionRoute({
   title,
   status,
@@ -191,7 +194,7 @@ function AdmissionRoute({
   footer?: ReactNode;
 }) {
   return (
-    <article className="flex flex-col gap-8 bg-canvas p-6 sm:p-8 @5xl/main:p-10">
+    <article className="flex flex-col gap-8 bg-canvas p-6 sm:p-8 @3xl/main:row-span-5 @3xl/main:grid @3xl/main:grid-rows-subgrid @5xl/main:p-10">
       <header className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h3 className="font-medium text-ink text-lg">{title}</h3>
@@ -199,7 +202,7 @@ function AdmissionRoute({
         </div>
         <p className="max-w-[40ch] text-ink-muted text-sm">{lead}</p>
       </header>
-      <ol className="flex flex-col gap-6">
+      <ol className="flex flex-col gap-6 @3xl/main:row-span-3 @3xl/main:grid @3xl/main:grid-rows-subgrid">
         {steps.map(([name, text], i) => (
           <li key={name} className="grid grid-cols-[3rem_1fr] gap-x-3">
             <span className="tabular font-extralight text-3xl text-ink-faint leading-none">
@@ -212,7 +215,9 @@ function AdmissionRoute({
           </li>
         ))}
       </ol>
-      {footer ? <div className="mt-auto border-line border-t pt-5">{footer}</div> : null}
+      {footer ? (
+        <div className="mt-auto border-line border-t pt-5 @3xl/main:mt-0">{footer}</div>
+      ) : null}
     </article>
   );
 }
