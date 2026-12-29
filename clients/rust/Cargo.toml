@@ -1,0 +1,45 @@
+[package]
+name = "sudoku-bounty-client"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+# Exact pins, the versions the workspace already resolves to (spec 4.2). The
+# renderer's own ranges are not used: its ranges for solana-address (~2.2) and
+# solana-instruction (~3.2) cannot share the workspace with LiteSVM and the
+# program tests.
+[dependencies]
+# The generated derives need `derive` declared here, not only through solana-address.
+borsh = { version = "=1.9.0", features = ["derive"] }
+num-derive = "=0.4.2"
+num-traits = "=0.2.19"
+solana-account-info = "=3.2.0"
+solana-address = { version = "=2.8.0", features = ["borsh", "copy", "curve25519", "decode"] }
+solana-cpi = "=3.1.0"
+solana-instruction = "=3.5.1"
+solana-program-error = "=3.0.1"
+thiserror = "=2.0.21"
+
+# The generated code has items behind a `fetch` feature (RPC reads). The crate
+# declares no such feature (spec 7.1), so only that value is allowed for cfg.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("fetch"))'] }
+
+# Test-only. Exact pins, the versions program/Cargo.toml already uses, so the
+# tests share one `Address`, `Account` and `Instruction` type with LiteSVM and
+# no new package enters Cargo.lock.
+[dev-dependencies]
+litesvm.workspace = true
+# `atomic` provides `Address::new_unique`. Base58 parsing comes from `decode`,
+# already on in the regular dependency.
+solana-address = { version = "=2.8.0", features = ["atomic"] }
+solana-account = "=4.7.0"
+# Keypairs, signing, transactions, the clock sysvar and the error type that
+# LiteSVM returns.
+solana-keypair = "=3.1.2"
+solana-signer = "=3.0.1"
+solana-transaction = "=4.3.0"
+solana-transaction-error = "=3.4.0"
+solana-clock = "=3.2.1"
+# SHA-256 of the commitment (spec 5.5), computed directly.
+solana-sha256-hasher.workspace = true

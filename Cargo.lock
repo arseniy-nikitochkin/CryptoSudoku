@@ -4274,6 +4274,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "sudoku-bounty-client"
+version = "0.1.0"
+dependencies = [
+ "borsh",
+ "litesvm",
+ "num-derive",
+ "num-traits",
+ "solana-account",
+ "solana-account-info",
+ "solana-address 2.8.0",
+ "solana-clock 3.2.1",
+ "solana-cpi",
+ "solana-instruction 3.5.1",
+ "solana-keypair",
+ "solana-program-error",
+ "solana-sha256-hasher",
+ "solana-signer",
+ "solana-transaction",
+ "solana-transaction-error",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "sudoku-core"
 version = "0.1.0"
 dependencies = [

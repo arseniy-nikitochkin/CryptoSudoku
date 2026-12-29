@@ -74,9 +74,10 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Regenerates the IDL and the TypeScript client from the Rust annotations
-  # (spec 7.1) and fails if anything under idl/ or clients/js differs from what
-  # is committed. Needs Rust for Shank. Type checks the client afterwards and runs
+  # Regenerates the IDL and the TypeScript and Rust clients from the Rust
+  # annotations (spec 7.1) and fails if anything under idl/, clients/js/src/generated
+  # or clients/rust/src/generated differs from what is committed. Needs Rust for
+  # Shank and rustfmt, which formats the generated Rust client. Type checks the client afterwards and runs
   # its tests, which send every instruction to the program built by the rust job
   # (needs: rust), so the program is built once and the tests run on that build.
   client:
@@ -87,7 +88,7 @@ jobs:
 
       - name: Install Rust toolchain
         run: |
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt
           rustup default "$RUST_TOOLCHAIN"
 
       # scripts/generate.mjs installs shank-cli into target/tools/shank-<version> when it is missing.
@@ -110,18 +111,19 @@ jobs:
       # Everything the generator writes is deleted first, so a committed file that
       # the generator no longer produces shows up as a deletion.
       - name: Remove the generated files
-        run: find idl clients/js/src/generated -type f -delete
+        run: find idl clients/js/src/generated clients/rust/src/generated -type f -delete
 
       - name: Generate
         run: pnpm generate
 
       # Compared with HEAD, so changed, added and deleted files all fail the check.
       # Only the generated paths are compared: clients/js/tests and the hand-written
-      # package.json are not generator output and cannot disturb it.
+      # package.json, Cargo.toml and lib.rs are not generator output and cannot
+      # disturb it.
       - name: Check that the generated files are committed
         run: |
-          git add --intent-to-add --all -- idl clients/js/src/generated
-          git diff HEAD --exit-code -- idl clients/js/src/generated
+          git add --intent-to-add --all -- idl clients/js/src/generated clients/rust/src/generated
+          git diff HEAD --exit-code -- idl clients/js/src/generated clients/rust/src/generated
 
       - name: Type check
         run: pnpm --filter @sudoku-bounty/client run typecheck
