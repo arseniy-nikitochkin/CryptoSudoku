@@ -5,6 +5,7 @@
  */
 
 import type { ReactNode } from "react";
+import { type HoodHint, Part } from "../../draw/hints.tsx";
 import { type CellPosition, type ConstraintKey, cellOf } from "../air.ts";
 import { STARK_TITLES } from "../titles.ts";
 import type { StarkTraceView } from "../types.ts";
@@ -33,6 +34,140 @@ const GROUPS: readonly { label: string; keys: readonly ConstraintKey[] }[] = [
   { label: "Box", keys: ["box-start", "box-step-right", "box-step-wrap", "box-end"] },
 ];
 const MARK_KEYS: readonly ConstraintKey[] = GROUPS.flatMap((g) => g.keys);
+
+/** The tag of a constraint's marks: its group's, so a group's hint brings its marks forward. */
+const markTag = (key: ConstraintKey) =>
+  `marks-${(GROUPS.find((g) => g.keys.includes(key))?.label ?? "").toLowerCase()}`;
+
+/**
+ * The trace's hints: the board, the columns, γ and T, the constraint marks by
+ * group, and how the checks ended. `side` is the board's: the lab's 4, or a
+ * live board's, whose values are drawn, not computed.
+ */
+function traceHints(t: StarkTraceView | null, side: number, failed: boolean): HoodHint[] {
+  const lab = t !== null;
+  const fail = t?.firstFailure ?? null;
+  const info = fail ? t?.constraints.find((c) => c.key === fail.constraint) : null;
+  const group = (label: string, name: string, text: string): HoodHint => ({
+    id: `group-${label.toLowerCase()}`,
+    name,
+    text,
+    links: [`marks-${label.toLowerCase()}`],
+  });
+  return [
+    {
+      id: "board",
+      name: "The board, as the trace",
+      text: lab
+        ? "Trace row i holds cell i in reading order, so the solution's values run down column v."
+        : "One trace row per cell, in reading order; the stub builds no trace, so the rows are drawn, not computed.",
+      links: ["col-v"],
+    },
+    ...(lab && (t?.rows.length ?? 0) > 0 && failed
+      ? [
+          {
+            id: "changed",
+            name: "Changed cells",
+            text: "The cells where this wrong board differs from the sample's solution.",
+          },
+        ]
+      : []),
+    ...(lab
+      ? [
+          {
+            id: "gamma",
+            name: "γ and T",
+            text: "Each unit's product of (γ − v) must equal T, the product over 1 to 4; a real STARK draws γ from the transcript.",
+            links: ["col-z"],
+          },
+        ]
+      : []),
+    {
+      id: "col-v",
+      name: "Column v",
+      text: "Each cell's value, one row per cell: the private solution written down the trace.",
+      links: ["board"],
+    },
+    {
+      id: "col-z",
+      name: "Running products z",
+      text: lab
+        ? "For the cell's row, column and box: the product of (γ − v) over the unit's earlier cells, starting at 1."
+        : "Running products for the cell's row, column and box, which show that each unit holds every value once.",
+      links: lab ? ["gamma"] : [],
+    },
+    {
+      id: "marks",
+      name: "Constraint marks",
+      text: "One dot for each rule that applies on the row; it fills once the prover has checked the rule holds there.",
+    },
+    group(
+      "Range",
+      "Value in range",
+      lab
+        ? "Each value must be 1 to 4: (v−1)(v−2)(v−3)(v−4) is zero only at those values."
+        : `Each value must be 1 to ${side}: a product of (v − k) that is zero only at those values.`,
+    ),
+    group(
+      "Given",
+      "Equals the given",
+      "v = given on the rows of the puzzle's filled cells, so the solution keeps every given.",
+    ),
+    group(
+      "Row",
+      "Row products",
+      lab
+        ? "The product starts at 1, takes one factor (γ − v) per cell to the right, and must reach T at the row's end."
+        : "A running product along each row that ends where only a full set of values leads.",
+    ),
+    group(
+      "Col",
+      "Column products",
+      lab
+        ? "The product starts at 1, steps down four trace rows at a time, and must reach T at the column's end."
+        : "A running product down each column that ends where only a full set of values leads.",
+    ),
+    group(
+      "Box",
+      "Box products",
+      lab
+        ? "The product steps through the box's cells, right and then down a row, and must reach T at the box's end."
+        : "A running product through each box that ends where only a full set of values leads.",
+    ),
+    ...(fail && info
+      ? [
+          {
+            id: "failure",
+            name: `Stops at trace row ${fail.row}`,
+            text: `“${info.label}” fails: ${info.formula} gives ${fail.residual}, not 0, with toy parameters, so no valid trace or proof exists.`,
+            links: ["fail-row", "fail-mark", "fail-cells"],
+          },
+          {
+            id: "unreached",
+            name: "Rows not checked",
+            text: "The prover stops at the first broken constraint, so it never reaches these rows.",
+          },
+        ]
+      : lab
+        ? [
+            {
+              id: "checks",
+              name: "Checks",
+              text: "Every rule on every row it applies to; once all hold, the trace is valid and the prover goes on.",
+              links: ["marks"],
+            },
+          ]
+        : failed
+          ? [
+              {
+                id: "failure",
+                name: "No valid trace",
+                text: "A wrong solution breaks some constraint, so no valid trace exists and no valid proof can be made.",
+              },
+            ]
+          : []),
+  ];
+}
 
 const TOP = 64;
 const PITCH = 13.4;
@@ -185,6 +320,11 @@ export function TraceDrawing(props: StarkDrawingProps) {
       title={STARK_TITLES.trace}
       desc={describeTrace(props)}
       mode={t ? "computed" : "drawn"}
+      hints={traceHints(
+        t,
+        (props.live?.boxSide ?? 2) ** 2,
+        t ? t.firstFailure !== null : frame.status === "failed",
+      )}
       height={Math.ceil(Math.max(312, FOOT_Y + nodes.footHeight + 6))}
       panels={[
         {
@@ -208,29 +348,52 @@ export function TraceDrawing(props: StarkDrawingProps) {
 
 /** The value columns' header: row, v and the running products. */
 function TableHeader({ opacity }: { opacity: number }) {
+  const shown = opacity > 0;
   return (
     <g opacity={n2(opacity)}>
-      {(
-        [
-          ["Row", COL.row, "end"],
-          ["v", COL.v, "middle"],
-          ["Row", COL.zRow, "middle"],
-          ["Col", COL.zColumn, "middle"],
-          ["Box", COL.zBox, "middle"],
-        ] as const
-      ).map(([w, x, a]) => (
-        <Label key={x} x={x} y={TOP - 13} size={9.5} anchor={a} className="fill-ink-faint" mono>
-          {w}
+      <Part>
+        <Label x={COL.row} y={TOP - 13} size={9.5} anchor="end" className="fill-ink-faint" mono>
+          Row
         </Label>
-      ))}
-      <Label x={COL.zColumn} y={TOP - 29} size={9} anchor="middle" className="fill-ink-faint">
-        Running products z
-      </Label>
-      <path
-        d={`M${COL.zRow - 10} ${TOP - 24}H${COL.zBox + 10}`}
-        strokeWidth={0.8}
-        className="stroke-line-strong"
-      />
+      </Part>
+      <Part hint="col-v" shown={shown} hit={{ x: COL.v - 9, y: TOP - 24, width: 18, height: 16 }}>
+        <Label x={COL.v} y={TOP - 13} size={9.5} anchor="middle" className="fill-ink-faint" mono>
+          v
+        </Label>
+      </Part>
+      <Part
+        hint="col-z"
+        shown={shown}
+        hit={{ x: COL.zRow - 12, y: TOP - 40, width: COL.zBox - COL.zRow + 24, height: 32 }}
+      >
+        {(
+          [
+            ["Row", COL.zRow],
+            ["Col", COL.zColumn],
+            ["Box", COL.zBox],
+          ] as const
+        ).map(([w, x]) => (
+          <Label
+            key={x}
+            x={x}
+            y={TOP - 13}
+            size={9.5}
+            anchor="middle"
+            className="fill-ink-faint"
+            mono
+          >
+            {w}
+          </Label>
+        ))}
+        <Label x={COL.zColumn} y={TOP - 29} size={9} anchor="middle" className="fill-ink-faint">
+          Running products z
+        </Label>
+        <path
+          d={`M${COL.zRow - 10} ${TOP - 24}H${COL.zBox + 10}`}
+          strokeWidth={0.8}
+          className="stroke-line-strong"
+        />
+      </Part>
     </g>
   );
 }
@@ -251,24 +414,46 @@ function MarksHeader({
   const left = narrow
     ? RULE_X - 10
     : COL.zColumn + textWidth("Running products z", sizes.caption) / 2 + 10;
+  const shown = opacity > 0;
+  const caption = marksCaption(sizes.caption, left);
+  const captionW = textWidth(caption, sizes.caption);
   return (
     <g opacity={n2(opacity)}>
       {narrow ? null : (
-        <path
-          d={`M${RULE_X} ${TOP - 22}V${TOP + 15 * PITCH + 4}`}
-          strokeWidth={0.8}
-          className="stroke-line"
-        />
+        <Part tags={["marks"]}>
+          <path
+            d={`M${RULE_X} ${TOP - 22}V${TOP + 15 * PITCH + 4}`}
+            strokeWidth={0.8}
+            className="stroke-line"
+          />
+        </Part>
       )}
-      <Label x={X1 - 4} y={TOP - 29} size={9} anchor="end" className="fill-ink-faint">
-        {marksCaption(sizes.caption, left)}
-      </Label>
+      <Part
+        hint="marks"
+        shown={shown}
+        hit={{
+          x: X1 - 4 - captionW,
+          y: TOP - 29 - sizes.caption,
+          width: captionW,
+          height: sizes.caption + 4,
+        }}
+      >
+        <Label x={X1 - 4} y={TOP - 29} size={9} anchor="end" className="fill-ink-faint">
+          {caption}
+        </Label>
+      </Part>
       {GROUPS.map((g) => {
         const first = MARK_KEYS.indexOf(g.keys[0] as ConstraintKey);
         const last = first + g.keys.length - 1;
         const x = (markX(first) + markX(last)) / 2;
+        const w = Math.max(markX(last) - markX(first) + 8, textWidth(g.label, sizes.caption) + 4);
         return (
-          <g key={g.label}>
+          <Part
+            key={g.label}
+            hint={`group-${g.label.toLowerCase()}`}
+            shown={shown}
+            hit={{ x: x - w / 2, y: TOP - 13 - sizes.caption, width: w, height: sizes.caption + 7 }}
+          >
             <Label x={x} y={TOP - 13} size={9} anchor="middle" className="fill-ink-faint">
               {g.label}
             </Label>
@@ -279,7 +464,7 @@ function MarksHeader({
                 className="stroke-line-strong"
               />
             ) : null}
-          </g>
+          </Part>
         );
       })}
     </g>
@@ -299,9 +484,11 @@ function RowIndex({
   opacity?: number;
 }) {
   return (
-    <Label x={x} y={y} size={9.5} anchor="end" className="fill-ink-faint" mono opacity={opacity}>
-      {String(index)}
-    </Label>
+    <Part>
+      <Label x={x} y={y} size={9.5} anchor="end" className="fill-ink-faint" mono opacity={opacity}>
+        {String(index)}
+      </Label>
+    </Part>
   );
 }
 
@@ -320,7 +507,11 @@ function RowWash({
   if (!narrow && part === "marks") return null;
   const x0 = part === "marks" ? RULE_X : COL.row - 18;
   const x1 = narrow && part === "table" ? RULE_X - 4 : X1 + 4;
-  return <rect x={x0} y={y - 9} width={x1 - x0} height={PITCH} rx={3} className={className} />;
+  return (
+    <Part tags={className === "fill-danger-soft" ? ["fail-row"] : []}>
+      <rect x={x0} y={y - 9} width={x1 - x0} height={PITCH} rx={3} className={className} />
+    </Part>
+  );
 }
 
 function computedTrace(
@@ -359,50 +550,56 @@ function computedTrace(
       <Eyebrow x={X0} y={layout.eyebrowY}>
         {layout.eyebrow}
       </Eyebrow>
-      <MiniBoard
-        x={X0}
-        y={TOP - 14}
-        size={100}
-        side={4}
-        cells={v}
-        givens={t.rows.map((r) => r.given)}
-        valueClass={STARK.fill}
-        wash={wash}
-        ring={ring}
-        reveal={(i) => (i < rowsShown || (i === current && fill > i) ? 1 : 0.18)}
-      />
-      {showChanged
-        ? changed.map((i) => {
-            // A corner flag on each cell the wrong board changes.
-            const cx = X0 + (i % 4) * cellSize + cellSize;
-            const cy = TOP - 14 + Math.floor(i / 4) * cellSize;
-            return (
-              <path
-                key={i}
-                d={`M${cx - 9} ${cy + 1}H${cx - 1}V${cy + 9}Z`}
-                className="fill-danger"
-              />
-            );
-          })
-        : null}
+      <Part hint="board" tags={stopped ? ["fail-cells"] : []}>
+        <MiniBoard
+          x={X0}
+          y={TOP - 14}
+          size={100}
+          side={4}
+          cells={v}
+          givens={t.rows.map((r) => r.given)}
+          valueClass={STARK.fill}
+          wash={wash}
+          ring={ring}
+          reveal={(i) => (i < rowsShown || (i === current && fill > i) ? 1 : 0.18)}
+        />
+      </Part>
+      <Part hint="changed" shown={showChanged}>
+        {showChanged
+          ? changed.map((i) => {
+              // A corner flag on each cell the wrong board changes.
+              const cx = X0 + (i % 4) * cellSize + cellSize;
+              const cy = TOP - 14 + Math.floor(i / 4) * cellSize;
+              return (
+                <path
+                  key={i}
+                  d={`M${cx - 9} ${cy + 1}H${cx - 1}V${cy + 9}Z`}
+                  className="fill-danger"
+                />
+              );
+            })
+          : null}
+      </Part>
       <g opacity={n2(span(p, 0, 0.12))}>
         {changed.length > 0 ? (
-          <g>
+          <Part hint="changed" shown={span(p, 0, 0.12) > 0}>
             <path d={`M${X0} ${TOP + 90}h8v8Z`} className="fill-danger" />
             <Label x={X0 + 13} y={TOP + 98} size={9.5} className="fill-ink-faint">
               Changed cell
             </Label>
-          </g>
+          </Part>
         ) : null}
-        <Label x={X0} y={TOP + 112} size={10} className="fill-ink-muted" mono>
-          {`γ = ${t.permutation.gamma}, fixed`}
-        </Label>
-        <Label x={X0} y={TOP + 127} size={10} className="fill-ink-muted" mono>
-          {`T = ∏(γ−k) = ${t.permutation.target}`}
-        </Label>
-        <Para x={X0} y={TOP + 146} width={COL.row - 18 - X0 - 6} size={9.5} lineHeight={1.25}>
-          z multiplies (γ − v) along each unit and ends at T only if the unit holds 1..4
-        </Para>
+        <Part hint="gamma" shown={span(p, 0, 0.12) > 0}>
+          <Label x={X0} y={TOP + 112} size={10} className="fill-ink-muted" mono>
+            {`γ = ${t.permutation.gamma}, fixed`}
+          </Label>
+          <Label x={X0} y={TOP + 127} size={10} className="fill-ink-muted" mono>
+            {`T = ∏(γ−k) = ${t.permutation.target}`}
+          </Label>
+          <Para x={X0} y={TOP + 146} width={COL.row - 18 - X0 - 6} size={9.5} lineHeight={1.25}>
+            z multiplies (γ − v) along each unit and ends at T only if the unit holds 1..4
+          </Para>
+        </Part>
       </g>
     </g>
   );
@@ -431,41 +628,64 @@ function computedTrace(
             ) : null}
             <RowIndex x={COL.row} y={y} index={r.index} opacity={notReached ? 0.5 : 1} />
             {notReached ? (
-              <path
-                d={`M${COL.v - 8} ${y - 3}H${COL.zBox + 14}`}
-                strokeWidth={0.8}
-                strokeDasharray="2 3"
-                className="stroke-line-strong"
-              />
+              <Part
+                hint="unreached"
+                hit={{ x: COL.v - 8, y: y - 9, width: COL.zBox + 22 - COL.v, height: PITCH }}
+              >
+                <path
+                  d={`M${COL.v - 8} ${y - 3}H${COL.zBox + 14}`}
+                  strokeWidth={0.8}
+                  strokeDasharray="2 3"
+                  className="stroke-line-strong"
+                />
+              </Part>
             ) : (
               <g opacity={shown < 1 ? n2(shown) : undefined}>
-                <Label
-                  x={COL.v}
-                  y={y}
-                  size={10}
-                  anchor="middle"
-                  mono
-                  className={r.given ? "fill-ink" : STARK.fill}
-                  weight={r.given ? "medium" : undefined}
-                >
-                  {String(r.values.v)}
-                </Label>
-                <Label x={COL.zRow} y={y} size={10} anchor="middle" mono className="fill-ink-muted">
-                  {String(r.values.zRow)}
-                </Label>
-                <Label
-                  x={COL.zColumn}
-                  y={y}
-                  size={10}
-                  anchor="middle"
-                  mono
-                  className="fill-ink-muted"
-                >
-                  {String(r.values.zColumn)}
-                </Label>
-                <Label x={COL.zBox} y={y} size={10} anchor="middle" mono className="fill-ink-muted">
-                  {String(r.values.zBox)}
-                </Label>
+                <Part tags={failing ? ["col-v", "fail-row"] : ["col-v"]}>
+                  <Label
+                    x={COL.v}
+                    y={y}
+                    size={10}
+                    anchor="middle"
+                    mono
+                    className={r.given ? "fill-ink" : STARK.fill}
+                    weight={r.given ? "medium" : undefined}
+                  >
+                    {String(r.values.v)}
+                  </Label>
+                </Part>
+                <Part tags={failing ? ["col-z", "fail-row"] : ["col-z"]}>
+                  <Label
+                    x={COL.zRow}
+                    y={y}
+                    size={10}
+                    anchor="middle"
+                    mono
+                    className="fill-ink-muted"
+                  >
+                    {String(r.values.zRow)}
+                  </Label>
+                  <Label
+                    x={COL.zColumn}
+                    y={y}
+                    size={10}
+                    anchor="middle"
+                    mono
+                    className="fill-ink-muted"
+                  >
+                    {String(r.values.zColumn)}
+                  </Label>
+                  <Label
+                    x={COL.zBox}
+                    y={y}
+                    size={10}
+                    anchor="middle"
+                    mono
+                    className="fill-ink-muted"
+                  >
+                    {String(r.values.zBox)}
+                  </Label>
+                </Part>
               </g>
             )}
           </g>
@@ -497,7 +717,7 @@ function computedTrace(
               const cx = markX(k);
               if (lit && ok === false) {
                 return (
-                  <g key={key}>
+                  <Part key={key} hint="failure" tags={[markTag(key), "fail-mark"]}>
                     <circle cx={n2(cx)} cy={y - 3.5} r={5.5} className="fill-danger" />
                     <circle
                       cx={n2(cx)}
@@ -507,19 +727,20 @@ function computedTrace(
                       strokeWidth={1}
                       className="stroke-danger"
                     />
-                  </g>
+                  </Part>
                 );
               }
               return (
-                <circle
-                  key={key}
-                  cx={n2(cx)}
-                  cy={y - 3.5}
-                  r={lit ? 3 : 2.4}
-                  strokeWidth={0.9}
-                  strokeDasharray={notReached ? "1.5 1.5" : undefined}
-                  className={lit ? STARK.fill : "fill-none stroke-line-strong"}
-                />
+                <Part key={key} tags={[markTag(key), "marks"]}>
+                  <circle
+                    cx={n2(cx)}
+                    cy={y - 3.5}
+                    r={lit ? 3 : 2.4}
+                    strokeWidth={0.9}
+                    strokeDasharray={notReached ? "1.5 1.5" : undefined}
+                    className={lit ? STARK.fill : "fill-none stroke-line-strong"}
+                  />
+                </Part>
               );
             })}
           </g>
@@ -538,7 +759,7 @@ function computedTrace(
         X1 - textWidth("No valid proof can exist", sizes.foot);
     footHeight = beside ? 36 : 20 + 2 * sizes.foot * 1.5;
     foot = (
-      <g>
+      <Part hint="failure">
         <Label x={X0} y={FOOT_Y + 14} size={11.5} className="fill-danger" weight="medium">
           {`Stops at trace row ${fail.row}: “${failInfo.label}” fails`}
         </Label>
@@ -554,19 +775,21 @@ function computedTrace(
         >
           No valid proof can exist
         </Label>
-      </g>
+      </Part>
     );
   } else {
     foot = (
-      <Label
-        x={X0}
-        y={FOOT_Y + 22}
-        size={10.5}
-        className="fill-ink-faint"
-        opacity={span(p, 0.1, 0.2)}
-      >
-        {`${Math.round((t.checks.length * Math.min(rowsShown, 16)) / 16)} of ${t.checks.length} checks hold${rowsShown >= 16 ? ": a valid trace" : ""}`}
-      </Label>
+      <Part hint="checks" shown={span(p, 0.1, 0.2) > 0}>
+        <Label
+          x={X0}
+          y={FOOT_Y + 22}
+          size={10.5}
+          className="fill-ink-faint"
+          opacity={span(p, 0.1, 0.2)}
+        >
+          {`${Math.round((t.checks.length * Math.min(rowsShown, 16)) / 16)} of ${t.checks.length} checks hold${rowsShown >= 16 ? ": a valid trace" : ""}`}
+        </Label>
+      </Part>
     );
   }
   return { board, table, marks, foot, footHeight, boardBottom: BOARD_BOX[3] };
@@ -594,10 +817,12 @@ function schematicTrace(
       <Eyebrow x={X0} y={layout.eyebrowY}>
         {layout.eyebrow}
       </Eyebrow>
-      <MiniBoard x={X0} y={TOP - 14} size={100} side={side} dots />
-      <Label x={X0} y={TOP + 112} size={10} className="fill-ink-faint">
-        One row per cell
-      </Label>
+      <Part hint="board">
+        <MiniBoard x={X0} y={TOP - 14} size={100} side={side} dots />
+        <Label x={X0} y={TOP + 112} size={10} className="fill-ink-faint">
+          One row per cell
+        </Label>
+      </Part>
     </g>
   );
 
@@ -625,15 +850,9 @@ function schematicTrace(
           <g key={rowIndex(k)} opacity={n2(k < fill ? 1 : 0.3)}>
             <RowIndex x={COL.row} y={y} index={rowIndex(k)} />
             {[COL.v, COL.zRow, COL.zColumn, COL.zBox].map((x) => (
-              <rect
-                key={x}
-                x={x - 9}
-                y={y - 7}
-                width={18}
-                height={6}
-                rx={3}
-                className="fill-line"
-              />
+              <Part key={x} tags={[x === COL.v ? "col-v" : "col-z"]}>
+                <rect x={x - 9} y={y - 7} width={18} height={6} rx={3} className="fill-line" />
+              </Part>
             ))}
           </g>
         );
@@ -665,14 +884,15 @@ function schematicTrace(
           <g key={rowIndex(k)} opacity={n2(k < fill ? 1 : 0.3)}>
             {narrow ? <RowIndex x={RULE_X + 6} y={y} index={rowIndex(k)} /> : null}
             {MARK_KEYS.map((key, j) => (
-              <circle
-                key={key}
-                cx={n2(markX(j))}
-                cy={y - 3.5}
-                r={2.4}
-                strokeWidth={0.9}
-                className={k < fill ? STARK.fill : "fill-none stroke-line-strong"}
-              />
+              <Part key={key} tags={[markTag(key), "marks"]}>
+                <circle
+                  cx={n2(markX(j))}
+                  cy={y - 3.5}
+                  r={2.4}
+                  strokeWidth={0.9}
+                  className={k < fill ? STARK.fill : "fill-none stroke-line-strong"}
+                />
+              </Part>
             ))}
           </g>
         );
@@ -688,7 +908,7 @@ function schematicTrace(
     (narrow ? 342 : X1) - X0,
   );
   const foot = (
-    <g>
+    <Part hint={failed ? "failure" : undefined}>
       {lines.map((line, k) => (
         <Label
           key={line}
@@ -700,7 +920,7 @@ function schematicTrace(
           {line}
         </Label>
       ))}
-    </g>
+    </Part>
   );
   return {
     board,

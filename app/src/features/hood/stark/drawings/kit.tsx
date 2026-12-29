@@ -13,6 +13,13 @@
 
 import { type ReactNode, useId } from "react";
 import { cn } from "../../../../lib/cn.ts";
+import {
+  describeWithHints,
+  HintTable,
+  type HoodHint,
+  Part,
+  useShownHint,
+} from "../../draw/hints.tsx";
 import { textWidth, wrapText } from "../../draw/measure.ts";
 import {
   ChipBox,
@@ -114,7 +121,41 @@ export interface StarkSvgProps {
    * under the honesty tag, each scaled up to the width, in place of `children`.
    */
   readonly panels?: readonly StarkPanel[] | undefined;
+  /**
+   * The parts that respond to the pointer and a tap, each named in a `Part`
+   * (draw/hints.tsx). Appended to the text equivalent. A drawing that was not
+   * reached has one part instead, its reason, whatever the drawing passes.
+   */
+  readonly hints?: readonly HoodHint[] | undefined;
   readonly children: ReactNode;
+}
+
+/** A drawing without hints. */
+const NO_HINTS: readonly HoodHint[] = [];
+
+/** What a not-reached drawing's reason means, by the reason's words. */
+const NOT_REACHED_TEXT: Readonly<Record<string, string>> = {
+  "Not reached: the prover stopped at the trace.":
+    "A wrong solution breaks a constraint in the trace, so the prover has no valid trace and never gets this far.",
+  "Not reached: the prover made no proof.":
+    "A wrong solution breaks a constraint in the trace, so the prover stops before any proof exists.",
+  "Not reached: there is no proof to upload.":
+    "The prover made no proof, so nothing is uploaded and no transaction is sent.",
+  "Not reached: there is no proof to verify.":
+    "The prover made no proof, so no verification transaction is sent.",
+  "Not reached: an earlier step failed.":
+    "A verification step failed, so the program stops there and this step's transaction is never sent.",
+  "Not reached: the proof was not accepted.":
+    "Without an accepted proof the program records no winner and pays nothing.",
+};
+
+/** The one hint of a drawing that was not reached: its reason. */
+function notReachedHint(reason: string): HoodHint {
+  return {
+    id: "not-reached",
+    name: "Not reached",
+    text: NOT_REACHED_TEXT[reason] ?? capital(reason.replace(/^Not reached: /, "")),
+  };
 }
 
 /** Gap between stacked panels, in view-box units. */
@@ -131,10 +172,15 @@ export function StarkSvg({
   reason = NOT_REACHED_REASON,
   tag,
   panels,
+  hints,
   children,
 }: StarkSvgProps) {
   const id = useId();
   const view = useHoodView();
+  const notReached = mode === "not-reached";
+  const table = notReached ? [notReachedHint(reason)] : (hints ?? NO_HINTS);
+  const shown = useShownHint();
+  const hinting = shown !== null && table.some((h) => h.id === shown);
   const tagSize = useText(9.5);
   const reasonSize = useText(11);
   const tagH = Math.max(17, tagSize * 1.75);
@@ -184,38 +230,41 @@ export function StarkSvg({
       data-status={status}
       data-mode={mode}
       data-narrow={view.narrow ? "" : undefined}
+      data-hint-active={hinting ? "" : undefined}
       // In the engine's crossfade, the outgoing drawing's text leaves at once, so it
       // never reads through the incoming drawing's text; shapes still fade.
       className="block h-auto w-full select-none overflow-visible [.hood-out_&_text]:opacity-0"
     >
       <title id={`${id}-t`}>{title}</title>
-      <desc id={`${id}-d`}>{desc}</desc>
-      <g opacity={mode === "not-reached" ? 0.32 : undefined}>{body}</g>
-      {mode === "not-reached" ? (
-        <g>
-          <rect
-            x={n2(Math.max(4, W / 2 - reasonW / 2))}
-            y={n2(viewHeight / 2 - reasonH / 2)}
-            width={n2(Math.min(W - 8, reasonW))}
-            height={n2(reasonH)}
-            rx={6}
-            className="fill-canvas"
-          />
-          {reasonLines.map((line, k) => (
-            <text
-              key={line}
-              x={W / 2}
-              y={n2(viewHeight / 2 + (k - (reasonLines.length - 1) / 2) * reasonPitch)}
-              dy="0.35em"
-              textAnchor="middle"
-              fontSize={n2(reasonSize)}
-              className="fill-ink-muted font-sans"
-            >
-              {line}
-            </text>
-          ))}
-        </g>
-      ) : null}
+      <desc id={`${id}-d`}>{describeWithHints(desc, table)}</desc>
+      <HintTable hints={table}>
+        <g opacity={notReached ? 0.32 : undefined}>{body}</g>
+        {notReached ? (
+          <Part hint="not-reached">
+            <rect
+              x={n2(Math.max(4, W / 2 - reasonW / 2))}
+              y={n2(viewHeight / 2 - reasonH / 2)}
+              width={n2(Math.min(W - 8, reasonW))}
+              height={n2(reasonH)}
+              rx={6}
+              className="fill-canvas"
+            />
+            {reasonLines.map((line, k) => (
+              <text
+                key={line}
+                x={W / 2}
+                y={n2(viewHeight / 2 + (k - (reasonLines.length - 1) / 2) * reasonPitch)}
+                dy="0.35em"
+                textAnchor="middle"
+                fontSize={n2(reasonSize)}
+                className="fill-ink-muted font-sans"
+              >
+                {line}
+              </text>
+            ))}
+          </Part>
+        ) : null}
+      </HintTable>
       <HonestyTag
         mode={mode}
         text={tag}
@@ -402,6 +451,8 @@ export function Chip({
   mono = true,
   dashed = false,
   minor = false,
+  hint,
+  tags,
 }: {
   x: number;
   y: number;
@@ -416,6 +467,10 @@ export function Chip({
   dashed?: boolean;
   /** Left out of a narrow drawing. */
   minor?: boolean;
+  /** The hint the chip shows, by id in the drawing's table (draw/hints.tsx). */
+  hint?: string | undefined;
+  /** Keys the chip comes forward for: hint ids or tags named in a hint's links. */
+  tags?: readonly string[] | undefined;
 }) {
   const narrow = useNarrow();
   const fontSize = useText(size);
@@ -425,7 +480,7 @@ export function Chip({
   const height = Math.max(h, fontSize * 1.6);
   const left = x - (width - w) / 2;
   const top = y - (height - h) / 2;
-  return (
+  const chip = (
     <g opacity={opacity < 1 ? n2(opacity) : undefined}>
       <ChipBox x={left} y={top} width={width} height={height} box={box} dashed={dashed} />
       <text
@@ -439,6 +494,12 @@ export function Chip({
         {children}
       </text>
     </g>
+  );
+  if (hint === undefined && tags === undefined) return chip;
+  return (
+    <Part hint={hint} tags={tags}>
+      {chip}
+    </Part>
   );
 }
 
@@ -611,6 +672,154 @@ export interface RibbonItem {
   readonly own: boolean;
 }
 
+/** Subscript digits, as the transcript writes them in "β₀" and "q₃". */
+const SUB_DIGITS = "₀₁₂₃₄₅₆₇₈₉";
+const subscriptOf = (n: number) => String(n).replace(/\d/g, (d) => SUB_DIGITS[Number(d)] ?? d);
+const unsubscript = (text: string) => text.replace(/[₀-₉]/g, (d) => String(SUB_DIGITS.indexOf(d)));
+
+/** The hint id of a transcript event: "tx-givens", "tx-alpha", "tx-beta-2", "tx-q-0". */
+export function eventKey(e: TranscriptEvent): string {
+  let key: string;
+  if (e.kind === "start") key = "tx-start";
+  else if (e.kind === "grind") key = "tx-grind";
+  else if (e.kind === "squeeze") {
+    const symbol = e.symbol ?? "";
+    if (symbol === "α") key = "tx-alpha";
+    else if (symbol === "ζ") key = "tx-zeta";
+    else if (symbol === "λ") key = "tx-lambda";
+    else if (symbol.startsWith("β")) key = `tx-beta-${unsubscript(symbol.slice(1))}`;
+    else if (symbol.startsWith("q")) key = `tx-q-${unsubscript(symbol.slice(1))}`;
+    else key = `tx-${e.index}`;
+    if (!e.accepted) key = `${key}-redraw-${e.index}`;
+  } else {
+    const l = e.label.replace(" (public input)", "");
+    const fri = /^FRI round (\d+) root$/.exec(l);
+    const named: Record<string, string> = {
+      givens: "tx-givens",
+      wallet: "tx-wallet",
+      "trace root": "tx-trace-root",
+      "quotient root": "tx-quotient-root",
+      "out-of-domain values": "tx-ood",
+      "final layer": "tx-final",
+      "grinding nonce": "tx-nonce",
+    };
+    key = fri ? `tx-fri-root-${fri[1]}` : (named[l] ?? `tx-${e.index}`);
+  }
+  return key;
+}
+
+/** The hint of the transcript itself: its line and its name. */
+export const TRANSCRIPT_HINT: HoodHint = {
+  id: "transcript",
+  name: "Fiat–Shamir transcript",
+  text: "A running hash of everything the prover has sent; every challenge is read from it, so the prover cannot choose one.",
+};
+
+/** A transcript event's hint by its key, for an accepted event. */
+export function eventHint(key: string): HoodHint {
+  const fixed: Record<string, readonly [string, string]> = {
+    "tx-start": [
+      "Transcript start",
+      "The transcript starts from a hash of a fixed domain label, so its challenges belong to this protocol alone.",
+    ],
+    "tx-givens": [
+      "Givens absorbed",
+      "The public givens go into the transcript first, so every challenge after them depends on this board.",
+    ],
+    "tx-wallet": [
+      "Wallet absorbed",
+      "The solver's wallet goes in next, so another wallet replays different challenges and a copied proof fails.",
+    ],
+    "tx-trace-root": [
+      "Trace root absorbed",
+      "The trace's commitment goes in before α is drawn, so the trace is fixed before any challenge depends on it.",
+    ],
+    "tx-alpha": [
+      "Challenge α",
+      "Drawn from the transcript after the trace root; its powers weight the constraints in C so they cannot cancel.",
+    ],
+    "tx-quotient-root": [
+      "Quotient root absorbed",
+      "The quotient's commitment goes in before ζ is drawn, so the prover cannot shape it to pass at that point.",
+    ],
+    "tx-zeta": [
+      "Point ζ",
+      "Drawn after both roots, outside the trace domain and the coset; every committed polynomial is evaluated there.",
+    ],
+    "tx-ood": [
+      "Out-of-domain values absorbed",
+      "The values at ζ go in before λ is drawn, so they are fixed before the combination that tests them.",
+    ],
+    "tx-lambda": [
+      "Challenge λ",
+      "Its powers weight the openings' quotients in D, so one wrong value cannot be cancelled by another.",
+    ],
+    "tx-final": [
+      "Final layer absorbed",
+      "The last FRI values go in whole, which closes the folding before the grinding.",
+    ],
+    "tx-grind": [
+      "Grinding check",
+      "The hash of the transcript state and the nonce, which must start with the required zero bits.",
+    ],
+    "tx-nonce": [
+      "Nonce absorbed",
+      "The nonce goes in, so the query positions drawn next depend on the grinding work.",
+    ],
+  };
+  const known = fixed[key];
+  if (known) return { id: key, name: known[0], text: known[1] };
+  const root = /^tx-fri-root-(\d+)$/.exec(key);
+  if (root)
+    return {
+      id: key,
+      name: `FRI round ${root[1]} root absorbed`,
+      text: "This round's commitment goes in before its folding challenge is drawn.",
+    };
+  const beta = /^tx-beta-(\d+)$/.exec(key);
+  if (beta)
+    return {
+      id: key,
+      name: `Folding challenge β${subscriptOf(Number(beta[1]))}`,
+      text: "Drawn after the round's root; it folds each pair of the round's values into one value of the next round.",
+    };
+  const query = /^tx-q-(\d+)$/.exec(key);
+  if (query)
+    return {
+      id: key,
+      name: `Query position q${subscriptOf(Number(query[1]))}`,
+      text: "Drawn last, after the grinding, so the prover cannot know beforehand where it must open its commitments.",
+    };
+  return { id: key, name: "Transcript event", text: "One step of the transcript." };
+}
+
+/**
+ * The hints of a ribbon: the transcript, then each event it shows, with any
+ * extra links by event key. A refused draw says why it was drawn again.
+ */
+export function transcriptHints(
+  items: readonly RibbonItem[],
+  links: Readonly<Record<string, readonly string[]>> = {},
+): HoodHint[] {
+  const out: HoodHint[] = [];
+  if (items.length > 0) out.push(TRANSCRIPT_HINT);
+  for (const { event } of items) {
+    const key = eventKey(event);
+    let hint: HoodHint;
+    if (event.kind === "squeeze" && !event.accepted) {
+      const why = capital((event.note ?? "refused").replace(/; drawn again$/, ""));
+      hint = {
+        id: key,
+        name: `Refused draw of ${event.symbol ?? "a challenge"}`,
+        text: `${why}, so the transcript draws ${event.symbol ?? "it"} again.`,
+      };
+    } else hint = eventHint(key);
+    const extra = links[key];
+    out.push(extra ? { ...hint, links: [...(hint.links ?? []), ...extra] } : hint);
+  }
+  return out;
+}
+
 const RIBBON_CHIP = 62;
 /** Room for the word "transcript" at the ribbon's start. */
 const RIBBON_LABEL = 52;
@@ -691,14 +900,16 @@ export function TranscriptRibbon({
   const left = x + labelW;
   return (
     <g>
-      <path
-        d={`M${n2(left - 6)} ${y}H${n2(x + width)}`}
-        strokeWidth={1}
-        className="stroke-line-strong"
-      />
-      <Label x={x} y={y + 3} size={9} className="fill-ink-faint">
-        Transcript
-      </Label>
+      <Part hint="transcript" hit={{ x, y: y - 6, width: labelW, height: 12 }}>
+        <path
+          d={`M${n2(left - 6)} ${y}H${n2(x + width)}`}
+          strokeWidth={1}
+          className="stroke-line-strong"
+        />
+        <Label x={x} y={y + 3} size={9} className="fill-ink-faint">
+          Transcript
+        </Label>
+      </Part>
       {shown.map((item, k) => {
         const cx = left + k * (chipW + gap);
         const appear = appearing[from + k] ?? 0;
@@ -708,43 +919,44 @@ export function TranscriptRibbon({
         const dy = squeeze ? (1 - appear) * -8 : (1 - appear) * -10;
         const top = squeeze ? y + 6 : y - 5 - chipH;
         return (
-          <g
-            key={item.event.index}
-            opacity={item.own ? (appear < 1 ? n2(appear) : undefined) : 0.45}
-            transform={`translate(0 ${n2(dy)})`}
-          >
-            <path
-              d={squeeze ? `M${n2(cx + chipW / 2)} ${y}v5` : `M${n2(cx + chipW / 2)} ${y - 5}v5`}
-              strokeWidth={1}
-              className="stroke-line-strong"
-            />
-            <rect
-              x={n2(cx)}
-              y={n2(top)}
-              width={n2(chipW)}
-              height={n2(chipH)}
-              rx={4}
-              strokeWidth={1}
-              strokeDasharray={refused ? "2 2" : undefined}
-              className={
-                squeeze
-                  ? refused
-                    ? "fill-canvas stroke-line-strong"
-                    : `${STARK.fill} ${STARK.stroke}`
-                  : "fill-surface stroke-line-strong"
-              }
-            />
-            <text
-              x={n2(cx + chipW / 2)}
-              y={n2(top + chipH / 2)}
-              dy="0.35em"
-              textAnchor="middle"
-              fontSize={n2(fs)}
-              className={cn("font-mono", squeeze && !refused ? "fill-canvas" : "fill-ink-muted")}
+          <Part key={item.event.index} hint={eventKey(item.event)}>
+            <g
+              opacity={item.own ? (appear < 1 ? n2(appear) : undefined) : 0.45}
+              transform={`translate(0 ${n2(dy)})`}
             >
-              {ribbonText(item.event)}
-            </text>
-          </g>
+              <path
+                d={squeeze ? `M${n2(cx + chipW / 2)} ${y}v5` : `M${n2(cx + chipW / 2)} ${y - 5}v5`}
+                strokeWidth={1}
+                className="stroke-line-strong"
+              />
+              <rect
+                x={n2(cx)}
+                y={n2(top)}
+                width={n2(chipW)}
+                height={n2(chipH)}
+                rx={4}
+                strokeWidth={1}
+                strokeDasharray={refused ? "2 2" : undefined}
+                className={
+                  squeeze
+                    ? refused
+                      ? "fill-canvas stroke-line-strong"
+                      : `${STARK.fill} ${STARK.stroke}`
+                    : "fill-surface stroke-line-strong"
+                }
+              />
+              <text
+                x={n2(cx + chipW / 2)}
+                y={n2(top + chipH / 2)}
+                dy="0.35em"
+                textAnchor="middle"
+                fontSize={n2(fs)}
+                className={cn("font-mono", squeeze && !refused ? "fill-canvas" : "fill-ink-muted")}
+              >
+                {ribbonText(item.event)}
+              </text>
+            </g>
+          </Part>
         );
       })}
     </g>

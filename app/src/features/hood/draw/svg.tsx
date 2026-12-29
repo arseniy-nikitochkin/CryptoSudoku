@@ -11,6 +11,7 @@ import { symbolOf } from "../../../sudoku/format.ts";
 import { useDesign } from "../design-compare.ts";
 import type { HoodSystem } from "../model.ts";
 import { clamp01, n2 } from "./geometry.ts";
+import { describeWithHints, HintTable, type HoodHint, Part, useShownHint } from "./hints.tsx";
 import { textWidth } from "./measure.ts";
 
 /** The width of every drawing's view box; heights vary. */
@@ -28,6 +29,8 @@ export const TONE: Readonly<
       readonly bg: string;
       readonly bgSoft: string;
       readonly border: string;
+      /** A soft ring of the tone, for a hovered filled control. */
+      readonly ring: string;
     }
   >
 > = {
@@ -39,6 +42,7 @@ export const TONE: Readonly<
     bg: "bg-proof-groth16",
     bgSoft: "bg-proof-groth16-soft",
     border: "border-proof-groth16",
+    ring: "ring-proof-groth16/30",
   },
   plonk: {
     stroke: "stroke-proof-plonk",
@@ -48,6 +52,7 @@ export const TONE: Readonly<
     bg: "bg-proof-plonk",
     bgSoft: "bg-proof-plonk-soft",
     border: "border-proof-plonk",
+    ring: "ring-proof-plonk/30",
   },
   stark: {
     stroke: "stroke-proof-stark",
@@ -57,6 +62,7 @@ export const TONE: Readonly<
     bg: "bg-proof-stark",
     bgSoft: "bg-proof-stark-soft",
     border: "border-proof-stark",
+    ring: "ring-proof-stark/30",
   },
 };
 
@@ -122,15 +128,34 @@ export type HoodSvgProps = {
    * narrow drawing keeps its layout and only its text grows.
    */
   panels?: readonly HoodPanel[];
+  /**
+   * The parts that respond to the pointer and a tap, each named in a {@link Part}
+   * (draw/hints.tsx). Appended to the text equivalent, so a hint never says what
+   * a screen reader misses.
+   */
+  hints?: readonly HoodHint[];
   children: ReactNode;
 };
+
+/** A drawing without hints. */
+const NO_HINTS: readonly HoodHint[] = [];
 
 /** Gap between stacked panels, in view-box units. */
 const PANEL_GAP = 18;
 
 /** A stage drawing: an image named by its title and described by its text equivalent. */
-export function HoodSvg({ title, desc, height = 300, className, panels, children }: HoodSvgProps) {
+export function HoodSvg({
+  title,
+  desc,
+  height = 300,
+  className,
+  panels,
+  hints,
+  children,
+}: HoodSvgProps) {
   const id = useId();
+  const shown = useShownHint();
+  const hinting = shown !== null && (hints?.some((h) => h.id === shown) ?? false);
   const view = useContext(ViewContext);
   let body: ReactNode = children;
   let viewHeight = height;
@@ -164,11 +189,12 @@ export function HoodSvg({ title, desc, height = 300, className, panels, children
       viewBox={`0 0 ${VIEW_W} ${viewHeight}`}
       data-hood-drawing=""
       data-narrow={view.narrow ? "" : undefined}
+      data-hint-active={hinting ? "" : undefined}
       className={cn("block h-auto w-full select-none overflow-visible", className)}
     >
       <title id={`${id}-t`}>{title}</title>
-      <desc id={`${id}-d`}>{desc}</desc>
-      {body}
+      <desc id={`${id}-d`}>{describeWithHints(desc, hints)}</desc>
+      <HintTable hints={hints ?? NO_HINTS}>{body}</HintTable>
     </svg>
   );
 }
@@ -600,7 +626,8 @@ export type StatusListProps = {
   x: number;
   /** Baseline of the first row. */
   y: number;
-  items: ReadonlyArray<{ readonly mark: ListMark; readonly text: string }>;
+  /** Each row; a row with `hint` is a part that shows that hint (draw/hints.tsx). */
+  items: ReadonlyArray<{ readonly mark: ListMark; readonly text: string; readonly hint?: string }>;
   size?: number;
   anchor?: "start" | "middle";
   className?: string;
@@ -637,7 +664,12 @@ export function StatusList({
         const cx = left + s / 2;
         const cy = base - fs * 0.34;
         return (
-          <g key={item.text}>
+          <Part
+            key={item.text}
+            hint={item.hint}
+            shown={t > 0}
+            hit={{ x: left, y: base - fs, width: widest, height: pitch }}
+          >
             {item.mark === "done" ? (
               <CheckMark x={cx} y={cy} s={s} t={t} className="stroke-success" />
             ) : item.mark === "failed" ? (
@@ -658,7 +690,7 @@ export function StatusList({
             >
               {item.text}
             </text>
-          </g>
+          </Part>
         );
       })}
     </g>

@@ -4,6 +4,7 @@
  */
 
 import { Fragment, type ReactNode } from "react";
+import { Part } from "../../draw/hints.tsx";
 import type { MerkleTreeView } from "../merkle.ts";
 import { countIn, n2, span } from "./geometry.ts";
 import { Label, STARK, share } from "./kit.tsx";
@@ -29,10 +30,28 @@ export function levelY(layout: TreeLayout, level: number): number {
   return layout.leafY - level * layout.gap;
 }
 
+/** Tags the tree's parts come forward for (draw/hints.tsx): name them in a hint's links. */
+export const MERKLE_TAGS = {
+  /** Every leaf row. */
+  leaves: "merkle-leaves",
+  /** The row of `pathLeaf`. */
+  leaf: "merkle-leaf",
+  /** The nodes from `pathLeaf` up to the root, which a verifier recomputes. */
+  path: "merkle-path",
+  /** The siblings of those nodes: the authentication path the proof carries. */
+  siblings: "merkle-siblings",
+  /** Every node above the leaves' rows. */
+  nodes: "merkle-nodes",
+  /** The root node. */
+  root: "merkle-root-node",
+} as const;
+
 /**
  * The tree. `hash` goes from 0 to 1 across the levels, leaves first; levels
  * appear in turn. Short hex labels the narrow top levels. With `tree` null,
- * a tree of `leaves` leaves is drawn without values.
+ * a tree of `leaves` leaves is drawn without values. Its leaf rows, its nodes,
+ * and, with `pathLeaf`, that leaf's row, path and siblings are parts that come
+ * forward for the tags of {@link MERKLE_TAGS}, or show the hints named.
  */
 export function MerkleTreeFigure({
   layout,
@@ -41,6 +60,8 @@ export function MerkleTreeFigure({
   rows,
   hash,
   labelLevels = 3,
+  pathLeaf,
+  hints = {},
 }: {
   layout: TreeLayout;
   tree: MerkleTreeView | null;
@@ -50,18 +71,27 @@ export function MerkleTreeFigure({
   hash: number;
   /** How many levels under the root carry hex labels. */
   labelLevels?: number;
+  /** A leaf whose row, path and siblings are parts of their own. */
+  pathLeaf?: number;
+  /** Hints, by id, for the leaf rows, `pathLeaf`'s row, and the nodes above the rows. */
+  hints?: {
+    readonly leaves?: string | undefined;
+    readonly leaf?: string | undefined;
+    readonly nodes?: string | undefined;
+  };
 }) {
   const depth = Math.round(Math.log2(leaves));
   const pitch = (layout.x1 - layout.x0) / leaves;
   const cellW = Math.min(5, pitch - 1.6);
   const shownRows = countIn(rows, leaves, 0, 1);
   const parts: ReactNode[] = [];
+  const leafRow: ReactNode[] = [];
 
   // Leaf rows: one small cell per value, shaded by the value; then the salt.
   for (let j = 0; j < shownRows; j++) {
     const values = tree?.leaves[j]?.values ?? [128, 128, 128, 128];
     const x = nodeX(layout, leaves, 0, j) - cellW / 2;
-    parts.push(
+    (j === pathLeaf ? leafRow : parts).push(
       <g key={`row${j}`}>
         {values.map((v, k) => (
           <rect
@@ -86,16 +116,23 @@ export function MerkleTreeFigure({
     );
   }
 
+  const levels: ReactNode[] = [];
   for (let level = 0; level <= depth; level++) {
     const count = leaves >> level;
     const t = span(hash, level / (depth + 1), (level + 1) / (depth + 1));
     const shown = countIn(t, count, 0, 1);
     const y = levelY(layout, level);
     const labelled = level >= depth - labelLevels && level < depth;
+    const onPath = pathLeaf === undefined ? -1 : pathLeaf >> level;
+    const rest: ReactNode[] = [];
+    const path: ReactNode[] = [];
+    const sibling: ReactNode[] = [];
     for (let i = 0; i < shown; i++) {
       const x = nodeX(layout, leaves, level, i);
       const hex = tree?.levels[level]?.[i];
-      parts.push(
+      const bucket =
+        level === depth || i === onPath ? path : onPath >= 0 && i === (onPath ^ 1) ? sibling : rest;
+      bucket.push(
         <Fragment key={`n${level}-${i}`}>
           {level > 0 ? (
             <path
@@ -136,6 +173,52 @@ export function MerkleTreeFigure({
         </Fragment>,
       );
     }
+    const pathTags =
+      level === depth
+        ? [MERKLE_TAGS.nodes, MERKLE_TAGS.root, MERKLE_TAGS.path]
+        : [MERKLE_TAGS.nodes, MERKLE_TAGS.path];
+    levels.push(
+      <Fragment key={`l${level}`}>
+        {rest.length > 0 ? (
+          <Part hint={level > 0 ? hints.nodes : hints.leaves} tags={[MERKLE_TAGS.nodes]}>
+            {rest}
+          </Part>
+        ) : null}
+        {sibling.length > 0 ? (
+          <Part
+            hint={level > 0 ? hints.nodes : hints.leaves}
+            tags={[MERKLE_TAGS.nodes, MERKLE_TAGS.siblings]}
+          >
+            {sibling}
+          </Part>
+        ) : null}
+        {path.length > 0 ? (
+          <Part
+            hint={level > 0 || pathLeaf === undefined ? hints.nodes : hints.leaf}
+            tags={pathTags}
+          >
+            {path}
+          </Part>
+        ) : null}
+      </Fragment>,
+    );
   }
-  return <g>{parts}</g>;
+  const leafX = pathLeaf === undefined ? 0 : nodeX(layout, leaves, 0, pathLeaf);
+  return (
+    <g>
+      <Part hint={hints.leaves} tags={[MERKLE_TAGS.leaves]}>
+        {parts}
+      </Part>
+      {leafRow.length > 0 ? (
+        <Part
+          hint={hints.leaf}
+          tags={[MERKLE_TAGS.leaves, MERKLE_TAGS.leaf]}
+          hit={{ x: leafX - pitch / 2, y: layout.leafY - 4, width: pitch, height: 30 }}
+        >
+          {leafRow}
+        </Part>
+      ) : null}
+      {levels}
+    </g>
+  );
 }

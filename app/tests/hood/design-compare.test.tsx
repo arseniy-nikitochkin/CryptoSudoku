@@ -82,7 +82,8 @@ const follows = (a: Node, b: Node) =>
 const speed = () =>
   (fieldset().querySelector('button[aria-label^="Speed "]') ??
     fieldset().querySelector('[role="radiogroup"][aria-label="Speed"]')) as HTMLElement;
-const counter = () => fieldset().querySelector('[aria-hidden="true"].tabular') as HTMLElement;
+/** The view's name at the left of the bar (spec 8), the first thing in the playback fieldset. */
+const counter = () => fieldset().querySelector("[data-hood-bar-name]") as HTMLElement;
 const panel = () => document.querySelector("[data-design-compare]") as HTMLElement;
 async function choose(group: RegExp, name: string) {
   const g = within(panel()).getByRole("radiogroup", { name: group });
@@ -172,7 +173,7 @@ describe("the defaults", () => {
 });
 
 describe("the placement of the playback controls", () => {
-  it("centred: the counter, then the transport, then the speed control", async () => {
+  it("centred: the view's name, then the transport, then the speed control", async () => {
     await openLab();
     const restart = control("Restart") as HTMLElement;
     expect(fieldset().dataset.hoodControls).toBe("center");
@@ -191,13 +192,24 @@ describe("the placement of the playback controls", () => {
     expect(follows(control("Next stage") as HTMLElement, speed())).toBe(true);
   });
 
-  it("after the speed control: the counter, the speed control, then the transport", async () => {
+  it("after the speed control: the speed control, the stage control, then restart, previous, play, next (spec 8)", async () => {
+    setReducedMotion(false);
     await openLab();
     await choose(/Playback controls/, "After speed");
     expect(fieldset().dataset.hoodControls).toBe("right-after-speed");
-    const restart = control("Restart") as HTMLElement;
+    const stage = document.querySelector<HTMLElement>("[data-hood-stage-control]") as HTMLElement;
+    const order = [
+      speed(),
+      stage,
+      control("Restart") as HTMLElement,
+      control("Previous stage") as HTMLElement,
+      (control("Pause") ?? control("Play")) as HTMLElement,
+      control("Next stage") as HTMLElement,
+    ];
+    expect(counter()).not.toBeNull();
     expect(follows(counter(), speed())).toBe(true);
-    expect(follows(speed(), restart)).toBe(true);
+    for (let i = 0; i + 1 < order.length; i++)
+      expect(follows(order[i] as HTMLElement, order[i + 1] as HTMLElement), `step ${i}`).toBe(true);
   });
 
   it("the stage control, play and the steps move with the controls: all stay together", async () => {
@@ -218,6 +230,7 @@ describe("the placement of the playback controls", () => {
   });
 
   it("a live run's view, after the run, follows the choice too", async () => {
+    setReducedMotion(false);
     setDesign({ controls: "right-after-speed" });
     fakeFrames();
     render(<LiveTheatre op={lastProveOp(good.events)} board={good.board} />);
@@ -226,7 +239,9 @@ describe("the placement of the playback controls", () => {
         throw new Error("no controls");
     });
     expect(fieldset().dataset.hoodControls).toBe("right-after-speed");
-    expect(follows(speed(), control("Restart") as HTMLElement)).toBe(true);
+    const stage = document.querySelector<HTMLElement>("[data-hood-stage-control]") as HTMLElement;
+    expect(follows(speed(), stage)).toBe(true);
+    expect(follows(stage, control("Restart") as HTMLElement)).toBe(true);
   });
 });
 

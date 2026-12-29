@@ -108,7 +108,7 @@ export function SegmentedControl<T extends string>({
                 ? "cursor-not-allowed text-ink-faint"
                 : isSelected
                   ? "cursor-default text-ink"
-                  : "cursor-pointer text-ink-muted hover:text-ink",
+                  : "cursor-pointer text-ink-muted hover:bg-hover hover:text-ink",
             )}
           >
             <input

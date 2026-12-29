@@ -5,6 +5,7 @@
  */
 
 import { formatInteger } from "../../../../lib/format.ts";
+import { type HoodHint, Part } from "../../draw/hints.tsx";
 import {
   type ProofAnatomy,
   type ProofSegment,
@@ -67,6 +68,88 @@ const SHORT: Record<string, string> = {
   nonce: "Nonce",
 };
 
+/** The hint id of a proof part, shared by the upload's drawing of the same bytes. */
+export const partHint = (part: ProofSegment["part"]) => `part-${part}`;
+
+/** Hints of the proof's parts, by part: what each holds and why the verifier needs it. */
+export const PART_HINTS: readonly HoodHint[] = [
+  {
+    id: partHint("commitments"),
+    name: "Trace and quotient commitments",
+    text: "The two Merkle roots, from which the verifier replays the transcript and against which it checks every opened row.",
+  },
+  {
+    id: partHint("evaluations"),
+    name: "Out-of-domain evaluations",
+    text: "The committed polynomials' values at ζ and its shifts, for the check C(ζ) = Q(ζ)·(ζ¹⁶ − 1).",
+  },
+  {
+    id: partHint("fri-roots"),
+    name: "FRI round commitments",
+    text: "One Merkle root per folding round, each fixing its layer before that round's β is drawn.",
+  },
+  {
+    id: partHint("final-polynomial"),
+    name: "Final polynomial",
+    text: "The last FRI layer, sent whole so that the verifier can check it is a constant.",
+  },
+  {
+    id: partHint("nonce"),
+    name: "Grinding nonce",
+    text: "The nonce whose hash meets the zero-bit target; the verifier checks it with one hash.",
+  },
+  {
+    id: partHint("query-openings"),
+    name: "Query openings",
+    text: "At each query, the trace row, the quotient row and a pair per FRI round, with their salts and Merkle paths.",
+    links: ["kind-values", "kind-salts", "kind-paths"],
+  },
+];
+
+/** The anatomy's hints: the bar, each part, the query boundaries, the header and the openings' kinds. */
+function anatomyHints(placeholder: boolean): HoodHint[] {
+  return [
+    {
+      id: "bar",
+      name: placeholder ? "The stub's proof" : "The proof",
+      text: placeholder
+        ? "The stub's random placeholder bytes, drawn with the toy proof's parts scaled to that size: not a measurement."
+        : "Every byte of the toy proof in order, computed with toy parameters and coloured by part.",
+    },
+    ...PART_HINTS,
+    {
+      id: "query-bounds",
+      name: "Query boundaries",
+      text: "Where each query's openings start; every query carries the same kinds of openings.",
+      links: [partHint("query-openings")],
+    },
+    {
+      id: "header",
+      name: "Header, magnified",
+      text: "The proof's first bytes, before the openings: the roots, the out-of-domain values, the final layer and the nonce.",
+      links: (
+        ["commitments", "evaluations", "fri-roots", "final-polynomial", "nonce"] as const
+      ).map(partHint),
+    },
+    {
+      id: "kind-values",
+      name: "Opened values",
+      text: "The rows and FRI pairs from which the verifier recomputes the leaves' hashes, D(x) and the folds.",
+    },
+    {
+      id: "kind-salts",
+      name: "Salts",
+      text: "Each opened leaf's salt, needed to recompute its hash; it stands in for the hiding mode's randomness.",
+    },
+    {
+      id: "kind-paths",
+      name: "Merkle paths",
+      text: "The sibling hashes from each opened leaf up to its root: most of a STARK proof's bytes.",
+      links: [partHint("query-openings")],
+    },
+  ];
+}
+
 export function describeAnatomy(props: StarkDrawingProps): string {
   const a = anatomyFor(props);
   if (!a) return "Not reached: the prover made no proof.";
@@ -122,31 +205,34 @@ export function AnatomyDrawing(props: StarkDrawingProps) {
       </Eyebrow>
       {!quiet ? (
         <g>
-          <Label x={right} y={BAR_Y - 8} size={10} anchor="end" className="fill-ink-muted" mono>
-            {`${formatInteger(shownBytes)} B`}
-          </Label>
-          <Label x={X0} y={BAR_Y - 8} size={9.5} className="fill-ink-faint">
-            {a.placeholder
-              ? narrow
-                ? "Parts scaled, not measured"
-                : "The toy proof's parts, scaled: not a measurement"
-              : "Every byte, in order"}
-          </Label>
-          <rect x={X0} y={BAR_Y} width={W} height={BAR_H} rx={3} className="fill-sunken" />
+          <Part hint="bar">
+            <Label x={right} y={BAR_Y - 8} size={10} anchor="end" className="fill-ink-muted" mono>
+              {`${formatInteger(shownBytes)} B`}
+            </Label>
+            <Label x={X0} y={BAR_Y - 8} size={9.5} className="fill-ink-faint">
+              {a.placeholder
+                ? narrow
+                  ? "Parts scaled, not measured"
+                  : "The toy proof's parts, scaled: not a measurement"
+                : "Every byte, in order"}
+            </Label>
+            <rect x={X0} y={BAR_Y} width={W} height={BAR_H} rx={3} className="fill-sunken" />
+          </Part>
           {a.segments.map((s) => {
             if (xOf(s.offset) - X0 > fill * W) return null;
             const right = Math.min(xOf(s.offset + s.length), X0 + fill * W);
             const look = segmentClass(s);
             return (
-              <rect
-                key={s.key}
-                x={n2(xOf(s.offset))}
-                y={BAR_Y}
-                width={n2(Math.max(0.4, right - xOf(s.offset)))}
-                height={BAR_H}
-                opacity={look.opacity}
-                className={look.className}
-              />
+              <Part key={s.key} hint={partHint(s.part)}>
+                <rect
+                  x={n2(xOf(s.offset))}
+                  y={BAR_Y}
+                  width={n2(Math.max(0.4, right - xOf(s.offset)))}
+                  height={BAR_H}
+                  opacity={look.opacity}
+                  className={look.className}
+                />
+              </Part>
             );
           })}
           {/* Query boundaries. */}
@@ -154,7 +240,7 @@ export function AnatomyDrawing(props: StarkDrawingProps) {
             const first = a.segments.find((s) => s.query === q);
             if (!first || xOf(first.offset) - X0 > fill * W) return null;
             return (
-              <g key={`q${q}`}>
+              <Part key={`q${q}`} hint="query-bounds">
                 <path
                   d={`M${n2(xOf(first.offset))} ${BAR_Y - 3}V${BAR_Y + BAR_H + 3}`}
                   strokeWidth={1}
@@ -169,30 +255,32 @@ export function AnatomyDrawing(props: StarkDrawingProps) {
                 >
                   {`q${["₀", "₁", "₂", "₃"][q]}`}
                 </Label>
-              </g>
+              </Part>
             );
           })}
 
           {/* The header, magnified. */}
           {zoom > 0 ? (
             <g opacity={zoom < 1 ? n2(zoom) : undefined}>
-              <path
-                d={`M${X0} ${BAR_Y + BAR_H}L${X0} ${ZOOM_Y}M${n2(xOf(headerBytes))} ${BAR_Y + BAR_H}L${right} ${ZOOM_Y}`}
-                strokeWidth={0.8}
-                strokeDasharray="2 3"
-                className="stroke-line-strong"
-              />
-              <Label x={X0} y={ZOOM_Y - 8} size={9.5} className="fill-ink-faint">
-                {narrow
-                  ? `The first ${formatInteger(headerBytes)} B, magnified`
-                  : `The first ${formatInteger(headerBytes)} B, magnified: roots, out-of-domain values, final layer, nonce`}
-              </Label>
+              <Part hint="header">
+                <path
+                  d={`M${X0} ${BAR_Y + BAR_H}L${X0} ${ZOOM_Y}M${n2(xOf(headerBytes))} ${BAR_Y + BAR_H}L${right} ${ZOOM_Y}`}
+                  strokeWidth={0.8}
+                  strokeDasharray="2 3"
+                  className="stroke-line-strong"
+                />
+                <Label x={X0} y={ZOOM_Y - 8} size={9.5} className="fill-ink-faint">
+                  {narrow
+                    ? `The first ${formatInteger(headerBytes)} B, magnified`
+                    : `The first ${formatInteger(headerBytes)} B, magnified: roots, out-of-domain values, final layer, nonce`}
+                </Label>
+              </Part>
               {header.map((s) => {
                 const look = segmentClass(s);
                 const x = zoomX(s.offset);
                 const w = zoomX(s.offset + s.length) - x;
                 return (
-                  <g key={`z${s.key}`}>
+                  <Part key={`z${s.key}`} hint={partHint(s.part)}>
                     <rect
                       x={n2(x)}
                       y={ZOOM_Y}
@@ -226,7 +314,7 @@ export function AnatomyDrawing(props: StarkDrawingProps) {
                         </Label>
                       </>
                     ) : null}
-                  </g>
+                  </Part>
                 );
               })}
               {(() => {
@@ -239,7 +327,7 @@ export function AnatomyDrawing(props: StarkDrawingProps) {
                 const last = small[small.length - 1] as ProofSegment;
                 const xEnd = zoomX(last.offset + last.length);
                 return (
-                  <g>
+                  <Part tags={small.map((s) => partHint(s.part))}>
                     <path
                       d={`M${n2(xEnd - 6)} ${ZOOM_Y + ZOOM_H + 2}V${ZOOM_Y + ZOOM_H + 26}`}
                       strokeWidth={0.8}
@@ -269,7 +357,7 @@ export function AnatomyDrawing(props: StarkDrawingProps) {
                         {small.map((s) => `${SHORT[s.key] ?? s.label} ${s.length} B`).join(" · ")}
                       </Label>
                     )}
-                  </g>
+                  </Part>
                 );
               })()}
             </g>
@@ -278,12 +366,14 @@ export function AnatomyDrawing(props: StarkDrawingProps) {
           {/* Inside the query openings. */}
           {inside > 0 ? (
             <g opacity={inside < 1 ? n2(inside) : undefined}>
-              <Label x={X0} y={214 + smallExtra} size={10.5} className="fill-ink">
-                {`Query openings · ${formatInteger(queryBytes)} B, ${Math.round((queryBytes / total) * 100)}%`}
-              </Label>
-              <Para x={X0} y={229 + smallExtra} width={W} size={9.5}>
-                {OPENINGS_CAPTION}
-              </Para>
+              <Part hint={partHint("query-openings")}>
+                <Label x={X0} y={214 + smallExtra} size={10.5} className="fill-ink">
+                  {`Query openings · ${formatInteger(queryBytes)} B, ${Math.round((queryBytes / total) * 100)}%`}
+                </Label>
+                <Para x={X0} y={229 + smallExtra} width={W} size={9.5}>
+                  {OPENINGS_CAPTION}
+                </Para>
+              </Part>
               {(() => {
                 const [values = 0, salts = 0, paths = 0] = kinds
                   ? [kinds.values, kinds.salts, kinds.paths]
@@ -315,7 +405,7 @@ export function AnatomyDrawing(props: StarkDrawingProps) {
                   const at = x;
                   x += (part.bytes / sum) * W;
                   return (
-                    <g key={part.key}>
+                    <Part key={part.key} hint={`kind-${part.key}`}>
                       <rect
                         x={n2(at)}
                         y={240 + dy}
@@ -335,7 +425,7 @@ export function AnatomyDrawing(props: StarkDrawingProps) {
                       >
                         {`${part.label} ${formatInteger(part.bytes)} B`}
                       </Label>
-                    </g>
+                    </Part>
                   );
                 });
               })()}
@@ -367,6 +457,7 @@ export function AnatomyDrawing(props: StarkDrawingProps) {
       title={STARK_TITLES.proof}
       desc={describeAnatomy(props)}
       mode={mode}
+      hints={anatomyHints(a.placeholder)}
       tag={a.placeholder ? "Placeholder proportions" : undefined}
       reason="Not reached: the prover made no proof."
       height={300 + dy}

@@ -12,6 +12,7 @@
 import { MAX_TRANSACTION_SIZE } from "../../../chain/program.ts";
 import { formatInteger } from "../../../lib/format.ts";
 import { easeOut, n2, span, stagger } from "../draw/geometry.ts";
+import { type HoodHint, Part } from "../draw/hints.tsx";
 import { Eyebrow, HoodSvg, Label, TONE, useTextSize } from "../draw/svg.tsx";
 import type { DrawingProps, HoodContext, HoodStage } from "../model.ts";
 
@@ -86,7 +87,11 @@ function DeliveryDrawing({
     segments.reduce((a, s, i) => a + s.bytes * easeOut(stagger(p, i, n, 0.08, 0.72, 0.35)), 0),
   );
   return (
-    <HoodSvg title="Inline delivery" desc={deliveryDescribe(ctx, proofSize)}>
+    <HoodSvg
+      title="Inline delivery"
+      desc={deliveryDescribe(ctx, proofSize)}
+      hints={deliveryHints(ctx, segments, limit)}
+    >
       <Eyebrow x={x0} y={46}>
         One transaction
       </Eyebrow>
@@ -94,16 +99,18 @@ function DeliveryDrawing({
         The proof travels next to the accounts
       </Label>
       {/* The limit: the whole bar is 1,232 bytes. */}
-      <rect
-        x={x0}
-        y={barY}
-        width={width}
-        height={barH}
-        rx={8}
-        strokeWidth={1}
-        strokeDasharray="3 4"
-        className="fill-none stroke-line-strong"
-      />
+      <Part hint="limit">
+        <rect
+          x={x0}
+          y={barY}
+          width={width}
+          height={barH}
+          rx={8}
+          strokeWidth={1}
+          strokeDasharray="3 4"
+          className="fill-none stroke-line-strong"
+        />
+      </Part>
       {segments.map((s, i) => {
         const t = easeOut(stagger(p, i, n, 0.08, 0.72, 0.35));
         const w = s.bytes * k;
@@ -113,93 +120,196 @@ function DeliveryDrawing({
         if (t <= 0) return null;
         // The proof slides in from the left; the other parts fill in place.
         const dx = proof ? -(1 - t) * 60 : 0;
+        // A part a few bytes wide gets a box wide enough to point at.
+        const hitW = Math.max(w, SEGMENT_HIT);
         return (
-          <g key={s.key} opacity={n2(proof ? t : Math.min(1, t * 1.4))}>
-            <rect
-              x={n2(x + dx + 0.75)}
-              y={barY + 0.75}
-              width={n2(Math.max(1, w * (proof ? 1 : t) - 1.5))}
-              height={barH - 1.5}
-              rx={i === 0 ? 7 : 2}
-              className={proof ? tone.fill : i % 2 === 0 ? "fill-line-strong" : "fill-line"}
-            />
-            {proof ? (
-              <Label
-                x={x + dx + w / 2}
-                y={barY + barH / 2 + 4}
-                size={12}
-                anchor="middle"
-                className="fill-canvas font-medium"
-                mono
-              >
-                {`${formatInteger(s.bytes)} B`}
-              </Label>
-            ) : null}
-          </g>
+          <Part
+            key={s.key}
+            hint={s.key}
+            hit={
+              w < SEGMENT_HIT
+                ? { x: x + w / 2 - hitW / 2, y: barY - 4, width: hitW, height: barH + 8 }
+                : undefined
+            }
+          >
+            <g opacity={n2(proof ? t : Math.min(1, t * 1.4))}>
+              <rect
+                x={n2(x + dx + 0.75)}
+                y={barY + 0.75}
+                width={n2(Math.max(1, w * (proof ? 1 : t) - 1.5))}
+                height={barH - 1.5}
+                rx={i === 0 ? 7 : 2}
+                className={proof ? tone.fill : i % 2 === 0 ? "fill-line-strong" : "fill-line"}
+              />
+              {proof ? (
+                <Label
+                  x={x + dx + w / 2}
+                  y={barY + barH / 2 + 4}
+                  size={12}
+                  anchor="middle"
+                  className="fill-canvas font-medium"
+                  mono
+                >
+                  {`${formatInteger(s.bytes)} B`}
+                </Label>
+              ) : null}
+            </g>
+          </Part>
         );
       })}
       {/* Labels above: the overhead and the proof. */}
-      <Label x={x0} y={barY - 12} size={11} className="fill-ink-faint" opacity={span(p, 0.1, 0.3)}>
-        Signature, accounts, blockhash, instructions
-      </Label>
-      <Label
-        x={x0 + (size - proofBytes) * k}
-        y={barY + barH + 22}
-        size={11}
-        className="fill-ink-muted"
-        opacity={span(p, 0.6, 0.8)}
-      >
-        Proof
-      </Label>
-      {/* The limit marker. */}
-      <path
-        d={`M${x0 + width} ${barY - 10}V${barY + barH + 10}`}
-        strokeWidth={1.2}
-        className="stroke-ink-faint"
-      />
-      <Label
-        x={x0 + width}
-        y={barY + barH + 22}
-        size={11}
-        anchor="end"
-        className="fill-ink-faint"
-        mono
-      >
-        {formatInteger(limit)} B limit
-      </Label>
-      {/* The count. */}
-      <text x={x0} y={232}>
-        <tspan fontSize={30} className="fill-ink font-light font-mono tabular-nums">
-          {formatInteger(counted)}
-        </tspan>
-        <tspan dx={8} fontSize={n2(unitSize)} className="fill-ink-muted font-sans">
-          {`of ${formatInteger(limit)} bytes`}
-        </tspan>
-      </text>
-      <Label
-        x={x0}
-        y={258}
-        size={12}
-        className={size <= limit ? "fill-success" : "fill-danger"}
-        opacity={span(p, 0.78, 0.92)}
-      >
-        {size <= limit
-          ? `Fits one transaction, with ${formatInteger(limit - size)} bytes to spare.`
-          : `Over the limit by ${formatInteger(size - limit)} bytes.`}
-      </Label>
-      <g opacity={n2(span(p, 0.86, 1))}>
-        <path
-          d={`M${x0 + width - 92} 226H${x0 + width - 8}M${x0 + width - 16} 220l8 6-8 6`}
-          strokeWidth={1.3}
-          fill="none"
-          className={tone.stroke}
-        />
-        <Label x={x0 + width} y={252} size={11} anchor="end" className="fill-ink-muted" minor>
-          Sent to the program
+      <Part hint="overhead" shown={span(p, 0.1, 0.3) > 0}>
+        <Label
+          x={x0}
+          y={barY - 12}
+          size={11}
+          className="fill-ink-faint"
+          opacity={span(p, 0.1, 0.3)}
+        >
+          Signature, accounts, blockhash, instructions
         </Label>
-      </g>
+      </Part>
+      <Part hint="proof" shown={span(p, 0.6, 0.8) > 0}>
+        <Label
+          x={x0 + (size - proofBytes) * k}
+          y={barY + barH + 22}
+          size={11}
+          className="fill-ink-muted"
+          opacity={span(p, 0.6, 0.8)}
+        >
+          Proof
+        </Label>
+      </Part>
+      {/* The limit marker. */}
+      <Part hint="limit" hit={{ x: x0 + width - 6, y: barY - 12, width: 12, height: barH + 24 }}>
+        <path
+          d={`M${x0 + width} ${barY - 10}V${barY + barH + 10}`}
+          strokeWidth={1.2}
+          className="stroke-ink-faint"
+        />
+        <Label
+          x={x0 + width}
+          y={barY + barH + 22}
+          size={11}
+          anchor="end"
+          className="fill-ink-faint"
+          mono
+        >
+          {formatInteger(limit)} B limit
+        </Label>
+      </Part>
+      {/* The count. */}
+      <Part hint="total">
+        <text x={x0} y={232}>
+          <tspan fontSize={30} className="fill-ink font-light font-mono tabular-nums">
+            {formatInteger(counted)}
+          </tspan>
+          <tspan dx={8} fontSize={n2(unitSize)} className="fill-ink-muted font-sans">
+            {`of ${formatInteger(limit)} bytes`}
+          </tspan>
+        </text>
+        <Label
+          x={x0}
+          y={258}
+          size={12}
+          className={size <= limit ? "fill-success" : "fill-danger"}
+          opacity={span(p, 0.78, 0.92)}
+        >
+          {size <= limit
+            ? `Fits one transaction, with ${formatInteger(limit - size)} bytes to spare.`
+            : `Over the limit by ${formatInteger(size - limit)} bytes.`}
+        </Label>
+      </Part>
+      <Part
+        hint="send"
+        shown={span(p, 0.86, 1) > 0}
+        hit={{ x: x0 + width - 96, y: 212, width: 100, height: 46 }}
+      >
+        <g opacity={n2(span(p, 0.86, 1))}>
+          <path
+            d={`M${x0 + width - 92} 226H${x0 + width - 8}M${x0 + width - 16} 220l8 6-8 6`}
+            strokeWidth={1.3}
+            fill="none"
+            className={tone.stroke}
+          />
+          <Label x={x0 + width} y={252} size={11} anchor="end" className="fill-ink-muted" minor>
+            Sent to the program
+          </Label>
+        </g>
+      </Part>
     </HoodSvg>
   );
+}
+
+/** The narrowest box, in view-box units, a part of the bar responds in. */
+const SEGMENT_HIT = 8;
+
+/** What each part of the transaction is for: the same words for every track and every run. */
+const SEGMENT_HINTS: Readonly<Record<TxSegment["key"], { name: string; text: string }>> = {
+  signature: {
+    name: "Signature",
+    text: "The solver's signature over the transaction; the program takes the solver's wallet from this signer.",
+  },
+  header: {
+    name: "Header",
+    text: "The message header: how many of the accounts sign, and how many are only read.",
+  },
+  accounts: {
+    name: "Account keys",
+    text: "The address of every account the transaction reads or writes, such as the bounty and the solver.",
+  },
+  blockhash: {
+    name: "Recent blockhash",
+    text: "A recent block's hash: the transaction expires shortly after it, so it cannot be replayed later.",
+  },
+  budget: {
+    name: "Compute budget",
+    text: "Instructions that set how much compute the transaction may use and the fee it offers per unit.",
+  },
+  instruction: {
+    name: "Submit instruction",
+    text: "The call to the program: the accounts it uses, the scheme id and the proof's length, then the proof.",
+  },
+  proof: {
+    name: "Proof",
+    text: "The proof's bytes, carried in the same transaction that verifies them, records the winner and pays.",
+  },
+};
+
+function deliveryHints(
+  ctx: HoodContext<unknown>,
+  segments: readonly TxSegment[],
+  limit: number,
+): readonly HoodHint[] {
+  const overhead = segments.filter((s) => s.key !== "proof").map((s) => s.key);
+  return [
+    ...segments.map((s) => ({ id: s.key, ...SEGMENT_HINTS[s.key] })),
+    {
+      id: "overhead",
+      name: "Everything but the proof",
+      text: "What any transaction carries: signature, accounts, blockhash and instructions, which the proof must fit beside.",
+      links: overhead,
+    },
+    {
+      id: "limit",
+      name: "Transaction limit",
+      text: `A transaction holds at most ${formatInteger(limit)} bytes (spec 15.1), so the proof and everything else must fit within it.`,
+      links: ["total"],
+    },
+    {
+      id: "total",
+      name: "Transaction size",
+      text: ctx.live?.txBytes
+        ? "The simulated transaction's size with the stub's proof, both placeholders, measured against the limit."
+        : "The parts added up, from an illustrative layout, a placeholder: phase 2 has not designed the submit instruction.",
+      links: ["limit"],
+    },
+    {
+      id: "send",
+      name: "Sent to the program",
+      text: "One transaction, all or nothing: if the proof fails, nothing is recorded and no prize is paid.",
+    },
+  ];
 }
 
 function deliveryDescribe(ctx: HoodContext<unknown>, proofSize: ProofSizeOf): string {

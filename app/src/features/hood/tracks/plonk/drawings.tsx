@@ -8,6 +8,10 @@
  * Wide, the prover's rounds put the Fiat–Shamir transcript in a column on
  * the right. Narrow, the drawing stacks into panels and the transcript
  * becomes a strip under the round.
+ *
+ * Each drawing names its parts in a table of hints (draw/hints.tsx), built
+ * from the context alone so the text equivalent does not change as the
+ * drawing plays. Parts are siblings, never nested, so a faded part fades once.
  */
 
 import type { ReactNode } from "react";
@@ -24,6 +28,7 @@ import {
   span,
   stagger,
 } from "../../draw/geometry.ts";
+import { type HoodHint, Part } from "../../draw/hints.tsx";
 import { textWidth } from "../../draw/measure.ts";
 import {
   CheckMark,
@@ -86,6 +91,87 @@ const ROWS: readonly { absorbs: string; short: string; draws: readonly Challenge
   { absorbs: "[W_ζ] [W_ζω]", short: "[W_ζ] [W_ζω]", draws: ["u"] },
 ];
 
+/** The hint of a transcript row: the first is the transcript's own, the others `tx-1` to `tx-5`. */
+const rowHint = (row: number) => (row === 0 ? "transcript" : `tx-${row}`);
+
+/** What each row after the first holds and draws, in the hints. */
+const ROW_HINTS: readonly { name: string; text: string }[] = [
+  {
+    name: "Fiat–Shamir transcript",
+    text: "A running hash of the key, the public inputs and every round's output; challenges are read from it, not chosen by the prover.",
+  },
+  {
+    name: "[a] [b] [c] in, β and γ out",
+    text: "The wire commitments are hashed in, then β and γ are read out, once the prover is bound to its wires.",
+  },
+  {
+    name: "[z] in, α out",
+    text: "The grand product's commitment is hashed in, then α is read out, so α is fixed only once z is.",
+  },
+  {
+    name: "Quotient in, ζ out",
+    text: "The three parts of t are hashed in, then ζ is read out, so the prover cannot aim t at a chosen point.",
+  },
+  {
+    name: "Evaluations in, v out",
+    text: "The six evaluations are hashed in, then v is read out to fold the openings at ζ together.",
+  },
+  {
+    name: "Opening proofs in",
+    text: "[W_ζ] and [W_ζω] are hashed in last; the prover draws nothing more, and the verifier draws u from them.",
+  },
+];
+
+/** What each challenge the prover draws is for. */
+const CHALLENGE_HINTS: Readonly<
+  Record<Exclude<ChallengeName, "u">, { name: string; text: string }>
+> = {
+  beta: {
+    name: "Challenge β",
+    text: "A random number from the hash; in the grand product it ties each wire's value to its position, w + β·id + γ.",
+  },
+  gamma: {
+    name: "Challenge γ",
+    text: "A random shift from the hash; with β it lets z come back to 1 only if every copy constraint holds.",
+  },
+  alpha: {
+    name: "Challenge α",
+    text: "A random weight; it adds the permutation check to the gate check, so a failure in one cannot cancel the other.",
+  },
+  zeta: {
+    name: "Challenge ζ",
+    text: "A random point from the hash; every polynomial is opened there, and a false identity holds there only by rare chance.",
+  },
+  v: {
+    name: "Challenge v",
+    text: "A random number from the hash; its powers fold the polynomials opened at ζ into one opening proof.",
+  },
+};
+
+/**
+ * The transcript's hints in a prover round: the transcript, each row up to
+ * the round's, and the challenges the round draws. The round's row is linked
+ * to `commit`, the part of the round's drawing it absorbs.
+ */
+function transcriptHints(round: number, commit: string): HoodHint[] {
+  const draws = (ROWS[round]?.draws ?? []).filter(
+    (n): n is Exclude<ChallengeName, "u"> => n !== "u",
+  );
+  const out: HoodHint[] = [];
+  for (let k = 0; k <= round; k++) {
+    const words = ROW_HINTS[k];
+    if (!words) continue;
+    out.push({
+      id: rowHint(k),
+      ...words,
+      ...(k === round && k > 0 ? { links: [commit, ...draws.map((n) => `ch-${n}`)] } : {}),
+    });
+  }
+  for (const n of draws)
+    out.push({ id: `ch-${n}`, ...CHALLENGE_HINTS[n], links: [rowHint(round), commit] });
+  return out;
+}
+
 /** Where the transcript column sits, wide. */
 const TX = { x0: 320, y0: 20, row: 40 };
 
@@ -138,12 +224,14 @@ function TranscriptColumn({
     TX.x0 + 16 + textWidth(text, rowSize, { mono: true }) <= VIEW_W - 4;
   return (
     <g>
-      <Eyebrow x={TX.x0} y={TX.y0}>
-        Transcript
-      </Eyebrow>
-      <Label x={TX.x0 + 148} y={hashY} size={9.5} anchor="end" className="fill-ink-faint" mono>
-        Toy SHA-256
-      </Label>
+      <Part hint="transcript">
+        <Eyebrow x={TX.x0} y={TX.y0}>
+          Transcript
+        </Eyebrow>
+        <Label x={TX.x0 + 148} y={hashY} size={9.5} anchor="end" className="fill-ink-faint" mono>
+          Toy SHA-256
+        </Label>
+      </Part>
       <path
         d={`M${TX.x0 + 5} ${TX.y0 + 14}V${last}`}
         strokeWidth={1}
@@ -157,71 +245,89 @@ function TranscriptColumn({
         const hashing = active && hash > 0 && hash < 1;
         const chips = done ? 1 : active ? drawn : 0;
         const proverU = prover && row.draws.includes("u");
+        // Rows after the round's hold nothing yet: they only fade.
+        const hint = i <= round ? rowHint(i) : undefined;
         return (
           <g key={row.absorbs}>
-            {hashing ? (
-              <g className="hood-spin-slow">
-                <circle
-                  cx={TX.x0 + 5}
-                  cy={y}
-                  r={8}
-                  fill="none"
-                  strokeWidth={1.2}
-                  strokeDasharray="3 3"
-                  className={tone.stroke}
-                />
-              </g>
-            ) : null}
-            <circle
-              cx={TX.x0 + 5}
-              cy={y}
-              r={3.5}
-              strokeWidth={1}
-              className={
-                active
-                  ? `${tone.fill} ${tone.stroke}`
-                  : done
-                    ? "fill-ink-faint stroke-ink-faint"
-                    : "fill-surface stroke-line-strong"
-              }
-            />
-            <Label
-              x={TX.x0 + 16}
-              y={y + 4}
-              size={10}
-              className={active ? "fill-ink" : "fill-ink-muted"}
-              opacity={shown}
-              mono
+            <Part
+              hint={hint}
+              shown={shown > 0}
+              hit={{ x: TX.x0 - 4, y: y - 9, width: VIEW_W - TX.x0, height: proverU ? 36 : 17 }}
             >
-              {absorbFits(row.absorbs) ? row.absorbs : row.short}
-            </Label>
-            {proverU ? (
+              {hashing ? (
+                <g className="hood-spin-slow">
+                  <circle
+                    cx={TX.x0 + 5}
+                    cy={y}
+                    r={8}
+                    fill="none"
+                    strokeWidth={1.2}
+                    strokeDasharray="3 3"
+                    className={tone.stroke}
+                  />
+                </g>
+              ) : null}
+              <circle
+                cx={TX.x0 + 5}
+                cy={y}
+                r={3.5}
+                strokeWidth={1}
+                className={
+                  active
+                    ? `${tone.fill} ${tone.stroke}`
+                    : done
+                      ? "fill-ink-faint stroke-ink-faint"
+                      : "fill-surface stroke-line-strong"
+                }
+              />
               <Label
                 x={TX.x0 + 16}
-                y={y + 22}
-                size={9.5}
-                className="fill-ink-faint"
+                y={y + 4}
+                size={10}
+                className={active ? "fill-ink" : "fill-ink-muted"}
                 opacity={shown}
+                mono
               >
-                u: drawn by the verifier
+                {absorbFits(row.absorbs) ? row.absorbs : row.short}
               </Label>
-            ) : (
-              row.draws.map((name, k) => (
-                <Chip
-                  key={name}
-                  x={TX.x0 + 16 + k * 68}
-                  y={y + 10}
-                  w={62}
-                  h={17}
-                  fontSize={9.5}
-                  opacity={chips}
-                  box={active ? `${tone.soft} ${tone.stroke}` : "fill-surface stroke-line-strong"}
-                  text="fill-ink"
+              {proverU ? (
+                <Label
+                  x={TX.x0 + 16}
+                  y={y + 22}
+                  size={9.5}
+                  className="fill-ink-faint"
+                  opacity={shown}
                 >
-                  {challengeText(name, c)}
-                </Chip>
-              ))
-            )}
+                  u: drawn by the verifier
+                </Label>
+              ) : null}
+            </Part>
+            {proverU
+              ? null
+              : row.draws.map((name, k) => (
+                  // The round's own challenges have their hints; earlier ones show their row's.
+                  <Part
+                    key={name}
+                    hint={active ? `ch-${name}` : hint}
+                    tags={active ? [rowHint(i)] : undefined}
+                    shown={chips > 0}
+                  >
+                    <Chip
+                      x={TX.x0 + 16 + k * 68}
+                      y={y + 10}
+                      w={62}
+                      h={17}
+                      fontSize={9.5}
+                      opacity={chips}
+                      box={
+                        active ? `${tone.soft} ${tone.stroke}` : "fill-surface stroke-line-strong"
+                      }
+                      text="fill-ink"
+                    >
+                      {challengeText(name, c)}
+                    </Chip>
+                  </Part>
+                ))}
           </g>
         );
       })}
@@ -251,9 +357,11 @@ function TranscriptStrip({
   const slot = 456 / names.length;
   return (
     <g>
-      <Eyebrow x={STRIP.x0} y={STRIP.y0}>
-        Transcript · toy SHA-256
-      </Eyebrow>
+      <Part hint="transcript">
+        <Eyebrow x={STRIP.x0} y={STRIP.y0}>
+          Transcript · toy SHA-256
+        </Eyebrow>
+      </Part>
       {names.map((name, i) => {
         const at = ROWS.findIndex((r) => r.draws.includes(name));
         const done = at < round;
@@ -261,8 +369,15 @@ function TranscriptStrip({
         const hashing = active && hash > 0 && hash < 1;
         const filled = done ? 1 : active ? drawn : 0;
         const x = STRIP.x0 + i * slot;
+        // As in the column: the round's challenges have their own hints, earlier ones their row's.
         return (
-          <g key={name}>
+          <Part
+            key={name}
+            hint={done ? rowHint(at) : active ? `ch-${name}` : undefined}
+            tags={active ? [rowHint(at)] : undefined}
+            shown={filled > 0}
+            hit={{ x, y: STRIP.y0 + 10, width: slot - 6, height: 24 }}
+          >
             <rect
               x={x}
               y={STRIP.y0 + 10}
@@ -291,43 +406,54 @@ function TranscriptStrip({
             >
               {filled > 0 ? challengeText(name, c) : CHALLENGE_SYMBOL[name]}
             </Label>
-          </g>
+          </Part>
         );
       })}
       {row ? (
-        <Label
-          x={STRIP.x0}
-          y={STRIP.y0 + 54}
-          size={10.5}
-          className="fill-ink-muted"
-          opacity={absorb}
-          mono
-        >
-          {`Absorbs ${row.short}`}
-        </Label>
+        <Part hint={rowHint(round)} shown={absorb > 0}>
+          <Label
+            x={STRIP.x0}
+            y={STRIP.y0 + 54}
+            size={10.5}
+            className="fill-ink-muted"
+            opacity={absorb}
+            mono
+          >
+            {`Absorbs ${row.short}`}
+          </Label>
+        </Part>
       ) : null}
     </g>
   );
 }
 
-/** A prover round's drawing: the round's own picture and the transcript, column or strip. */
+/**
+ * A prover round's drawing: the round's own picture and the transcript, column
+ * or strip. `hints` are the picture's; the transcript's are added, its round's
+ * row linked to `commit`, the picture's part that the row absorbs.
+ */
 function RoundSvg({
   title,
   desc,
   main,
   flights,
   transcript,
+  hints,
+  commit,
 }: {
   title: string;
   desc: string;
   main: ReactNode;
   flights?: ReactNode;
   transcript: TranscriptProps;
+  hints: readonly HoodHint[];
+  commit: string;
 }) {
   return (
     <HoodSvg
       title={title}
       desc={desc}
+      hints={[...hints, ...transcriptHints(transcript.round, commit)]}
       panels={[
         { key: "main", box: [8, 6, 306, 296], node: main },
         {
@@ -383,7 +509,12 @@ interface WireLayout {
   /** Where a wire position's link leaves the grid. */
   port(pos: number, n: number, rows: number): Pt;
   arc(a: Pt, b: Pt): string;
+  /** Boxes that respond for the wires and for the copy constraints' arcs, drawn thin. */
+  readonly wiresBox: Box;
+  readonly arcsBox: Box;
 }
+
+type Box = { x: number; y: number; width: number; height: number };
 
 /** The grid's length, in drawing units, along its rows. */
 const WIRES_WIDE_SPAN = 238;
@@ -403,6 +534,8 @@ const WIRES_WIDE: WireLayout = {
     const bulge = Math.min(106, 7 + Math.abs(y2 - y1) * 0.5);
     return `M${n2(x1)} ${n2(y1)}C${n2(x1 + bulge)} ${n2(y1)} ${n2(x1 + bulge)} ${n2(y2)} ${n2(x1)} ${n2(y2)}`;
   },
+  wiresBox: { x: 332, y: 32, width: 26, height: 242 },
+  arcsBox: { x: 358, y: 30, width: 112, height: 246 },
 };
 
 const WIRES_NARROW: WireLayout = {
@@ -419,6 +552,8 @@ const WIRES_NARROW: WireLayout = {
     const bulge = Math.min(44, 5 + Math.abs(x2 - x1) * 0.26);
     return `M${n2(x1)} ${n2(y1)}C${n2(x1)} ${n2(y1 - bulge)} ${n2(x2)} ${n2(y1 - bulge)} ${n2(x2)} ${n2(y1)}`;
   },
+  wiresBox: { x: 15, y: 372, width: 452, height: 22 },
+  arcsBox: { x: 15, y: 324, width: 452, height: 47 },
 };
 
 function WireGrid({
@@ -427,6 +562,7 @@ function WireGrid({
   done,
   broken,
   links,
+  current,
 }: {
   ctx: Ctx;
   layout: WireLayout;
@@ -434,6 +570,8 @@ function WireGrid({
   broken: number | null;
   /** The copy constraints' progress: all of them, faint, then the highlighted one. */
   links: number;
+  /** The gate being checked, whose wires come forward with it; null before the first. */
+  current: number | null;
 }) {
   const d = ctx.data;
   const tone = TONE[ctx.system];
@@ -454,66 +592,79 @@ function WireGrid({
   }
   const shown = cycle?.positions ?? [];
   const lit = span(links, 0.35, 1);
+  // The current gate's three wires are drawn in a part of their own, after the others.
+  const wires: ReactNode[] = [];
+  const currentWires: ReactNode[] = [];
+  for (let pos = 0; pos < 3 * n; pos++) {
+    const row = pos % n;
+    // The padding's wires are empty and not drawn.
+    if (row >= rows) continue;
+    const name = d.gates[row]?.names[Math.floor(pos / n)] ?? "";
+    const c = layout.cell(pos, n, rows);
+    const bad = broken !== null && row === broken;
+    const cls = bad
+      ? "fill-danger"
+      : row < done
+        ? name
+          ? tone.fill
+          : "fill-line-strong"
+        : "fill-line";
+    (row === current ? currentWires : wires).push(
+      <rect
+        // A wire is its position in the table.
+        key={pos}
+        x={n2(c.x)}
+        y={n2(c.y)}
+        width={c.w}
+        height={c.h}
+        className={cls}
+        opacity={row < done || bad ? 1 : 0.7}
+      />,
+    );
+  }
   return (
     <g>
-      <Eyebrow x={narrow ? 14 : 330} y={narrow ? 316 : 18}>
-        Copy constraints
-      </Eyebrow>
-      {narrow
-        ? null
-        : (["a", "b", "c"] as const).map((name, col) => (
-            <Label
-              key={name}
-              x={337 + col * 8}
-              y={30}
-              size={8}
-              anchor="middle"
-              className="fill-ink-faint"
-              mono
-              minor
-            >
-              {name}
-            </Label>
-          ))}
-      {Array.from({ length: 3 * n }, (_, pos) => {
-        const row = pos % n;
-        // The padding's wires are empty and not drawn.
-        if (row >= rows) return null;
-        const name = d.gates[row]?.names[Math.floor(pos / n)] ?? "";
-        const c = layout.cell(pos, n, rows);
-        const bad = broken !== null && row === broken;
-        const cls = bad
-          ? "fill-danger"
-          : row < done
-            ? name
-              ? tone.fill
-              : "fill-line-strong"
-            : "fill-line";
-        return (
-          <rect
-            // A wire is its position in the table.
-            // biome-ignore lint/suspicious/noArrayIndexKey: positional wires
-            key={pos}
-            x={n2(c.x)}
-            y={n2(c.y)}
-            width={c.w}
-            height={c.h}
-            className={cls}
-            opacity={row < done || bad ? 1 : 0.7}
-          />
-        );
-      })}
+      <Part hint="copy-arcs" shown={links > 0}>
+        <Eyebrow x={narrow ? 14 : 330} y={narrow ? 316 : 18}>
+          Copy constraints
+        </Eyebrow>
+      </Part>
+      <Part hint="wire-grid" hit={layout.wiresBox}>
+        {narrow
+          ? null
+          : (["a", "b", "c"] as const).map((name, col) => (
+              <Label
+                key={name}
+                x={337 + col * 8}
+                y={30}
+                size={8}
+                anchor="middle"
+                className="fill-ink-faint"
+                mono
+                minor
+              >
+                {name}
+              </Label>
+            ))}
+        {wires}
+      </Part>
+      <Part hint="wire-grid" tags={["gate-current"]}>
+        {currentWires}
+      </Part>
       {links > 0 ? (
-        <path
-          d={faint.join("")}
-          fill="none"
-          strokeWidth={0.5}
-          className="stroke-ink-faint"
-          opacity={n2(span(links, 0, 0.4) * 0.45)}
-        />
+        <Part hint="copy-arcs" hit={layout.arcsBox}>
+          <path
+            d={faint.join("")}
+            fill="none"
+            strokeWidth={0.5}
+            className="stroke-ink-faint"
+            opacity={n2(span(links, 0, 0.4) * 0.45)}
+          />
+        </Part>
       ) : null}
-      {lit > 0 && cycle
-        ? shown.slice(1).map((pos, k) => {
+      {lit > 0 && cycle ? (
+        <Part hint="cycle">
+          {shown.slice(1).map((pos, k) => {
             const from = shown[k] ?? pos;
             const a = layout.port(from, n, rows);
             const b = layout.port(pos, n, rows);
@@ -527,10 +678,8 @@ function WireGrid({
                 className={tone.stroke}
               />
             );
-          })
-        : null}
-      {lit > 0 && cycle
-        ? shown.map((pos) => {
+          })}
+          {shown.map((pos) => {
             const c = layout.cell(pos, n, rows);
             const [px, py] = layout.port(pos, n, rows);
             return (
@@ -547,23 +696,97 @@ function WireGrid({
                 <circle cx={n2(px)} cy={n2(py)} r={1.8} className={tone.fill} />
               </g>
             );
-          })
-        : null}
+          })}
+        </Part>
+      ) : null}
       {cycle ? (
-        <Label
-          x={narrow ? 466 : 468}
-          y={narrow ? 316 : 292}
-          size={10}
-          anchor="end"
-          className={TONE[ctx.system].fill}
-          opacity={lit}
-          mono
-        >
-          {`${cycle.name} on ${cycle.positions.length} wires`}
-        </Label>
+        <Part hint="cycle" shown={lit > 0}>
+          <Label
+            x={narrow ? 466 : 468}
+            y={narrow ? 316 : 292}
+            size={10}
+            anchor="end"
+            className={TONE[ctx.system].fill}
+            opacity={lit}
+            mono
+          >
+            {`${cycle.name} on ${cycle.positions.length} wires`}
+          </Label>
+        </Part>
       ) : null}
     </g>
   );
+}
+
+function gatesHints(ctx: Ctx): HoodHint[] {
+  const broken = ctx.data.firstBroken !== null;
+  return [
+    {
+      id: "gate-current",
+      name: "Gate being checked",
+      text: "The row the prover has reached, also named at the top; its equation is written out below with the row's values.",
+    },
+    {
+      id: "gate-index",
+      name: "Gate number",
+      text: "Each row of the table is one gate, numbered in the order the prover fills and checks them.",
+    },
+    {
+      id: "selectors",
+      name: "Selectors q_L, q_R, q_O, q_M, q_C",
+      text: "Fixed by the circuit, the same for every solver: they make a row an addition, a multiplication, a constant or a public input.",
+    },
+    {
+      id: "wires",
+      name: "Wires a, b, c",
+      text: "The values this gate reads: solution cells, the wallet, or numbers worked out from them; the prover never sends them.",
+    },
+    {
+      id: "pi",
+      name: "Public input term",
+      text: "Nonzero only in a public input row, where it pins a wire to a given or to the wallet that the verifier supplies.",
+    },
+    {
+      id: "check",
+      name: "Gate holds",
+      text: "With this row's values the equation comes to 0, so the gate holds; every gate must hold for a proof to exist.",
+    },
+    {
+      id: "equation",
+      name: "Gate equation",
+      text: "The current row's equation, first in symbols, then with its values; a gate holds when it comes to 0.",
+      links: ["gate-current"],
+    },
+    ...(broken
+      ? [
+          {
+            id: "broken",
+            name: "Broken gate",
+            text: "This row's equation is not 0: the solution breaks a rule, so no valid witness exists and the prover stops.",
+            links: ["gate-current"],
+          },
+        ]
+      : []),
+    {
+      id: "wire-grid",
+      name: "Every wire of the table",
+      text: "Three wires per gate, a, b and c, in table order; each fills in once its gate has been checked.",
+    },
+    ...(broken
+      ? []
+      : [
+          {
+            id: "copy-arcs",
+            name: "Copy constraints, σ",
+            text: "Each arc links two wires that must hold the same value, such as one cell read by several gates.",
+          },
+          {
+            id: "cycle",
+            name: "One cell's cycle",
+            text: "Every wire holding this one cell's value, linked in a cycle: σ maps each to the next, so all must be equal.",
+          },
+        ]),
+  ];
 }
 
 export function GatesDrawing({ ctx, frame }: P) {
@@ -580,48 +803,57 @@ export function GatesDrawing({ ctx, frame }: P) {
   const start = Math.max(0, Math.min(cur - 4, total - VISIBLE));
   const links = broken === null ? span(p, 0.68, 0.98) : 0;
   const header = span(p, 0, 0.08);
+  const count = span(p, 0.62, 0.7);
 
   const table = (
     <g>
-      <Eyebrow x={16} y={18}>
-        {current ? `Gate ${cur + 1} of ${total} · ${current.where}` : `${total} gates`}
-      </Eyebrow>
+      <Part hint="gate-current" shown={done > 0}>
+        <Eyebrow x={16} y={18}>
+          {current ? `Gate ${cur + 1} of ${total} · ${current.where}` : `${total} gates`}
+        </Eyebrow>
+      </Part>
       <g opacity={n2(header)}>
-        <Eyebrow x={SEL_X[0] - 8} y={38}>
-          Selectors
-        </Eyebrow>
-        <Eyebrow x={WIRE_X[0] - 8} y={38}>
-          Wires
-        </Eyebrow>
-        <Eyebrow x={PI_X} y={38} anchor="middle">
-          PI
-        </Eyebrow>
-        {SEL_NAMES.map((name, k) => (
-          <Label
-            key={name}
-            x={SEL_X[k] ?? 0}
-            y={54}
-            size={10}
-            anchor="middle"
-            className="fill-ink-faint"
-            mono
-          >
-            {name}
-          </Label>
-        ))}
-        {(["a", "b", "c"] as const).map((name, k) => (
-          <Label
-            key={name}
-            x={WIRE_X[k] ?? 0}
-            y={54}
-            size={10}
-            anchor="middle"
-            className="fill-ink-faint"
-            mono
-          >
-            {name}
-          </Label>
-        ))}
+        <Part hint="selectors" shown={header > 0}>
+          <Eyebrow x={SEL_X[0] - 8} y={38}>
+            Selectors
+          </Eyebrow>
+          {SEL_NAMES.map((name, k) => (
+            <Label
+              key={name}
+              x={SEL_X[k] ?? 0}
+              y={54}
+              size={10}
+              anchor="middle"
+              className="fill-ink-faint"
+              mono
+            >
+              {name}
+            </Label>
+          ))}
+        </Part>
+        <Part hint="wires" shown={header > 0}>
+          <Eyebrow x={WIRE_X[0] - 8} y={38}>
+            Wires
+          </Eyebrow>
+          {(["a", "b", "c"] as const).map((name, k) => (
+            <Label
+              key={name}
+              x={WIRE_X[k] ?? 0}
+              y={54}
+              size={10}
+              anchor="middle"
+              className="fill-ink-faint"
+              mono
+            >
+              {name}
+            </Label>
+          ))}
+        </Part>
+        <Part hint="pi" shown={header > 0}>
+          <Eyebrow x={PI_X} y={38} anchor="middle">
+            PI
+          </Eyebrow>
+        </Part>
         <path d="M16 60H312" strokeWidth={0.8} className="stroke-line" />
         <path d="M166 30V200" strokeWidth={0.8} className="stroke-line" />
       </g>
@@ -633,132 +865,156 @@ export function GatesDrawing({ ctx, frame }: P) {
         const isCurrent = g.index === cur && done > 0;
         const bad = stopped && g.index === broken;
         const o = checked ? 1 : 0.32;
+        // A cell shows its column's hint; in the current row it shows the row's, and
+        // still comes forward with its column.
+        const of = (column: string) =>
+          isCurrent ? { hint: "gate-current", tags: [column] } : { hint: column };
+        const cell = (x: number, width: number) => ({ x, y: y - 12, width, height: 17 });
         return (
           <g key={g.index} opacity={n2(o * header)}>
             {isCurrent ? (
-              <rect
-                x={14}
-                y={y - 13}
-                width={300}
-                height={18}
-                rx={4}
-                className={bad ? "fill-danger-soft" : tone.soft}
-              />
+              <Part hint="gate-current" shown={header > 0}>
+                <rect
+                  x={14}
+                  y={y - 13}
+                  width={300}
+                  height={18}
+                  rx={4}
+                  className={bad ? "fill-danger-soft" : tone.soft}
+                />
+              </Part>
             ) : null}
-            <Label x={30} y={y} size={9.5} anchor="middle" className="fill-ink-faint" mono>
-              {String(g.index + 1).padStart(3, "0")}
-            </Label>
-            {SEL_NAMES.map((name, j) => {
-              const v = g.q[name];
-              return (
+            <Part {...of("gate-index")} shown={header > 0} hit={cell(16, 28)}>
+              <Label x={30} y={y} size={9.5} anchor="middle" className="fill-ink-faint" mono>
+                {String(g.index + 1).padStart(3, "0")}
+              </Label>
+            </Part>
+            <Part {...of("selectors")} shown={header > 0} hit={cell(40, 120)}>
+              {SEL_NAMES.map((name, j) => {
+                const v = g.q[name];
+                return (
+                  <Label
+                    key={name}
+                    x={SEL_X[j] ?? 0}
+                    y={y}
+                    size={10.5}
+                    anchor="middle"
+                    className={v === 0 ? "fill-ink-faint" : "fill-ink"}
+                    mono
+                  >
+                    {selText(v)}
+                  </Label>
+                );
+              })}
+            </Part>
+            <Part {...of("wires")} shown={header > 0} hit={cell(172, 84)}>
+              {([0, 1, 2] as const).map((col) => (
                 <Label
-                  key={name}
-                  x={SEL_X[j] ?? 0}
+                  key={col}
+                  x={WIRE_X[col]}
                   y={y}
                   size={10.5}
                   anchor="middle"
-                  className={v === 0 ? "fill-ink-faint" : "fill-ink"}
+                  className={g.names[col] ? (bad ? "fill-danger" : tone.fill) : "fill-ink-faint"}
                   mono
                 >
-                  {selText(v)}
+                  {wireText(g, col)}
                 </Label>
-              );
-            })}
-            {([0, 1, 2] as const).map((col) => (
+              ))}
+            </Part>
+            <Part {...of("pi")} shown={header > 0} hit={cell(260, 28)}>
               <Label
-                key={col}
-                x={WIRE_X[col]}
+                x={PI_X}
                 y={y}
                 size={10.5}
                 anchor="middle"
-                className={g.names[col] ? (bad ? "fill-danger" : tone.fill) : "fill-ink-faint"}
+                className={g.pi === 0n ? "fill-ink-faint" : "fill-ink"}
                 mono
               >
-                {wireText(g, col)}
+                {piText(g)}
               </Label>
-            ))}
-            <Label
-              x={PI_X}
-              y={y}
-              size={10.5}
-              anchor="middle"
-              className={g.pi === 0n ? "fill-ink-faint" : "fill-ink"}
-              mono
-            >
-              {piText(g)}
-            </Label>
+            </Part>
             {checked ? (
-              bad ? (
-                <CrossMark x={CHECK_X} y={y - 4} s={8} t={1} className="stroke-danger" />
-              ) : (
-                <CheckMark x={CHECK_X} y={y - 4} s={9} t={1} className="stroke-success" />
-              )
+              <Part
+                hint={bad ? "broken" : "check"}
+                tags={isCurrent ? ["gate-current"] : undefined}
+                hit={cell(291, 18)}
+              >
+                {bad ? (
+                  <CrossMark x={CHECK_X} y={y - 4} s={8} t={1} className="stroke-danger" />
+                ) : (
+                  <CheckMark x={CHECK_X} y={y - 4} s={9} t={1} className="stroke-success" />
+                )}
+              </Part>
             ) : null}
           </g>
         );
       })}
       {current && done > 0 ? (
         <g>
-          <Label x={16} y={226} size={11} className="fill-ink-muted" mono>
-            {current.symbolic}
-          </Label>
-          <Label x={16} y={252} size={15} className={stopped ? "fill-danger" : "fill-ink"} mono>
-            {current.numeric}
-          </Label>
-          {stopped ? (
-            <Label x={312} y={252} size={13} anchor="end" className="fill-danger" mono>
-              ≠ 0
+          <Part hint="equation" tags={["gate-current"]}>
+            <Label x={16} y={226} size={11} className="fill-ink-muted" mono>
+              {current.symbolic}
             </Label>
+            <Label x={16} y={252} size={15} className={stopped ? "fill-danger" : "fill-ink"} mono>
+              {current.numeric}
+            </Label>
+          </Part>
+          {stopped ? (
+            <Part hint="broken" tags={["gate-current"]}>
+              <Label x={312} y={252} size={13} anchor="end" className="fill-danger" mono>
+                ≠ 0
+              </Label>
+            </Part>
           ) : null}
         </g>
       ) : null}
       {stopped ? (
-        <g>
+        <Part hint="broken">
           <Label x={16} y={276} size={11} className="fill-danger">
             {`Stops at gate ${(broken ?? 0) + 1} of ${total}: no valid witness.`}
           </Label>
           <Label x={16} y={292} size={11} className="fill-danger">
             No proof is made.
           </Label>
-        </g>
+        </Part>
       ) : (
-        <Label x={16} y={284} size={10.5} className="fill-ink-faint" opacity={span(p, 0.62, 0.7)}>
-          {`${done} of ${total} gates hold`}
-        </Label>
+        <Part hint="check" shown={count > 0}>
+          <Label x={16} y={284} size={10.5} className="fill-ink-faint" opacity={count}>
+            {`${done} of ${total} gates hold`}
+          </Label>
+        </Part>
       )}
     </g>
   );
 
+  const wireGrid = (layout: WireLayout) => (
+    <WireGrid
+      ctx={ctx}
+      layout={layout}
+      done={done}
+      broken={stopped ? broken : null}
+      links={links}
+      current={done > 0 ? cur : null}
+    />
+  );
   return (
     <HoodSvg
       title="Gate table and copy constraints"
       desc={describe.gates(ctx)}
+      hints={gatesHints(ctx)}
       panels={[
         { key: "table", box: [8, 4, 316, 298], node: table },
         {
           key: "wires",
           box: [8, 304, 472, 396],
-          node: (
-            <WireGrid
-              ctx={ctx}
-              layout={WIRES_NARROW}
-              done={done}
-              broken={stopped ? broken : null}
-              links={links}
-            />
-          ),
+          node: wireGrid(WIRES_NARROW),
           maxScale: 1.02,
         },
       ]}
     >
       {table}
-      <WireGrid
-        ctx={ctx}
-        layout={WIRES_WIDE}
-        done={done}
-        broken={stopped ? broken : null}
-        links={links}
-      />
+      {wireGrid(WIRES_WIDE)}
     </HoodSvg>
   );
 }
@@ -811,6 +1067,36 @@ function crossing(points: readonly Pt[], x: number): Pt {
   return points[points.length - 1] ?? [x, 0];
 }
 
+function round1Hints(): HoodHint[] {
+  const lane = (name: string): HoodHint => ({
+    id: `lane-${name}`,
+    name: `Wire polynomial ${name}(X)`,
+    text: `Wire ${name}'s value on each row, as dots; the faint curve passes through them, the coloured one is that curve blinded.`,
+  });
+  return [
+    lane("a"),
+    lane("b"),
+    lane("c"),
+    {
+      id: "commitments",
+      name: "Commitments [a], [b], [c]",
+      text: "Each blinded curve's value at τ, hidden in a curve point (drawn, not computed); it binds the prover to the polynomial.",
+      links: ["tx-1"],
+    },
+    {
+      id: "tau",
+      name: "τ, the setup's secret",
+      text: "A secret point from the setup; nobody knows it, yet anyone can commit to a polynomial's value there as a curve point.",
+    },
+    {
+      id: "blinding",
+      name: "Blinding",
+      text: "Adds a random multiple of Z_H, which is zero on every row, so the values stay and the rest of the curve hides them.",
+      links: ["lane-a", "lane-b", "lane-c"],
+    },
+  ];
+}
+
 export function Round1Drawing({ ctx, frame }: P) {
   const p = frame.progress;
   const tone = TONE[ctx.system];
@@ -834,96 +1120,115 @@ export function Round1Drawing({ ctx, frame }: P) {
         const hit = crossing(lane.blinded, TAU_X);
         return (
           <g key={lane.name}>
-            <path
-              d={`M${LANE_X0} ${lane.center + 24}H${LANE_X1}`}
-              strokeWidth={0.8}
-              className="stroke-line"
-            />
-            <Label x={16} y={lane.center + 4} size={11} className="fill-ink-muted" mono>
-              {`${lane.name}(X)`}
-            </Label>
-            <g opacity={n2(dotsT)}>
-              {lane.dots.map(([x, y], i) => (
-                <circle
-                  // A dot is its row.
-                  // biome-ignore lint/suspicious/noArrayIndexKey: positional rows
-                  key={i}
-                  cx={n2(x)}
-                  cy={n2(y)}
-                  r={1}
-                  className="fill-ink-muted"
-                />
-              ))}
-            </g>
-            <g opacity={n2(1 - blindT * 0.75)}>
-              <DrawPath
-                d={smoothPath(lane.dots, 0.6)}
-                t={curveT}
-                strokeWidth={1}
-                dashed={blindT > 0}
-                className="stroke-ink-faint"
-              />
-            </g>
-            {blindT > 0 ? (
+            <Part
+              hint={`lane-${lane.name}`}
+              hit={{ x: 14, y: lane.center - 36, width: 286, height: 64 }}
+            >
               <path
-                d={smoothPath(lane.blinded, 0.6)}
-                fill="none"
-                strokeWidth={1.3}
-                opacity={n2(blindT)}
-                className={tone.stroke}
+                d={`M${LANE_X0} ${lane.center + 24}H${LANE_X1}`}
+                strokeWidth={0.8}
+                className="stroke-line"
               />
-            ) : null}
-            {commitT > 0 ? (
-              <g opacity={n2(commitT)}>
-                <circle cx={n2(hit[0])} cy={n2(hit[1])} r={4.5} className={tone.fill} />
-                <Label
-                  x={TAU_X + 9}
-                  y={lane.center - 14}
-                  size={11}
-                  className="fill-ink font-medium"
-                  mono
-                >
-                  {`[${lane.name}]`}
-                </Label>
+              <Label x={16} y={lane.center + 4} size={11} className="fill-ink-muted" mono>
+                {`${lane.name}(X)`}
+              </Label>
+              <g opacity={n2(dotsT)}>
+                {lane.dots.map(([x, y], i) => (
+                  <circle
+                    // A dot is its row.
+                    // biome-ignore lint/suspicious/noArrayIndexKey: positional rows
+                    key={i}
+                    cx={n2(x)}
+                    cy={n2(y)}
+                    r={1}
+                    className="fill-ink-muted"
+                  />
+                ))}
               </g>
+              <g opacity={n2(1 - blindT * 0.75)}>
+                <DrawPath
+                  d={smoothPath(lane.dots, 0.6)}
+                  t={curveT}
+                  strokeWidth={1}
+                  dashed={blindT > 0}
+                  className="stroke-ink-faint"
+                />
+              </g>
+              {blindT > 0 ? (
+                <path
+                  d={smoothPath(lane.blinded, 0.6)}
+                  fill="none"
+                  strokeWidth={1.3}
+                  opacity={n2(blindT)}
+                  className={tone.stroke}
+                />
+              ) : null}
+            </Part>
+            {commitT > 0 ? (
+              <Part hint="commitments" tags={[`lane-${lane.name}`]}>
+                <g opacity={n2(commitT)}>
+                  <circle cx={n2(hit[0])} cy={n2(hit[1])} r={4.5} className={tone.fill} />
+                  <Label
+                    x={TAU_X + 9}
+                    y={lane.center - 14}
+                    size={11}
+                    className="fill-ink font-medium"
+                    mono
+                  >
+                    {`[${lane.name}]`}
+                  </Label>
+                </g>
+              </Part>
             ) : null}
           </g>
         );
       })}
-      <g opacity={n2(tauT)}>
-        <path
-          d={`M${TAU_X} 40V244`}
-          strokeWidth={1}
-          strokeDasharray="3 4"
-          className="stroke-ink-muted"
-        />
-        <Label x={TAU_X} y={34} size={12} anchor="middle" className="fill-ink" mono>
-          τ
+      <Part hint="tau" shown={tauT > 0} hit={{ x: TAU_X - 9, y: 22, width: 18, height: 16 }}>
+        <g opacity={n2(tauT)}>
+          <path
+            d={`M${TAU_X} 40V244`}
+            strokeWidth={1}
+            strokeDasharray="3 4"
+            className="stroke-ink-muted"
+          />
+          <Label x={TAU_X} y={34} size={12} anchor="middle" className="fill-ink" mono>
+            τ
+          </Label>
+        </g>
+      </Part>
+      <Part hint="blinding" shown={blindT > 0}>
+        <Label x={16} y={266} size={10.5} className="fill-ink-muted" opacity={blindT} mono>
+          + (b₁X + b₂)·Z_H(X): zero on every row
         </Label>
-      </g>
-      <Label x={16} y={266} size={10.5} className="fill-ink-muted" opacity={blindT} mono>
-        + (b₁X + b₂)·Z_H(X): zero on every row
-      </Label>
-      <Label x={16} y={284} size={10.5} className="fill-ink-faint" opacity={commitT}>
-        τ is the setup's secret: [a] = a(τ)·G₁, a curve point
-      </Label>
+      </Part>
+      <Part hint="tau" shown={commitT > 0}>
+        <Label x={16} y={284} size={10.5} className="fill-ink-faint" opacity={commitT}>
+          τ is the setup's secret: [a] = a(τ)·G₁, a curve point
+        </Label>
+      </Part>
     </g>
   );
-  const flights = lanes.map((lane, k) => (
-    <Flight
-      key={lane.name}
-      a={crossing(lane.blinded, TAU_X)}
-      b={rowAnchor(1)}
-      t={stagger(p, k, 3, 0.64, 0.8, 0.5)}
-      className={tone.fill}
-    />
-  ));
+  const flights = (
+    <Part tags={["commitments", "tx-1"]}>
+      {lanes.map((lane, k) => (
+        <Flight
+          key={lane.name}
+          a={crossing(lane.blinded, TAU_X)}
+          b={rowAnchor(1)}
+          t={stagger(p, k, 3, 0.64, 0.8, 0.5)}
+          className={tone.fill}
+        />
+      ))}
+    </Part>
+  );
   return (
     <RoundSvg
       title="Round 1 · Wire commitments"
       desc={describe.round1(ctx)}
       main={main}
       flights={flights}
+      hints={round1Hints()}
+      commit="commitments"
       transcript={{
         ctx,
         round: 1,
@@ -936,6 +1241,44 @@ export function Round1Drawing({ ctx, frame }: P) {
 }
 
 // ---------------------------------------------------------------- round 2
+
+function round2Hints(): HoodHint[] {
+  return [
+    {
+      id: "ring",
+      name: "The toy field, as a ring",
+      text: "Every value of the toy field around a circle, 1 at the top; z's value moves around it row by row.",
+    },
+    {
+      id: "walk",
+      name: "Steps of z",
+      text: "Each line is one row's step, z times that row's factor; the dot is where z is now.",
+      links: ["z-value"],
+    },
+    {
+      id: "z-value",
+      name: "Current z",
+      text: "The running product after the rows walked so far; valid copy constraints bring it back to 1 after the last row.",
+    },
+    {
+      id: "home",
+      name: "Start and end at 1",
+      text: "z starts at 1, and comes back to 1 after the last row only if every wire equals the wires σ links it to.",
+    },
+    {
+      id: "factor",
+      name: "One row's factor",
+      text: "Per wire, w + β·id + γ over w + β·σ(id) + γ; across the table these cancel when σ only links equal values.",
+      links: ["tx-1"],
+    },
+    {
+      id: "commit-z",
+      name: "Commitment [z]",
+      text: "z's polynomial committed with KZG, a curve point drawn, not computed; hashing it into the transcript draws α.",
+      links: ["tx-2"],
+    },
+  ];
+}
 
 export function Round2Drawing({ ctx, frame }: P) {
   const p = frame.progress;
@@ -964,55 +1307,67 @@ export function Round2Drawing({ ctx, frame }: P) {
   const home = k >= steps;
   const commit = span(p, 0.8, 0.86);
   const value = home ? 1 : (z[k] ?? 1);
+  const factor = span(p, 0.04, 0.14);
+  // The inner disc, where the steps cross; the ring's ticks lie outside it.
+  const inner = r * 0.72;
   const main = (
     <g>
       <Eyebrow x={16} y={18}>
         Grand product, in a toy field
       </Eyebrow>
-      {Array.from({ length: 72 }, (_, i) => {
-        const [x1, y1] = polar(cx, cy, r + 3, i * 5);
-        const [x2, y2] = polar(cx, cy, r + (i % 6 === 0 ? 8 : 5), i * 5);
-        return (
+      <Part
+        hint="ring"
+        hit={{ x: cx - r - 10, y: cy - r - 10, width: 2 * r + 20, height: 2 * r + 20 }}
+      >
+        {Array.from({ length: 72 }, (_, i) => {
+          const [x1, y1] = polar(cx, cy, r + 3, i * 5);
+          const [x2, y2] = polar(cx, cy, r + (i % 6 === 0 ? 8 : 5), i * 5);
+          return (
+            <path
+              // A tick is its angle.
+              // biome-ignore lint/suspicious/noArrayIndexKey: positional ticks
+              key={i}
+              d={`M${n2(x1)} ${n2(y1)}L${n2(x2)} ${n2(y2)}`}
+              strokeWidth={0.8}
+              className="stroke-line-strong"
+            />
+          );
+        })}
+        <circle cx={cx} cy={cy} r={r} fill="none" strokeWidth={1} className="stroke-line-strong" />
+      </Part>
+      <Part hint="home">
+        <Label x={cx} y={cy - r - 14} size={11} anchor="middle" className="fill-ink" mono>
+          1
+        </Label>
+      </Part>
+      <Part hint="walk" hit={{ x: cx - inner, y: cy - inner, width: 2 * inner, height: 2 * inner }}>
+        {old.length > 0 ? (
           <path
-            // A tick is its angle.
-            // biome-ignore lint/suspicious/noArrayIndexKey: positional ticks
-            key={i}
-            d={`M${n2(x1)} ${n2(y1)}L${n2(x2)} ${n2(y2)}`}
-            strokeWidth={0.8}
-            className="stroke-line-strong"
+            d={old.map((seg) => linePath(seg)).join("")}
+            fill="none"
+            strokeWidth={0.6}
+            opacity={0.18}
+            className={tone.stroke}
           />
-        );
-      })}
-      <circle cx={cx} cy={cy} r={r} fill="none" strokeWidth={1} className="stroke-line-strong" />
-      <Label x={cx} y={cy - r - 14} size={11} anchor="middle" className="fill-ink" mono>
-        1
-      </Label>
-      {old.length > 0 ? (
-        <path
-          d={old.map((seg) => linePath(seg)).join("")}
-          fill="none"
-          strokeWidth={0.6}
-          opacity={0.18}
-          className={tone.stroke}
-        />
-      ) : null}
-      {recent.map(({ a, b, age }) => (
-        <path
-          key={`${age}`}
-          d={linePath([a, b])}
-          fill="none"
-          strokeWidth={1}
-          opacity={n2(Math.max(0.2, 0.85 - age * 0.05))}
-          className={tone.stroke}
-        />
-      ))}
-      {walk > 0 ? (
-        <circle cx={n2(dot[0])} cy={n2(dot[1])} r={4.5} className={tone.fill} />
-      ) : (
-        <circle cx={n2(at(1)[0])} cy={n2(at(1)[1])} r={4.5} className={tone.fill} />
-      )}
+        ) : null}
+        {recent.map(({ a, b, age }) => (
+          <path
+            key={`${age}`}
+            d={linePath([a, b])}
+            fill="none"
+            strokeWidth={1}
+            opacity={n2(Math.max(0.2, 0.85 - age * 0.05))}
+            className={tone.stroke}
+          />
+        ))}
+        {walk > 0 ? (
+          <circle cx={n2(dot[0])} cy={n2(dot[1])} r={4.5} className={tone.fill} />
+        ) : (
+          <circle cx={n2(at(1)[0])} cy={n2(at(1)[1])} r={4.5} className={tone.fill} />
+        )}
+      </Part>
       {home ? (
-        <g>
+        <Part hint="home">
           <circle
             cx={n2(at(1)[0])}
             cy={n2(at(1)[1])}
@@ -1024,36 +1379,35 @@ export function Round2Drawing({ ctx, frame }: P) {
           <Label x={cx + 18} y={cy - r - 14} size={11} className={tone.fill}>
             Back to 1
           </Label>
-        </g>
+        </Part>
       ) : null}
-      <Label x={cx} y={cy - 10} size={10.5} anchor="middle" className="fill-ink-faint" mono>
-        {home ? `After row ${steps}` : `Row ${k}`}
-      </Label>
-      <Label x={cx} y={cy + 14} size={18} anchor="middle" className="fill-ink font-light" mono>
-        {`z = ${value}`}
-      </Label>
-      <Label
-        x={16}
-        y={284}
-        size={10.5}
-        className="fill-ink-muted"
-        opacity={span(p, 0.04, 0.14)}
-        mono
-      >
-        z · (w + β·id + γ) / (w + β·σ(id) + γ)
-      </Label>
-      {commit > 0 ? (
-        <Label
-          x={cx - 16}
-          y={cy - r - 14}
-          size={11}
-          anchor="end"
-          className="fill-ink font-medium"
-          opacity={commit}
-          mono
-        >
-          [z]
+      <Part hint="z-value" hit={{ x: cx - 56, y: cy - 24, width: 112, height: 46 }}>
+        <Label x={cx} y={cy - 10} size={10.5} anchor="middle" className="fill-ink-faint" mono>
+          {home ? `After row ${steps}` : `Row ${k}`}
         </Label>
+        <Label x={cx} y={cy + 14} size={18} anchor="middle" className="fill-ink font-light" mono>
+          {`z = ${value}`}
+        </Label>
+      </Part>
+      <Part hint="factor" shown={factor > 0}>
+        <Label x={16} y={284} size={10.5} className="fill-ink-muted" opacity={factor} mono>
+          z · (w + β·id + γ) / (w + β·σ(id) + γ)
+        </Label>
+      </Part>
+      {commit > 0 ? (
+        <Part hint="commit-z">
+          <Label
+            x={cx - 16}
+            y={cy - r - 14}
+            size={11}
+            anchor="end"
+            className="fill-ink font-medium"
+            opacity={commit}
+            mono
+          >
+            [z]
+          </Label>
+        </Part>
       ) : null}
     </g>
   );
@@ -1062,7 +1416,13 @@ export function Round2Drawing({ ctx, frame }: P) {
       title="Round 2 · Grand product z"
       desc={describe.round2(ctx)}
       main={main}
-      flights={<Flight a={at(1)} b={rowAnchor(2)} t={span(p, 0.84, 0.92)} className={tone.fill} />}
+      flights={
+        <Part tags={["commit-z", "tx-2"]}>
+          <Flight a={at(1)} b={rowAnchor(2)} t={span(p, 0.84, 0.92)} className={tone.fill} />
+        </Part>
+      }
+      hints={round2Hints()}
+      commit="commit-z"
       transcript={{
         ctx,
         round: 2,
@@ -1093,6 +1453,54 @@ function wave(amp: number, env: number, y: number, k = 1): Pt[] {
   });
 }
 
+/** The hints of the three terms, in the order of {@link TERMS}. */
+const TERM_HINTS = ["term-gates", "term-perm", "term-start"] as const;
+
+function round3Hints(): HoodHint[] {
+  return [
+    {
+      id: "term-gates",
+      name: "Gate checks",
+      text: "Every gate's equation as one polynomial over the rows; it is zero on each row because every gate holds.",
+    },
+    {
+      id: "term-perm",
+      name: "α · permutation",
+      text: "z's step rule from round 2 as a polynomial, weighted by α; zero on each row when z steps correctly.",
+      links: ["tx-2"],
+    },
+    {
+      id: "term-start",
+      name: "α² · z starts at 1",
+      text: "L₁·(z − 1), weighted by α²: zero on every row exactly when z is 1 at the first one.",
+      links: ["tx-2"],
+    },
+    {
+      id: "sum",
+      name: "Sum, zero on H",
+      text: "The three checks added up; it is zero at every point of the domain H, the dots, so Z_H divides it.",
+      links: [...TERM_HINTS],
+    },
+    {
+      id: "divide",
+      name: "Division by Z_H",
+      text: "Z_H is zero exactly on the domain; it divides the sum with no remainder only if every check holds on every row.",
+      links: ["sum"],
+    },
+    {
+      id: "quotient",
+      name: "Quotient t",
+      text: "The division's result, by its coefficients, their heights drawn, not computed; too long for one commitment, it is cut in three.",
+    },
+    {
+      id: "t-parts",
+      name: "t_lo, t_mid, t_hi",
+      text: "The quotient's three parts, each committed with KZG as a curve point, drawn, not computed; hashing them draws ζ.",
+      links: ["tx-3"],
+    },
+  ];
+}
+
 export function Round3Drawing({ ctx, frame }: P) {
   const p = frame.progress;
   const tone = TONE[ctx.system];
@@ -1116,6 +1524,36 @@ export function Round3Drawing({ ctx, frame }: P) {
     const w = wave(t.amp, t.env, 0);
     return w.map(([x, y], i) => [x, (acc[i]?.[1] ?? 0) + y + (k === 2 ? sumY : 0)] as Pt);
   }, []);
+  // The coefficients, by part: each third responds where it is, in the strip or in its row.
+  const bars: ReactNode[][] = [[], [], []];
+  q.forEach((h, i) => {
+    const shown = span(strip, i / q.length - 0.05, i / q.length + 0.05);
+    if (shown <= 0) return;
+    const part = Math.min(2, Math.floor(i / per));
+    const local = i - part * per;
+    const xStrip = x0 + (i * width) / q.length;
+    const xRow = x0 + (local * third) / per;
+    const x = lerp(xStrip, xRow, apart);
+    const y = lerp(stripY, rowY(part), apart);
+    const hh = Math.abs(h) * (16 - apart * 6);
+    bars[part]?.push(
+      <rect
+        // A coefficient is its degree.
+        // biome-ignore lint/suspicious/noArrayIndexKey: positional coefficients
+        key={i}
+        x={n2(x)}
+        y={n2(h > 0 ? y - hh : y)}
+        width={0.55}
+        height={n2(Math.max(0.4, hh))}
+        className={part === 1 ? tone.fill : "fill-ink-muted"}
+        opacity={n2(shown * (part === 1 ? 0.9 : 0.75) * (1 - commit * 0.45))}
+      />,
+    );
+  });
+  const barsBox = (part: number) =>
+    apart < 0.5
+      ? { x: x0 + part * third, y: stripY - 18, width: third, height: 36 }
+      : { x: x0, y: rowY(part) - 13, width: third, height: 26 };
   const main = (
     <g>
       <Eyebrow x={16} y={18}>
@@ -1127,106 +1565,109 @@ export function Round3Drawing({ ctx, frame }: P) {
         const yy = lerp(y, sumY, merge);
         return (
           <g key={t.name} opacity={n2(shown)}>
-            <Label x={16} y={y + 4} size={10.5} className="fill-ink-muted">
-              {t.name}
-            </Label>
-            <g opacity={n2(1 - merge * 0.55)}>
-              <path d={`M${WAVE_X0} ${y}H${WAVE_X1}`} strokeWidth={0.6} className="stroke-line" />
-              <path
-                d={smoothPath(wave(t.amp, t.env, y))}
-                fill="none"
-                strokeWidth={1}
-                className="stroke-ink-muted"
-              />
-            </g>
-            {merge > 0 && merge < 1 ? (
-              <path
-                d={smoothPath(wave(t.amp, t.env, yy))}
-                fill="none"
-                strokeWidth={1}
-                opacity={n2(1 - merge)}
-                className="stroke-ink-muted"
-              />
-            ) : null}
+            <Part
+              hint={TERM_HINTS[k]}
+              shown={shown > 0}
+              hit={{ x: 14, y: y - 12, width: 286, height: 26 }}
+            >
+              <Label x={16} y={y + 4} size={10.5} className="fill-ink-muted">
+                {t.name}
+              </Label>
+              <g opacity={n2(1 - merge * 0.55)}>
+                <path d={`M${WAVE_X0} ${y}H${WAVE_X1}`} strokeWidth={0.6} className="stroke-line" />
+                <path
+                  d={smoothPath(wave(t.amp, t.env, y))}
+                  fill="none"
+                  strokeWidth={1}
+                  className="stroke-ink-muted"
+                />
+              </g>
+              {merge > 0 && merge < 1 ? (
+                <path
+                  d={smoothPath(wave(t.amp, t.env, yy))}
+                  fill="none"
+                  strokeWidth={1}
+                  opacity={n2(1 - merge)}
+                  className="stroke-ink-muted"
+                />
+              ) : null}
+            </Part>
           </g>
         );
       })}
       {merge > 0 ? (
-        <g opacity={n2(merge)}>
-          <path
-            d={`M${WAVE_X0} ${sumY}H${WAVE_X1}`}
-            strokeWidth={0.8}
-            className="stroke-line-strong"
-          />
-          <path d={smoothPath(sum)} fill="none" strokeWidth={1.5} className={tone.stroke} />
-          {Array.from({ length: 9 }, (_, i) => (
-            <circle
-              // A zero is its domain point.
-              // biome-ignore lint/suspicious/noArrayIndexKey: positional zeros
-              key={i}
-              cx={n2(WAVE_X0 + i * WAVE_STEP)}
-              cy={sumY}
-              r={2}
-              className={tone.fill}
+        <Part hint="sum" hit={{ x: 14, y: sumY - 16, width: 286, height: 22 }}>
+          <g opacity={n2(merge)}>
+            <path
+              d={`M${WAVE_X0} ${sumY}H${WAVE_X1}`}
+              strokeWidth={0.8}
+              className="stroke-line-strong"
             />
-          ))}
-          <Label x={16} y={sumY - 2} size={10.5} className="fill-ink">
-            Sum: zero on H
-          </Label>
-        </g>
+            <path d={smoothPath(sum)} fill="none" strokeWidth={1.5} className={tone.stroke} />
+            {Array.from({ length: 9 }, (_, i) => (
+              <circle
+                // A zero is its domain point.
+                // biome-ignore lint/suspicious/noArrayIndexKey: positional zeros
+                key={i}
+                cx={n2(WAVE_X0 + i * WAVE_STEP)}
+                cy={sumY}
+                r={2}
+                className={tone.fill}
+              />
+            ))}
+            <Label x={16} y={sumY - 2} size={10.5} className="fill-ink">
+              Sum: zero on H
+            </Label>
+          </g>
+        </Part>
       ) : null}
       {divide > 0 ? (
-        <Chip
-          x={16}
-          y={sumY + 8}
-          w={76}
-          h={18}
-          fontSize={10}
-          opacity={divide}
-          box={`${tone.soft} ${tone.stroke}`}
-        >
-          ÷ Z_H(X)
-        </Chip>
+        <Part hint="divide">
+          <Chip
+            x={16}
+            y={sumY + 8}
+            w={76}
+            h={18}
+            fontSize={10}
+            opacity={divide}
+            box={`${tone.soft} ${tone.stroke}`}
+          >
+            ÷ Z_H(X)
+          </Chip>
+        </Part>
       ) : null}
       {strip > 0 ? (
-        <Label
-          x={296}
-          y={stripY - 24}
-          size={10}
-          anchor="end"
-          className="fill-ink-faint"
-          opacity={strip}
-          mono
-        >
-          {apart > 0 ? "3 parts, degree < n + 2 each" : `t: ${q.length} coefficients`}
-        </Label>
+        <Part hint="quotient">
+          <Label
+            x={296}
+            y={stripY - 24}
+            size={10}
+            anchor="end"
+            className="fill-ink-faint"
+            opacity={strip}
+            mono
+          >
+            {apart > 0 ? "3 parts, degree < n + 2 each" : `t: ${q.length} coefficients`}
+          </Label>
+        </Part>
       ) : null}
-      {q.map((h, i) => {
-        const shown = span(strip, i / q.length - 0.05, i / q.length + 0.05);
-        if (shown <= 0) return null;
-        const part = Math.min(2, Math.floor(i / per));
-        const local = i - part * per;
-        const xStrip = x0 + (i * width) / q.length;
-        const xRow = x0 + (local * third) / per;
-        const x = lerp(xStrip, xRow, apart);
-        const y = lerp(stripY, rowY(part), apart);
-        const hh = Math.abs(h) * (16 - apart * 6);
-        return (
-          <rect
-            // A coefficient is its degree.
-            // biome-ignore lint/suspicious/noArrayIndexKey: positional coefficients
-            key={i}
-            x={n2(x)}
-            y={n2(h > 0 ? y - hh : y)}
-            width={0.55}
-            height={n2(Math.max(0.4, hh))}
-            className={part === 1 ? tone.fill : "fill-ink-muted"}
-            opacity={n2(shown * (part === 1 ? 0.9 : 0.75) * (1 - commit * 0.45))}
-          />
-        );
-      })}
-      {cut > 0 && apart < 1
-        ? [1, 2].map((k) => (
+      {bars.map((list, part) =>
+        list.length > 0 ? (
+          <Part
+            // A part of t is its place.
+            // biome-ignore lint/suspicious/noArrayIndexKey: the three parts in order
+            key={part}
+            hint="quotient"
+            tags={["t-parts"]}
+            hit={barsBox(part)}
+          >
+            {list}
+          </Part>
+        ) : null,
+      )}
+      {cut > 0 && apart < 1 ? (
+        <Part hint="quotient">
+          {[1, 2].map((k) => (
             <path
               key={k}
               d={`M${n2(x0 + k * third)} ${stripY - 18}V${stripY + 18}`}
@@ -1235,28 +1676,31 @@ export function Round3Drawing({ ctx, frame }: P) {
               opacity={n2(cut * (1 - apart))}
               className="stroke-ink"
             />
-          ))
-        : null}
+          ))}
+        </Part>
+      ) : null}
       {partNames.map((name, k) => (
         <g key={name} opacity={n2(apart)}>
-          {commit > 0 ? (
-            <circle
-              cx={n2(x0 + third + 10)}
-              cy={rowY(k)}
-              r={4.5}
-              opacity={n2(commit)}
-              className={tone.fill}
-            />
-          ) : null}
-          <Label
-            x={x0 + third + 22}
-            y={rowY(k) + 4}
-            size={11}
-            className={commit > 0.5 ? "fill-ink font-medium" : "fill-ink-muted"}
-            mono
-          >
-            {commit > 0.5 ? `[${name}]` : name}
-          </Label>
+          <Part hint="t-parts" shown={apart > 0}>
+            {commit > 0 ? (
+              <circle
+                cx={n2(x0 + third + 10)}
+                cy={rowY(k)}
+                r={4.5}
+                opacity={n2(commit)}
+                className={tone.fill}
+              />
+            ) : null}
+            <Label
+              x={x0 + third + 22}
+              y={rowY(k) + 4}
+              size={11}
+              className={commit > 0.5 ? "fill-ink font-medium" : "fill-ink-muted"}
+              mono
+            >
+              {commit > 0.5 ? `[${name}]` : name}
+            </Label>
+          </Part>
         </g>
       ))}
     </g>
@@ -1266,15 +1710,21 @@ export function Round3Drawing({ ctx, frame }: P) {
       title="Round 3 · Quotient t"
       desc={describe.round3(ctx)}
       main={main}
-      flights={partNames.map((name, k) => (
-        <Flight
-          key={name}
-          a={[x0 + third + 10, rowY(k)]}
-          b={rowAnchor(3)}
-          t={stagger(p, k, 3, 0.8, 0.9, 0.5)}
-          className={tone.fill}
-        />
-      ))}
+      flights={
+        <Part tags={["t-parts", "tx-3"]}>
+          {partNames.map((name, k) => (
+            <Flight
+              key={name}
+              a={[x0 + third + 10, rowY(k)]}
+              b={rowAnchor(3)}
+              t={stagger(p, k, 3, 0.8, 0.9, 0.5)}
+              className={tone.fill}
+            />
+          ))}
+        </Part>
+      }
+      hints={round3Hints()}
+      commit="t-parts"
       transcript={{
         ctx,
         round: 3,
@@ -1315,6 +1765,45 @@ function laneCurve(seed: string): (x: number) => number {
   };
 }
 
+/** The hint of an evaluation's lane: the wires, the permutation's two, and z. */
+function evalHint(key: (typeof EVAL_LANES)[number]["key"]): string {
+  return key === "z" ? "eval-z" : key === "s1" || key === "s2" ? "eval-sigma" : "eval-wires";
+}
+
+function round4Hints(): HoodHint[] {
+  return [
+    {
+      id: "eval-wires",
+      name: "a(ζ), b(ζ), c(ζ)",
+      text: "The three wire polynomials at ζ; with them the verifier checks the gate equation at that one point.",
+      links: ["zeta"],
+    },
+    {
+      id: "eval-sigma",
+      name: "σ₁(ζ), σ₂(ζ)",
+      text: "Two of the permutation's polynomials at ζ, for the copy-constraint check; the third enters through its commitment.",
+      links: ["zeta"],
+    },
+    {
+      id: "eval-z",
+      name: "z(ζω)",
+      text: "The grand product one row on, at ζ·ω, so the verifier can check z's step from one row to the next.",
+      links: ["zeta"],
+    },
+    {
+      id: "zeta",
+      name: "The point ζ",
+      text: "Drawn from the transcript once t was committed: a random point off the domain, where every polynomial is read.",
+      links: ["tx-3"],
+    },
+    {
+      id: "six",
+      name: "Six evaluations",
+      text: "These six numbers go into the proof and are hashed into the transcript, which draws v.",
+    },
+  ];
+}
+
 export function Round4Drawing({ ctx, frame }: P) {
   const p = frame.progress;
   const tone = TONE[ctx.system];
@@ -1328,6 +1817,9 @@ export function Round4Drawing({ ctx, frame }: P) {
     const x = lane.key === "z" ? ZETA_W_X : ZETA_X;
     return { lane, f, y0, x, pt: [x, y0 - f(x) * 11] as Pt };
   });
+  const zetaW = lineX + (ZETA_W_X - ZETA_X) * sweep;
+  const zetaChip = span(p, 0.2, 0.3);
+  const six = span(p, 0.6, 0.7);
   const main = (
     <g>
       <Eyebrow x={16} y={18}>
@@ -1342,76 +1834,76 @@ export function Round4Drawing({ ctx, frame }: P) {
         });
         return (
           <g key={lane.key} opacity={n2(shown)}>
-            <Label x={16} y={y0 + 4} size={11} className="fill-ink-muted" mono>
-              {lane.label}
-            </Label>
-            <path
-              d={smoothPath(curve)}
-              fill="none"
-              strokeWidth={1.1}
-              className={hit > 0 ? "stroke-ink-muted" : "stroke-ink-faint"}
-            />
-            {hit > 0 ? (
-              <g opacity={n2(hit)}>
-                <circle cx={n2(pt[0])} cy={n2(pt[1])} r={3.5} className={tone.fill} />
-                <Chip
-                  x={244}
-                  y={y0 - 9}
-                  w={56}
-                  h={18}
-                  fontSize={10.5}
-                  box={`${tone.soft} ${tone.stroke}`}
-                >
-                  {String(e[lane.value])}
-                </Chip>
-              </g>
-            ) : null}
+            <Part
+              hint={evalHint(lane.key)}
+              tags={["six"]}
+              shown={shown > 0}
+              hit={{ x: 14, y: y0 - 16, width: 290, height: 32 }}
+            >
+              <Label x={16} y={y0 + 4} size={11} className="fill-ink-muted" mono>
+                {lane.label}
+              </Label>
+              <path
+                d={smoothPath(curve)}
+                fill="none"
+                strokeWidth={1.1}
+                className={hit > 0 ? "stroke-ink-muted" : "stroke-ink-faint"}
+              />
+              {hit > 0 ? (
+                <g opacity={n2(hit)}>
+                  <circle cx={n2(pt[0])} cy={n2(pt[1])} r={3.5} className={tone.fill} />
+                  <Chip
+                    x={244}
+                    y={y0 - 9}
+                    w={56}
+                    h={18}
+                    fontSize={10.5}
+                    box={`${tone.soft} ${tone.stroke}`}
+                  >
+                    {String(e[lane.value])}
+                  </Chip>
+                </g>
+              ) : null}
+            </Part>
           </g>
         );
       })}
       {sweep > 0 ? (
         <g>
-          <path
-            d={`M${n2(lineX)} 30V${laneY(4) + 16}`}
-            strokeWidth={1}
-            strokeDasharray="3 4"
-            className="stroke-ink-muted"
-          />
-          <Label x={lineX} y={28} size={12} anchor="middle" className="fill-ink" mono>
-            ζ
-          </Label>
-          <path
-            d={`M${n2(lineX + (ZETA_W_X - ZETA_X) * sweep)} ${laneY(5) - 16}V${laneY(5) + 16}`}
-            strokeWidth={1}
-            strokeDasharray="3 4"
-            className="stroke-ink-muted"
-          />
-          <Label
-            x={lineX + (ZETA_W_X - ZETA_X) * sweep}
-            y={laneY(5) + 30}
-            size={11}
-            anchor="middle"
-            className="fill-ink"
-            mono
-          >
-            ζω
-          </Label>
+          <Part hint="zeta" hit={{ x: lineX - 9, y: 16, width: 18, height: 16 }}>
+            <path
+              d={`M${n2(lineX)} 30V${laneY(4) + 16}`}
+              strokeWidth={1}
+              strokeDasharray="3 4"
+              className="stroke-ink-muted"
+            />
+            <Label x={lineX} y={28} size={12} anchor="middle" className="fill-ink" mono>
+              ζ
+            </Label>
+          </Part>
+          <Part hint="zeta" hit={{ x: zetaW - 12, y: laneY(5) + 18, width: 24, height: 16 }}>
+            <path
+              d={`M${n2(zetaW)} ${laneY(5) - 16}V${laneY(5) + 16}`}
+              strokeWidth={1}
+              strokeDasharray="3 4"
+              className="stroke-ink-muted"
+            />
+            <Label x={zetaW} y={laneY(5) + 30} size={11} anchor="middle" className="fill-ink" mono>
+              ζω
+            </Label>
+          </Part>
         </g>
       ) : null}
-      <Chip
-        x={16}
-        y={262}
-        w={84}
-        h={18}
-        fontSize={10}
-        opacity={span(p, 0.2, 0.3)}
-        text="fill-ink-muted"
-      >
-        {`ζ = ${ctx.data.prover.zeta}`}
-      </Chip>
-      <Label x={112} y={275} size={10} className="fill-ink-faint" opacity={span(p, 0.6, 0.7)}>
-        Six numbers, toy field values
-      </Label>
+      <Part hint="zeta" shown={zetaChip > 0}>
+        <Chip x={16} y={262} w={84} h={18} fontSize={10} opacity={zetaChip} text="fill-ink-muted">
+          {`ζ = ${ctx.data.prover.zeta}`}
+        </Chip>
+      </Part>
+      <Part hint="six" shown={six > 0}>
+        <Label x={112} y={275} size={10} className="fill-ink-faint" opacity={six}>
+          Six numbers, toy field values
+        </Label>
+      </Part>
     </g>
   );
   return (
@@ -1419,15 +1911,21 @@ export function Round4Drawing({ ctx, frame }: P) {
       title="Round 4 · Evaluations at ζ"
       desc={describe.round4(ctx)}
       main={main}
-      flights={points.map(({ lane, y0 }, i) => (
-        <Flight
-          key={lane.key}
-          a={[272, y0]}
-          b={rowAnchor(4)}
-          t={stagger(p, i, 6, 0.62, 0.82, 0.6)}
-          className={tone.fill}
-        />
-      ))}
+      flights={
+        <Part tags={["six", "tx-4"]}>
+          {points.map(({ lane, y0 }, i) => (
+            <Flight
+              key={lane.key}
+              a={[272, y0]}
+              b={rowAnchor(4)}
+              t={stagger(p, i, 6, 0.62, 0.82, 0.6)}
+              className={tone.fill}
+            />
+          ))}
+        </Part>
+      }
+      hints={round4Hints()}
+      commit="six"
       transcript={{
         ctx,
         round: 4,
@@ -1454,6 +1952,38 @@ function opening(seed: string, u0: number) {
     parts.reduce((s, q) => s + q.a * q.f * Math.PI * Math.cos(u * q.f * Math.PI + q.ph), 0);
   const q = (u: number) => (Math.abs(u - u0) < 1e-4 ? df(u0) : (f(u) - f(u0)) / (u - u0));
   return { f, q, f0: f(u0) };
+}
+
+function round5Hints(): HoodHint[] {
+  return [
+    {
+      id: "open-zeta",
+      name: "Opening at ζ",
+      text: "Here f is the polynomials opened at ζ, folded with powers of v; minus its claimed value, it is zero at ζ.",
+      links: ["tx-4"],
+    },
+    {
+      id: "open-zetaw",
+      name: "Opening at ζω",
+      text: "z minus its claimed value z(ζω) is zero at ζω, so X − ζω divides it with no remainder.",
+    },
+    {
+      id: "claim",
+      name: "Claimed value",
+      text: "The value the proof states at the point; subtracting it moves the curve's crossing there down to zero.",
+    },
+    {
+      id: "w-commit",
+      name: "Opening proofs [W_ζ], [W_ζω]",
+      text: "Each quotient's commitment at τ, a curve point drawn, not computed; a valid one exists only if the claim is right.",
+      links: ["tx-5"],
+    },
+    {
+      id: "divides",
+      name: "Exact division",
+      text: "Were the claimed value wrong, X − point would leave a remainder, and no valid opening proof would exist.",
+    },
+  ];
 }
 
 export function Round5Drawing({ ctx, frame }: P) {
@@ -1488,71 +2018,83 @@ export function Round5Drawing({ ctx, frame }: P) {
     const hit: Pt = [tauX, yAt(tauU)];
     return { lane, pts, mid, zx, claimY, hit };
   });
+  const divides = span(p, 0.3, 0.45);
   const main = (
     <g>
       <Eyebrow x={16} y={18}>
         KZG opening proofs
       </Eyebrow>
-      {shapes.map(({ lane, pts, mid, zx, claimY, hit }) => (
-        <g key={lane.key}>
-          <Label x={16} y={lane.top + 4} size={11} className="fill-ink-muted" mono>
-            {divide > 0.5 ? `(${lane.poly}) ÷ (X − ${lane.point})` : lane.poly}
-          </Label>
-          <path d={`M${X0} ${mid}H${X1}`} strokeWidth={0.8} className="stroke-line-strong" />
-          <DrawPath
-            d={smoothPath(pts)}
-            t={draw}
-            strokeWidth={1.4}
-            className={divide > 0 ? tone.stroke : "stroke-ink-muted"}
-          />
-          {claim > 0 && divide < 1 ? (
-            <g opacity={n2(claim * (1 - divide))}>
-              <path
-                d={`M${X0} ${n2(claimY)}H${X1}`}
-                strokeWidth={1}
-                strokeDasharray="3 4"
-                className="stroke-ink-faint"
-              />
-              <path
-                d={`M${n2(zx)} ${mid - 36}V${mid + 36}`}
-                strokeWidth={0.8}
-                className="stroke-line-strong"
-              />
-              <circle cx={n2(zx)} cy={n2(claimY)} r={3.5} className={tone.fill} />
-              <Label x={zx} y={mid + 50} size={11} anchor="middle" className="fill-ink" mono>
-                {lane.point}
+      {shapes.map(({ lane, pts, mid, zx, claimY, hit }) => {
+        const own = lane.key === "wzeta" ? "open-zeta" : "open-zetaw";
+        return (
+          <g key={lane.key}>
+            <Part hint={own} hit={{ x: 14, y: lane.top - 10, width: 286, height: 110 }}>
+              <Label x={16} y={lane.top + 4} size={11} className="fill-ink-muted" mono>
+                {divide > 0.5 ? `(${lane.poly}) ÷ (X − ${lane.point})` : lane.poly}
               </Label>
-            </g>
-          ) : null}
-          {commit > 0 ? (
-            <g opacity={n2(commit)}>
-              <path
-                d={`M${n2(tauX)} ${mid - 38}V${mid + 38}`}
-                strokeWidth={1}
-                strokeDasharray="3 4"
-                className="stroke-ink-muted"
+              <path d={`M${X0} ${mid}H${X1}`} strokeWidth={0.8} className="stroke-line-strong" />
+              <DrawPath
+                d={smoothPath(pts)}
+                t={draw}
+                strokeWidth={1.4}
+                className={divide > 0 ? tone.stroke : "stroke-ink-muted"}
               />
-              <Label x={tauX} y={mid + 52} size={11} anchor="middle" className="fill-ink" mono>
-                τ
-              </Label>
-              <circle cx={n2(hit[0])} cy={n2(hit[1])} r={4.5} className={tone.fill} />
-              <Label
-                x={tauX - 10}
-                y={mid - 26}
-                size={11}
-                anchor="end"
-                className="fill-ink font-medium"
-                mono
-              >
-                {`[${lane.name}]`}
-              </Label>
-            </g>
-          ) : null}
-        </g>
-      ))}
-      <Label x={16} y={290} size={10.5} className="fill-ink-faint" opacity={span(p, 0.3, 0.45)}>
-        f(X) − f(point) divides by (X − point) exactly
-      </Label>
+            </Part>
+            {claim > 0 && divide < 1 ? (
+              <Part hint="claim" tags={[own]}>
+                <g opacity={n2(claim * (1 - divide))}>
+                  <path
+                    d={`M${X0} ${n2(claimY)}H${X1}`}
+                    strokeWidth={1}
+                    strokeDasharray="3 4"
+                    className="stroke-ink-faint"
+                  />
+                  <path
+                    d={`M${n2(zx)} ${mid - 36}V${mid + 36}`}
+                    strokeWidth={0.8}
+                    className="stroke-line-strong"
+                  />
+                  <circle cx={n2(zx)} cy={n2(claimY)} r={3.5} className={tone.fill} />
+                  <Label x={zx} y={mid + 50} size={11} anchor="middle" className="fill-ink" mono>
+                    {lane.point}
+                  </Label>
+                </g>
+              </Part>
+            ) : null}
+            {commit > 0 ? (
+              <Part hint="w-commit" tags={[own]}>
+                <g opacity={n2(commit)}>
+                  <path
+                    d={`M${n2(tauX)} ${mid - 38}V${mid + 38}`}
+                    strokeWidth={1}
+                    strokeDasharray="3 4"
+                    className="stroke-ink-muted"
+                  />
+                  <Label x={tauX} y={mid + 52} size={11} anchor="middle" className="fill-ink" mono>
+                    τ
+                  </Label>
+                  <circle cx={n2(hit[0])} cy={n2(hit[1])} r={4.5} className={tone.fill} />
+                  <Label
+                    x={tauX - 10}
+                    y={mid - 26}
+                    size={11}
+                    anchor="end"
+                    className="fill-ink font-medium"
+                    mono
+                  >
+                    {`[${lane.name}]`}
+                  </Label>
+                </g>
+              </Part>
+            ) : null}
+          </g>
+        );
+      })}
+      <Part hint="divides" shown={divides > 0}>
+        <Label x={16} y={290} size={10.5} className="fill-ink-faint" opacity={divides}>
+          f(X) − f(point) divides by (X − point) exactly
+        </Label>
+      </Part>
     </g>
   );
   return (
@@ -1560,15 +2102,21 @@ export function Round5Drawing({ ctx, frame }: P) {
       title="Round 5 · Opening proofs"
       desc={describe.round5()}
       main={main}
-      flights={shapes.map(({ lane, hit }, k) => (
-        <Flight
-          key={lane.key}
-          a={hit}
-          b={rowAnchor(5)}
-          t={stagger(p, k, 2, 0.7, 0.85, 0.5)}
-          className={tone.fill}
-        />
-      ))}
+      flights={
+        <Part tags={["w-commit", "tx-5"]}>
+          {shapes.map(({ lane, hit }, k) => (
+            <Flight
+              key={lane.key}
+              a={hit}
+              b={rowAnchor(5)}
+              t={stagger(p, k, 2, 0.7, 0.85, 0.5)}
+              className={tone.fill}
+            />
+          ))}
+        </Part>
+      }
+      hints={round5Hints()}
+      commit="w-commit"
       transcript={{
         ctx,
         round: 5,
@@ -1601,6 +2149,36 @@ const EVAL_CHIPS = [
   { label: "σ₂(ζ)", key: "s2" },
   { label: "z(ζω)", key: "zw" },
 ] as const;
+
+function proofHints(): HoodHint[] {
+  return [
+    {
+      id: "points",
+      name: "Nine commitments in G1",
+      text: "[a], [b], [c], [z], the three parts of t and the two opening proofs: curve points, drawn, not computed.",
+    },
+    {
+      id: "evals",
+      name: "Six evaluations",
+      text: "The claimed values at ζ and ζω, field elements the verifier checks against the commitments.",
+    },
+    {
+      id: "uncompressed",
+      name: "snarkjs layout, uncompressed",
+      text: "Each point as its two coordinates, 64 bytes, then the six values of 32 bytes: 768 bytes in all.",
+    },
+    {
+      id: "compressed",
+      name: "Compressed, 480 bytes",
+      text: "Each point in 32 bytes, its x coordinate with one bit for y, and the values unchanged: 480 bytes.",
+    },
+    {
+      id: "estimate",
+      name: "Spec estimate",
+      text: "Spec 15.4 estimates a PLONK proof at under 1 KB; the points in this drawing are drawn, not computed.",
+    },
+  ];
+}
 
 export function ProofDrawing({ ctx, frame }: P) {
   const p = frame.progress;
@@ -1640,67 +2218,80 @@ export function ProofDrawing({ ctx, frame }: P) {
     at2 += s.small * k;
     return x;
   });
+  /** A segment of the strip comes forward with its kind's chips. */
+  const kind = (point: boolean) => [point ? "points" : "evals"];
   const pointsNode = (
     <g>
-      <Eyebrow x={24} y={20}>
-        9 points in G1
-      </Eyebrow>
+      <Part hint="points">
+        <Eyebrow x={24} y={20}>
+          9 points in G1
+        </Eyebrow>
+      </Part>
       {POINT_CHIPS.map((label, i) => {
         const [x, y] = chipXY(i);
+        const o = stagger(p, i, 9, 0, 0.3, 0.6);
         return (
-          <Chip
-            key={label}
-            x={x}
-            y={y}
-            w={66}
-            h={22}
-            fontSize={10.5}
-            opacity={stagger(p, i, 9, 0, 0.3, 0.6)}
-            box={`${tone.soft} ${tone.stroke}`}
-          >
-            {label}
-          </Chip>
+          <Part key={label} hint="points" shown={o > 0}>
+            <Chip
+              x={x}
+              y={y}
+              w={66}
+              h={22}
+              fontSize={10.5}
+              opacity={o}
+              box={`${tone.soft} ${tone.stroke}`}
+            >
+              {label}
+            </Chip>
+          </Part>
         );
       })}
     </g>
   );
   const evalsNode = (
     <g>
-      <Eyebrow x={256} y={20}>
-        6 field elements
-      </Eyebrow>
+      <Part hint="evals">
+        <Eyebrow x={256} y={20}>
+          6 field elements
+        </Eyebrow>
+      </Part>
       {EVAL_CHIPS.map((c, i) => {
         const [x, y] = evalXY(i);
+        const o = stagger(p, i, 6, 0.1, 0.36, 0.6);
         return (
-          <Chip
-            key={c.label}
-            x={x}
-            y={y}
-            w={102}
-            h={22}
-            fontSize={10.5}
-            opacity={stagger(p, i, 6, 0.1, 0.36, 0.6)}
-            box="fill-surface stroke-line-strong"
-          >
-            {`${c.label} ${e[c.key]}`}
-          </Chip>
+          <Part key={c.label} hint="evals" shown={o > 0}>
+            <Chip
+              x={x}
+              y={y}
+              w={102}
+              h={22}
+              fontSize={10.5}
+              opacity={o}
+              box="fill-surface stroke-line-strong"
+            >
+              {`${c.label} ${e[c.key]}`}
+            </Chip>
+          </Part>
         );
       })}
     </g>
   );
   const pointBytes = 9 * 64 * k;
+  const layout = span(p, 0.34, 0.44);
   const stripNode = (
     <g>
-      <Eyebrow x={x0} y={150} opacity={span(p, 0.34, 0.44)}>
-        snarkjs layout
-      </Eyebrow>
-      <g opacity={n2(span(p, 0.34, 0.44))}>
+      <Part hint="uncompressed" shown={layout > 0}>
+        <Eyebrow x={x0} y={150} opacity={layout}>
+          snarkjs layout
+        </Eyebrow>
+      </Part>
+      <g opacity={n2(layout)}>
         {segments.map((s, i) => {
           const x = big[i] ?? x0;
           const w = s.bytes * k;
           const filled = stagger(pack, i, segments.length, 0, 1, 0.7);
           return (
-            <g key={s.key}>
+            <Part key={s.key} hint="uncompressed" tags={kind(s.point)} shown={layout > 0}>
               <rect
                 x={n2(x + 0.5)}
                 y={160}
@@ -1717,58 +2308,79 @@ export function ProofDrawing({ ctx, frame }: P) {
                 rx={2.5}
                 className={s.point ? tone.fill : "fill-ink-muted"}
               />
-            </g>
+            </Part>
           );
         })}
-        <path
-          d={`M${x0} 190V196H${n2(x0 + pointBytes - 2)}V190`}
-          fill="none"
-          strokeWidth={0.8}
-          className="stroke-line-strong"
-        />
-        <path
-          d={`M${n2(x0 + pointBytes + 2)} 190V196H${n2(x0 + 432)}V190`}
-          fill="none"
-          strokeWidth={0.8}
-          className="stroke-line-strong"
-        />
-        <Label x={x0} y={210} size={10.5} className="fill-ink-muted" mono>
-          9 × 64 B
-        </Label>
-        <Label x={x0 + pointBytes + 2} y={210} size={10.5} className="fill-ink-muted" mono>
-          6 × 32 B
-        </Label>
-        <Label x={x0 + 432} y={150} size={12} anchor="end" className="fill-ink" mono>
-          768 B
-        </Label>
+        <Part hint="uncompressed" tags={kind(true)} shown={layout > 0}>
+          <path
+            d={`M${x0} 190V196H${n2(x0 + pointBytes - 2)}V190`}
+            fill="none"
+            strokeWidth={0.8}
+            className="stroke-line-strong"
+          />
+        </Part>
+        <Part hint="uncompressed" tags={kind(false)} shown={layout > 0}>
+          <path
+            d={`M${n2(x0 + pointBytes + 2)} 190V196H${n2(x0 + 432)}V190`}
+            fill="none"
+            strokeWidth={0.8}
+            className="stroke-line-strong"
+          />
+        </Part>
+        <Part hint="uncompressed" tags={kind(true)} shown={layout > 0}>
+          <Label x={x0} y={210} size={10.5} className="fill-ink-muted" mono>
+            9 × 64 B
+          </Label>
+        </Part>
+        <Part hint="uncompressed" tags={kind(false)} shown={layout > 0}>
+          <Label x={x0 + pointBytes + 2} y={210} size={10.5} className="fill-ink-muted" mono>
+            6 × 32 B
+          </Label>
+        </Part>
+        <Part hint="uncompressed" shown={layout > 0}>
+          <Label x={x0 + 432} y={150} size={12} anchor="end" className="fill-ink" mono>
+            768 B
+          </Label>
+        </Part>
       </g>
       <g opacity={n2(small)}>
         {segments.map((s, i) => (
-          <rect
+          <Part
             key={`c${s.key}`}
-            x={n2((compact[i] ?? x0) + 0.5)}
-            y={232}
-            width={n2(s.small * k - 1)}
-            height={16}
-            rx={2.5}
-            strokeWidth={1}
-            className={`fill-none ${s.point ? tone.stroke : "stroke-ink-faint"}`}
-          />
+            hint="compressed"
+            tags={kind(s.point)}
+            shown={small > 0}
+            hit={{ x: (compact[i] ?? x0) + 0.5, y: 232, width: s.small * k - 1, height: 16 }}
+          >
+            <rect
+              x={n2((compact[i] ?? x0) + 0.5)}
+              y={232}
+              width={n2(s.small * k - 1)}
+              height={16}
+              rx={2.5}
+              strokeWidth={1}
+              className={`fill-none ${s.point ? tone.stroke : "stroke-ink-faint"}`}
+            />
+          </Part>
         ))}
-        <Label x={x0 + 480 * k + 10} y={244} size={11} className="fill-ink-muted" mono>
-          480 B compressed
-        </Label>
+        <Part hint="compressed" shown={small > 0}>
+          <Label x={x0 + 480 * k + 10} y={244} size={11} className="fill-ink-muted" mono>
+            480 B compressed
+          </Label>
+        </Part>
       </g>
-      <Label
-        x={456}
-        y={284}
-        size={10}
-        anchor="end"
-        className="fill-ink-faint"
-        opacity={span(p, 0.9, 1)}
-      >
-        Points drawn, not computed · spec 15.4: under 1 KB
-      </Label>
+      <Part hint="estimate" shown={span(p, 0.9, 1) > 0}>
+        <Label
+          x={456}
+          y={284}
+          size={10}
+          anchor="end"
+          className="fill-ink-faint"
+          opacity={span(p, 0.9, 1)}
+        >
+          Points drawn, not computed · spec 15.4: under 1 KB
+        </Label>
+      </Part>
     </g>
   );
   const flights = segments.map((s, i) => {
@@ -1778,19 +2390,21 @@ export function ProofDrawing({ ctx, frame }: P) {
     const from: Pt = [s.from[0] + (s.point ? 33 : 51), s.from[1] + 11];
     const q = easeInOut(t);
     return (
-      <circle
-        key={`f${s.key}`}
-        cx={n2(lerp(from[0], to[0], q))}
-        cy={n2(lerp(from[1], to[1], q))}
-        r={3.5}
-        className={s.point ? tone.fill : "fill-ink-muted"}
-      />
+      <Part key={`f${s.key}`} tags={kind(s.point)}>
+        <circle
+          cx={n2(lerp(from[0], to[0], q))}
+          cy={n2(lerp(from[1], to[1], q))}
+          r={3.5}
+          className={s.point ? tone.fill : "fill-ink-muted"}
+        />
+      </Part>
     );
   });
   return (
     <HoodSvg
       title="Commitments and evaluations"
       desc={describe.proof()}
+      hints={proofHints()}
       panels={[
         { key: "points", box: [16, 6, 240, 128], node: pointsNode },
         { key: "evals", box: [248, 6, 470, 128], node: evalsNode },
@@ -1807,6 +2421,113 @@ export function ProofDrawing({ ctx, frame }: P) {
 
 // ---------------------------------------------------------------- the transcript, replayed
 
+/** The hint of a replayed challenge: β and γ come from one row, so they share theirs. */
+function replayHint(name: ChallengeName): string {
+  return name === "beta" || name === "gamma" ? "re-bg" : `re-${name}`;
+}
+
+function transcriptReplayHints(ctx: Ctx): HoodHint[] {
+  const copied = copiedOf(ctx);
+  const live = ctx.mode === "live";
+  return [
+    {
+      id: "givens",
+      name: "Givens",
+      text: "The bounty's givens, which the program supplies itself; a proof made for another puzzle would not pass.",
+      links: ["re-bg", "pi"],
+    },
+    copied
+      ? {
+          id: "wallet",
+          name: live ? "Signer's wallet" : "Wallet B, the signer",
+          text: live
+            ? "Not the wallet this proof was made for; absorbing it changes every challenge drawn after it."
+            : "The signer is wallet B, but the proof was made for A; absorbing B changes every challenge drawn after it.",
+          links: ["re-bg", "pi"],
+        }
+      : {
+          id: "wallet",
+          name: "Signer's wallet",
+          text: "The program puts the transaction's signer here, so a proof only works when sent from the wallet it was made for.",
+          links: ["re-bg", "pi"],
+        },
+    {
+      id: "from-proof",
+      name: "From the proof",
+      text: "The proof's nine commitments and six evaluations, absorbed in the same order the prover added them.",
+      links: ["re-bg", "re-alpha", "re-zeta", "re-v", "re-u"],
+    },
+    {
+      id: "re-bg",
+      name: "β and γ",
+      text: copied
+        ? "Hashed from public inputs with another wallet, so they differ from the β and γ the proof was made with."
+        : "Hashed from the key, the public inputs and [a], [b], [c]: the same β and γ the prover drew in round 1.",
+      links: ["givens", "wallet", "from-proof"],
+    },
+    {
+      id: "re-alpha",
+      name: "α",
+      text: copied
+        ? "Drawn after β and γ, which already differ, so α differs too."
+        : "Drawn after [z], as in round 2; it weights the permutation check against the gate check.",
+      links: ["from-proof"],
+    },
+    {
+      id: "re-zeta",
+      name: "ζ",
+      text: copied
+        ? "Drawn after a different α, so the program checks at another point than the openings were made for."
+        : "Drawn after the quotient's three commitments: the point where the program checks every identity.",
+      links: ["from-proof", "zh-l1", "pi"],
+    },
+    {
+      id: "re-v",
+      name: "v",
+      text: copied
+        ? "Drawn after a different ζ, so v differs too."
+        : "Drawn after the six evaluations; it folds the openings at ζ into one.",
+      links: ["from-proof"],
+    },
+    {
+      id: "re-u",
+      name: "u",
+      text: copied
+        ? "Hashed only from the two opening proofs, which are unchanged, so u equals the proof's own."
+        : "Drawn from the two opening proofs only; it merges the two openings into one pairing check.",
+      links: ["from-proof"],
+    },
+    copied
+      ? {
+          id: "prover-col",
+          name: live ? "The proof's challenges" : "Made for wallet A",
+          text: "The challenges the proof was made with, shown to compare; the program never sees them, it only replays.",
+        }
+      : {
+          id: "match",
+          name: "Same as the prover's",
+          text: "Same proof, same public inputs, same hash: the replayed challenges equal the prover's with no message back.",
+          links: ["re-bg", "re-alpha", "re-zeta", "re-v", "re-u"],
+        },
+    {
+      id: "zh-l1",
+      name: "Z_H(ζ) and L₁(ζ)",
+      text: "The vanishing polynomial and the first Lagrange polynomial at ζ, which the program evaluates itself for the checks.",
+      links: ["re-zeta"],
+    },
+    {
+      id: "pi",
+      name: "PI(ζ)",
+      text: !copied
+        ? "The public inputs' polynomial at ζ, −Σ xᵢ·Lᵢ(ζ); it brings the givens and the wallet into the gate check."
+        : live
+          ? "Built from other inputs than the proof's, so it differs from the value its openings fit."
+          : "Built with wallet B, so it differs from the value for A that the proof's openings fit.",
+      links: ["givens", "wallet", "re-zeta"],
+    },
+  ];
+}
+
 export function TranscriptDrawing({ ctx, frame }: P) {
   const p = frame.progress;
   const d = ctx.data;
@@ -1820,72 +2541,80 @@ export function TranscriptDrawing({ ctx, frame }: P) {
   const v = d.verifier;
   const pr = d.prover;
   const walletHex = shortHex(hex(copied ? d.senderWallet : d.wallet), 3, 3);
+  const proofT = chipT(givens.length + 1);
   const inputs = (
     <g>
       <Eyebrow x={16} y={18}>
         Built by the program
       </Eyebrow>
       {givens.map((g, i) => (
+        <Part key={g.label} hint="givens" shown={chipT(i) > 0}>
+          <Chip
+            x={16 + (i % 2) * 90}
+            y={30 + Math.floor(i / 2) * 28}
+            w={82}
+            h={22}
+            fontSize={10.5}
+            opacity={chipT(i)}
+            box="fill-surface stroke-line-strong"
+          >
+            {`${g.label} = ${g.value}`}
+          </Chip>
+        </Part>
+      ))}
+      <Part hint="wallet" shown={chipT(givens.length) > 0}>
         <Chip
-          key={g.label}
-          x={16 + (i % 2) * 90}
-          y={30 + Math.floor(i / 2) * 28}
+          x={16}
+          y={30 + Math.ceil(givens.length / 2) * 28}
+          w={172}
+          h={22}
+          fontSize={10.5}
+          opacity={chipT(givens.length)}
+          box={copied ? "fill-danger-soft stroke-danger" : "fill-surface stroke-line-strong"}
+        >
+          {`w = ${walletHex}`}
+        </Chip>
+      </Part>
+      {copied ? (
+        <Part hint="wallet" shown={span(p, 0.2, 0.3) > 0}>
+          <Label
+            x={16}
+            y={30 + Math.ceil(givens.length / 2) * 28 + 38}
+            size={10.5}
+            className="fill-danger"
+            opacity={span(p, 0.2, 0.3)}
+          >
+            {live ? "Not the proof's inputs" : "The signer is wallet B"}
+          </Label>
+        </Part>
+      ) : null}
+      <Part hint="from-proof" shown={proofT > 0}>
+        <Eyebrow x={16} y={206} opacity={proofT}>
+          From the proof
+        </Eyebrow>
+        <Chip
+          x={16}
+          y={216}
           w={82}
           h={22}
           fontSize={10.5}
-          opacity={chipT(i)}
+          opacity={proofT}
+          box={`${tone.soft} ${tone.stroke}`}
+        >
+          9 points
+        </Chip>
+        <Chip
+          x={106}
+          y={216}
+          w={82}
+          h={22}
+          fontSize={10.5}
+          opacity={proofT}
           box="fill-surface stroke-line-strong"
         >
-          {`${g.label} = ${g.value}`}
+          6 values
         </Chip>
-      ))}
-      <Chip
-        x={16}
-        y={30 + Math.ceil(givens.length / 2) * 28}
-        w={172}
-        h={22}
-        fontSize={10.5}
-        opacity={chipT(givens.length)}
-        box={copied ? "fill-danger-soft stroke-danger" : "fill-surface stroke-line-strong"}
-      >
-        {`w = ${walletHex}`}
-      </Chip>
-      {copied ? (
-        <Label
-          x={16}
-          y={30 + Math.ceil(givens.length / 2) * 28 + 38}
-          size={10.5}
-          className="fill-danger"
-          opacity={span(p, 0.2, 0.3)}
-        >
-          {live ? "Not the proof's inputs" : "The signer is wallet B"}
-        </Label>
-      ) : null}
-      <Eyebrow x={16} y={206} opacity={chipT(givens.length + 1)}>
-        From the proof
-      </Eyebrow>
-      <Chip
-        x={16}
-        y={216}
-        w={82}
-        h={22}
-        fontSize={10.5}
-        opacity={chipT(givens.length + 1)}
-        box={`${tone.soft} ${tone.stroke}`}
-      >
-        9 points
-      </Chip>
-      <Chip
-        x={106}
-        y={216}
-        w={82}
-        h={22}
-        fontSize={10.5}
-        opacity={chipT(givens.length + 1)}
-        box="fill-surface stroke-line-strong"
-      >
-        6 values
-      </Chip>
+      </Part>
     </g>
   );
   const colX = copied ? 248 : 264;
@@ -1895,33 +2624,42 @@ export function TranscriptDrawing({ ctx, frame }: P) {
         Challenges, replayed
       </Eyebrow>
       {copied ? (
-        <Label x={420} y={36} size={9.5} anchor="middle" className="fill-ink-faint">
-          {live ? "The proof's" : "Made for A"}
-        </Label>
+        <Part hint="prover-col">
+          <Label x={420} y={36} size={9.5} anchor="middle" className="fill-ink-faint">
+            {live ? "The proof's" : "Made for A"}
+          </Label>
+        </Part>
       ) : null}
       {CHALLENGE_NAMES.map((name, i) => {
         const y = 46 + i * 24;
         const t = rowT(i);
         const differs = pr[name] !== v[name];
+        const hint = replayHint(name);
         return (
           <g key={name} opacity={n2(t)}>
-            <Label x={218} y={y + 4} size={12} className="fill-ink" mono>
-              {CHALLENGE_SYMBOL[name]}
-            </Label>
-            <Chip
-              x={colX}
-              y={y - 9}
-              w={90}
-              h={18}
-              fontSize={10.5}
-              box={
-                copied && differs ? "fill-danger-soft stroke-danger" : `${tone.soft} ${tone.stroke}`
-              }
+            <Part
+              hint={hint}
+              shown={t > 0}
+              hit={{ x: 212, y: y - 10, width: colX + 120 - 212, height: 20 }}
             >
-              {String(v[name])}
-            </Chip>
-            {copied ? (
-              <>
+              <Label x={218} y={y + 4} size={12} className="fill-ink" mono>
+                {CHALLENGE_SYMBOL[name]}
+              </Label>
+              <Chip
+                x={colX}
+                y={y - 9}
+                w={90}
+                h={18}
+                fontSize={10.5}
+                box={
+                  copied && differs
+                    ? "fill-danger-soft stroke-danger"
+                    : `${tone.soft} ${tone.stroke}`
+                }
+              >
+                {String(v[name])}
+              </Chip>
+              {copied ? (
                 <Label
                   x={colX + 104}
                   y={y + 4}
@@ -1932,6 +2670,12 @@ export function TranscriptDrawing({ ctx, frame }: P) {
                 >
                   {differs ? "≠" : "="}
                 </Label>
+              ) : (
+                <CheckMark x={colX + 108} y={y} s={9} t={t} className="stroke-success" />
+              )}
+            </Part>
+            {copied ? (
+              <Part hint="prover-col" tags={[hint]} shown={t > 0}>
                 <Chip
                   x={376}
                   y={y - 9}
@@ -1943,22 +2687,16 @@ export function TranscriptDrawing({ ctx, frame }: P) {
                 >
                   {String(pr[name])}
                 </Chip>
-              </>
-            ) : (
-              <CheckMark x={colX + 108} y={y} s={9} t={t} className="stroke-success" />
-            )}
+              </Part>
+            ) : null}
           </g>
         );
       })}
-      {copied ? (
+      <Part hint={copied ? "re-u" : "match"} shown={rowT(5) > 0}>
         <Label x={214} y={196} size={10} className="fill-ink-faint" opacity={rowT(5)}>
-          u hashes only the two openings
+          {copied ? "u hashes only the two openings" : "The same as the prover's"}
         </Label>
-      ) : (
-        <Label x={214} y={196} size={10} className="fill-ink-faint" opacity={rowT(5)}>
-          The same as the prover's
-        </Label>
-      )}
+      </Part>
     </g>
   );
   const piNode = (
@@ -1966,43 +2704,54 @@ export function TranscriptDrawing({ ctx, frame }: P) {
       <Eyebrow x={214} y={222}>
         Evaluated by the program
       </Eyebrow>
-      <Chip x={214} y={232} w={120} h={20} fontSize={10} text="fill-ink-muted">
-        {`Z_H(ζ) ${d.atZeta.verifier.zh}`}
-      </Chip>
-      <Chip x={342} y={232} w={120} h={20} fontSize={10} text="fill-ink-muted">
-        {`L₁(ζ) ${d.atZeta.verifier.l1}`}
-      </Chip>
-      <Chip
-        x={214}
-        y={260}
-        w={120}
-        h={22}
-        fontSize={11}
-        box={copied ? "fill-danger-soft stroke-danger" : `${tone.soft} ${tone.stroke}`}
-      >
-        {`PI(ζ) ${d.atZeta.verifier.pi}`}
-      </Chip>
-      <Label x={342} y={275} size={10} className={copied ? "fill-danger" : "fill-ink-faint"} mono>
-        {copied ? `${live ? "The proof's" : "For A"}: ${d.atZeta.prover.pi}` : "−Σ xᵢ·Lᵢ(ζ)"}
-      </Label>
+      <Part hint="zh-l1" shown={piT > 0}>
+        <Chip x={214} y={232} w={120} h={20} fontSize={10} text="fill-ink-muted">
+          {`Z_H(ζ) ${d.atZeta.verifier.zh}`}
+        </Chip>
+      </Part>
+      <Part hint="zh-l1" shown={piT > 0}>
+        <Chip x={342} y={232} w={120} h={20} fontSize={10} text="fill-ink-muted">
+          {`L₁(ζ) ${d.atZeta.verifier.l1}`}
+        </Chip>
+      </Part>
+      <Part hint="pi" shown={piT > 0}>
+        <Chip
+          x={214}
+          y={260}
+          w={120}
+          h={22}
+          fontSize={11}
+          box={copied ? "fill-danger-soft stroke-danger" : `${tone.soft} ${tone.stroke}`}
+        >
+          {`PI(ζ) ${d.atZeta.verifier.pi}`}
+        </Chip>
+      </Part>
+      <Part hint="pi" shown={piT > 0}>
+        <Label x={342} y={275} size={10} className={copied ? "fill-danger" : "fill-ink-faint"} mono>
+          {copied ? `${live ? "The proof's" : "For A"}: ${d.atZeta.prover.pi}` : "−Σ xᵢ·Lᵢ(ζ)"}
+        </Label>
+      </Part>
     </g>
   );
   const flights = d.publicInputs.map((g, i) => {
     const from: Pt = [16 + (i % 2) * 90 + 41, 41 + Math.floor(i / 2) * 28];
+    const wallet = i === d.publicInputs.length - 1;
     return (
-      <Flight
-        key={`f${g.label}`}
-        a={from}
-        b={[218, 50]}
-        t={stagger(p, i, d.publicInputs.length, 0.18, 0.36, 0.5)}
-        className={i === d.publicInputs.length - 1 && copied ? "fill-danger" : tone.fill}
-      />
+      <Part key={`f${g.label}`} tags={[wallet ? "wallet" : "givens", "re-bg"]}>
+        <Flight
+          a={from}
+          b={[218, 50]}
+          t={stagger(p, i, d.publicInputs.length, 0.18, 0.36, 0.5)}
+          className={wallet && copied ? "fill-danger" : tone.fill}
+        />
+      </Part>
     );
   });
   return (
     <HoodSvg
       title="Transcript replayed"
       desc={describe.transcript(ctx)}
+      hints={transcriptReplayHints(ctx)}
       panels={[
         { key: "inputs", box: [10, 6, 196, 244], node: inputs },
         { key: "table", box: [208, 6, 470, 202], node: table },
@@ -2133,6 +2882,64 @@ function Arrow({
   );
 }
 
+/**
+ * A transparent band along a thin line, so a part drawn as an arrow is easy to
+ * point at; `trim` leaves that share of each end to the parts drawn there.
+ */
+function LineHit({ from, to, trim = 0 }: { from: Pt; to: Pt; trim?: number }) {
+  const a: Pt = [lerp(from[0], to[0], trim), lerp(from[1], to[1], trim)];
+  const b: Pt = [lerp(to[0], from[0], trim), lerp(to[1], from[1], trim)];
+  return (
+    <path
+      d={linePath([a, b])}
+      fill="none"
+      stroke="transparent"
+      strokeWidth={10}
+      strokeLinecap="round"
+    />
+  );
+}
+
+function combineHints(ctx: Ctx): HoodHint[] {
+  const copied = copiedOf(ctx);
+  return [
+    {
+      id: "d-terms",
+      name: "[D], the linearisation",
+      text: "Key and proof commitments, each scaled by numbers from the evaluations and challenges, added into one point; drawn, not computed.",
+    },
+    {
+      id: "f-terms",
+      name: "[F]",
+      text: "[D] plus the wire and permutation commitments times powers of v: one point for one opening check; drawn, not computed.",
+      links: ["d-terms"],
+    },
+    {
+      id: "e-point",
+      name: "[E]",
+      text: "The generator times one number built from the claimed evaluations, u and PI(ζ); drawn, not computed.",
+    },
+    {
+      id: "fe",
+      name: "F − E",
+      text: copied
+        ? "With the replayed challenges and PI(ζ), it lands away from where the proof's openings expect it; drawn, not computed."
+        : "Committed minus claimed: the point the opening proofs must account for in the pairing check; drawn, not computed.",
+      links: ["f-terms", "e-point"],
+    },
+    ...(copied
+      ? [
+          {
+            id: "expected",
+            name: ctx.mode === "live" ? "Expected" : "For wallet A",
+            text: "Where F − E would land with the challenges the proof was made with, the only place its openings fit; drawn, not computed.",
+            links: ["fe"],
+          },
+        ]
+      : []),
+  ];
+}
+
 export function CombineDrawing({ ctx, frame }: P) {
   const p = frame.progress;
   const d = ctx.data;
@@ -2188,8 +2995,10 @@ export function CombineDrawing({ ctx, frame }: P) {
     [E[0] - 22, E[1] + 12],
     ...pts,
   ]);
+  const ghostT = span(p, 0.84, 0.96);
+  const fLine = span(p, 0.42, 0.52);
   return (
-    <HoodSvg title="Commitments combined" desc={describe.combine(ctx)}>
+    <HoodSvg title="Commitments combined" desc={describe.combine(ctx)} hints={combineHints(ctx)}>
       <Eyebrow x={24} y={20}>
         {narrow ? "Linear combination" : "Linear combination of commitments"}
       </Eyebrow>
@@ -2207,41 +3016,43 @@ export function CombineDrawing({ ctx, frame }: P) {
         )),
       )}
       {copied ? (
-        <g opacity={n2(span(p, 0.84, 0.96) * 0.9)}>
-          <path
-            d={linePath(ghost)}
-            fill="none"
-            strokeWidth={1}
-            strokeDasharray="2 4"
-            className="stroke-ink-faint"
-          />
-          <path
-            d={linePath([ghostE, ghostF])}
-            fill="none"
-            strokeWidth={1}
-            strokeDasharray="2 4"
-            className="stroke-ink-muted"
-          />
-          <circle
-            cx={n2(ghostF[0])}
-            cy={n2(ghostF[1])}
-            r={7}
-            fill="none"
-            strokeWidth={1.2}
-            strokeDasharray="2 2"
-            className="stroke-ink-muted"
-          />
-          <Label
-            x={ghostF[0] + (ghostRight ? 12 : -12)}
-            y={ghostF[1] + 16}
-            size={10.5}
-            anchor={ghostRight ? "start" : "end"}
-            className="fill-ink-muted"
-            mono
-          >
-            {ctx.mode === "live" ? "Expected" : "For wallet A"}
-          </Label>
-        </g>
+        <Part hint="expected" shown={ghostT > 0}>
+          <g opacity={n2(ghostT * 0.9)}>
+            <path
+              d={linePath(ghost)}
+              fill="none"
+              strokeWidth={1}
+              strokeDasharray="2 4"
+              className="stroke-ink-faint"
+            />
+            <path
+              d={linePath([ghostE, ghostF])}
+              fill="none"
+              strokeWidth={1}
+              strokeDasharray="2 4"
+              className="stroke-ink-muted"
+            />
+            <circle
+              cx={n2(ghostF[0])}
+              cy={n2(ghostF[1])}
+              r={7}
+              fill="none"
+              strokeWidth={1.2}
+              strokeDasharray="2 2"
+              className="stroke-ink-muted"
+            />
+            <Label
+              x={ghostF[0] + (ghostRight ? 12 : -12)}
+              y={ghostF[1] + 16}
+              size={10.5}
+              anchor={ghostRight ? "start" : "end"}
+              className="fill-ink-muted"
+              mono
+            >
+              {ctx.mode === "live" ? "Expected" : "For wallet A"}
+            </Label>
+          </g>
+        </Part>
       ) : null}
       {pts.slice(1).map((to, i) => {
         const from = pts[i] ?? to;
@@ -2250,9 +3061,14 @@ export function CombineDrawing({ ctx, frame }: P) {
         const label = isD ? D_TERMS[i] : F_TERMS[i - nD];
         const mid: Pt = [(from[0] + to[0]) / 2, (from[1] + to[1]) / 2];
         return (
-          // A term is its position in the sum.
-          // biome-ignore lint/suspicious/noArrayIndexKey: positional terms
-          <g key={`t${i}`}>
+          <Part
+            // A term is its position in the sum.
+            // biome-ignore lint/suspicious/noArrayIndexKey: positional terms
+            key={`t${i}`}
+            hint={isD ? "d-terms" : "f-terms"}
+            shown={t > 0}
+          >
+            {t > 0 ? <LineHit from={from} to={to} /> : null}
             <Arrow
               from={from}
               to={to}
@@ -2271,12 +3087,14 @@ export function CombineDrawing({ ctx, frame }: P) {
                 {label}
               </Label>
             ) : null}
-          </g>
+          </Part>
         );
       })}
-      <circle cx={n2(O[0])} cy={n2(O[1])} r={2.5} className="fill-ink-faint" />
+      <Part tags={["d-terms", "e-point"]}>
+        <circle cx={n2(O[0])} cy={n2(O[1])} r={2.5} className="fill-ink-faint" />
+      </Part>
       {termT(nD - 1) >= 1 ? (
-        <g>
+        <Part hint="d-terms">
           <circle cx={n2(D[0])} cy={n2(D[1])} r={3.5} className="fill-ink" />
           <Label
             x={D[0] - 10}
@@ -2288,10 +3106,10 @@ export function CombineDrawing({ ctx, frame }: P) {
           >
             [D]
           </Label>
-        </g>
+        </Part>
       ) : null}
       {termT(pts.length - 2) >= 1 ? (
-        <g>
+        <Part hint="f-terms">
           <circle
             cx={n2(F[0])}
             cy={n2(F[1])}
@@ -2308,52 +3126,62 @@ export function CombineDrawing({ ctx, frame }: P) {
           >
             [F]
           </Label>
-        </g>
+        </Part>
       ) : null}
-      <Arrow from={O} to={E} t={eT} className="stroke-ink" width={1.6} />
-      {eT >= 1 ? (
-        <Label
-          x={E[0] - 8}
-          y={E[1] + 16}
-          size={12}
-          anchor="end"
-          className="fill-ink font-medium"
-          mono
-        >
-          [E]
-        </Label>
-      ) : null}
-      {fe > 0 ? (
-        <g opacity={n2(fe)}>
-          <path
-            d={linePath([E, F])}
-            fill="none"
-            strokeWidth={1.6}
-            strokeDasharray="5 4"
-            className={bad}
-          />
+      <Part hint="e-point" shown={eT > 0}>
+        {eT > 0 ? <LineHit from={O} to={E} /> : null}
+        <Arrow from={O} to={E} t={eT} className="stroke-ink" width={1.6} />
+        {eT >= 1 ? (
           <Label
-            x={feLabel.x}
-            y={feLabel.y}
-            size={11.5}
-            anchor={feLabel.anchor}
-            className={copied ? "fill-danger" : "fill-ink"}
+            x={E[0] - 8}
+            y={E[1] + 16}
+            size={12}
+            anchor="end"
+            className="fill-ink font-medium"
             mono
           >
-            F − E
+            [E]
           </Label>
-        </g>
+        ) : null}
+      </Part>
+      {fe > 0 ? (
+        <Part hint="fe">
+          <LineHit from={E} to={F} trim={0.15} />
+          <g opacity={n2(fe)}>
+            <path
+              d={linePath([E, F])}
+              fill="none"
+              strokeWidth={1.6}
+              strokeDasharray="5 4"
+              className={bad}
+            />
+            <Label
+              x={feLabel.x}
+              y={feLabel.y}
+              size={11.5}
+              anchor={feLabel.anchor}
+              className={copied ? "fill-danger" : "fill-ink"}
+              mono
+            >
+              F − E
+            </Label>
+          </g>
+        </Part>
       ) : null}
-      <Label x={24} y={266} size={10} className="fill-ink-muted" opacity={span(p, 0.42, 0.52)} mono>
-        {narrow
-          ? "[F] = [D] + v·[a] + … + v⁵·[σ₂]"
-          : "[F] = [D] + v·[a] + v²·[b] + v³·[c] + v⁴·[σ₁] + v⁵·[σ₂]"}
-      </Label>
-      <Label x={24} y={284} size={10} className="fill-ink-muted" opacity={span(p, 0.72, 0.82)} mono>
-        {narrow
-          ? "[E] = e·[1]₁, with PI(ζ) in e"
-          : "[E] = e·[1]₁, e from the evaluations, u and PI(ζ)"}
-      </Label>
+      <Part hint="f-terms" shown={fLine > 0}>
+        <Label x={24} y={266} size={10} className="fill-ink-muted" opacity={fLine} mono>
+          {narrow
+            ? "[F] = [D] + v·[a] + … + v⁵·[σ₂]"
+            : "[F] = [D] + v·[a] + v²·[b] + v³·[c] + v⁴·[σ₁] + v⁵·[σ₂]"}
+        </Label>
+      </Part>
+      <Part hint="e-point" shown={eT > 0}>
+        <Label x={24} y={284} size={10} className="fill-ink-muted" opacity={eT} mono>
+          {narrow
+            ? "[E] = e·[1]₁, with PI(ζ) in e"
+            : "[E] = e·[1]₁, e from the evaluations, u and PI(ζ)"}
+        </Label>
+      </Part>
     </HoodSvg>
   );
 }
@@ -2389,6 +3217,43 @@ function Dial({
       <circle cx={cx} cy={cy} r={2.6} className={className.replace("stroke-", "fill-")} />
     </g>
   );
+}
+
+function pairingHints(ctx: Ctx): HoodHint[] {
+  const copied = copiedOf(ctx);
+  return [
+    {
+      id: "left",
+      name: "Left pairing",
+      text: "e(W_ζ + u·W_ζω, [x]₂): both opening proofs, merged with u, paired with τ in G2; drawn, not computed.",
+    },
+    {
+      id: "right",
+      name: "Right pairing",
+      text: copied
+        ? "Its G1 point is built with the replayed challenges, so it is another point than the proof needs; drawn, not computed."
+        : "The openings moved to their points, ζ and ζω, plus F − E, paired with G2's generator; drawn, not computed.",
+    },
+    {
+      id: "g1-side",
+      name: "The G1 side",
+      text: "The point being paired, added up from its terms like vectors; drawn, not computed.",
+    },
+    {
+      id: "dial",
+      name: "Pairing value, as an angle",
+      text: "A pairing's value is an element of a large group; here it is drawn as an angle, not computed.",
+      links: ["compare"],
+    },
+    {
+      id: "compare",
+      name: "Both sides, overlaid",
+      text: copied
+        ? "The two needles on one face point apart: the pairings differ, so the program rejects the proof."
+        : "The two needles on one face point the same way: the pairings are equal, so the check holds.",
+      links: ["dial"],
+    },
+  ];
 }
 
 export function PairingDrawing({ ctx, frame }: P) {
@@ -2438,60 +3303,74 @@ export function PairingDrawing({ ctx, frame }: P) {
     const startPt = arrows[0]?.from ?? at;
     return (
       <g key={tile.key} opacity={n2(Math.max(0.001, shown))}>
-        <rect
-          x={tile.x}
-          y={28}
-          width={214}
-          height={170}
-          rx={12}
-          strokeWidth={1}
-          className={
-            bad && finished ? "fill-danger-soft stroke-danger" : "fill-surface stroke-line-strong"
-          }
-        />
-        {tile.lines.map((line, k) => (
-          <Label key={line} x={tile.x + 14} y={52 + k * 16} size={11} className="fill-ink" mono>
-            {line}
+        <Part hint={tile.key} shown={shown > 0}>
+          <rect
+            x={tile.x}
+            y={28}
+            width={214}
+            height={170}
+            rx={12}
+            strokeWidth={1}
+            className={
+              bad && finished ? "fill-danger-soft stroke-danger" : "fill-surface stroke-line-strong"
+            }
+          />
+          {tile.lines.map((line, k) => (
+            <Label key={line} x={tile.x + 14} y={52 + k * 16} size={11} className="fill-ink" mono>
+              {line}
+            </Label>
+          ))}
+        </Part>
+        <Part hint="g1-side" tags={[tile.key]} shown={sumT > 0}>
+          {arrows.map((a) => (
+            <g key={a.name}>
+              {a.t > 0 ? <LineHit from={a.from} to={a.to} /> : null}
+              <Arrow
+                from={a.from}
+                to={a.to}
+                t={a.t}
+                className={bad ? "stroke-danger" : tone.stroke}
+                width={1.2}
+              />
+            </g>
+          ))}
+          {sumT >= 1 ? (
+            <g>
+              <path
+                d={linePath([startPt, at])}
+                strokeWidth={1}
+                strokeDasharray="2 3"
+                className="stroke-ink-faint"
+              />
+              <circle
+                cx={n2(at[0])}
+                cy={n2(at[1])}
+                r={3.5}
+                className={bad ? "fill-danger" : tone.fill}
+              />
+            </g>
+          ) : null}
+        </Part>
+        <Part hint={tile.key} shown={shown > 0}>
+          <Label x={tile.x + 14} y={186} size={9.5} className="fill-ink-faint" minor>
+            {tile.g2}
           </Label>
-        ))}
-        {arrows.map((a) => (
-          <g key={a.name}>
-            <Arrow
-              from={a.from}
-              to={a.to}
-              t={a.t}
-              className={bad ? "stroke-danger" : tone.stroke}
-              width={1.2}
-            />
-          </g>
-        ))}
-        {sumT >= 1 ? (
-          <g>
-            <path
-              d={linePath([startPt, at])}
-              strokeWidth={1}
-              strokeDasharray="2 3"
-              className="stroke-ink-faint"
-            />
-            <circle
-              cx={n2(at[0])}
-              cy={n2(at[1])}
-              r={3.5}
-              className={bad ? "fill-danger" : tone.fill}
-            />
-          </g>
-        ) : null}
-        <Label x={tile.x + 14} y={186} size={9.5} className="fill-ink-faint" minor>
-          {tile.g2}
-        </Label>
-        <Dial
-          cx={cx}
-          cy={130}
-          r={30}
-          angle={tile.angle}
-          shown={needles}
-          className={bad ? "stroke-danger" : tone.stroke}
-        />
+        </Part>
+        <Part
+          hint="dial"
+          tags={[tile.key]}
+          shown={shown > 0}
+          hit={{ x: cx - 32, y: 98, width: 64, height: 64 }}
+        >
+          <Dial
+            cx={cx}
+            cy={130}
+            r={30}
+            angle={tile.angle}
+            shown={needles}
+            className={bad ? "stroke-danger" : tone.stroke}
+          />
+        </Part>
       </g>
     );
   });
@@ -2502,45 +3381,48 @@ export function PairingDrawing({ ctx, frame }: P) {
   const [rx, ry] = polar(ocx, ocy, 26, right);
   const compare = (
     <g opacity={n2(overlay)}>
-      <circle
-        cx={ocx}
-        cy={ocy}
-        r={38}
-        className={finished ? (fails ? "fill-danger-soft" : "fill-success-soft") : "fill-sunken"}
-      />
-      <circle cx={ocx} cy={ocy} r={30} fill="none" strokeWidth={1.2} className={stroke} />
-      <path
-        d={`M${ocx} ${ocy}L${n2(lx)} ${n2(ly)}`}
-        strokeWidth={2}
-        strokeLinecap="round"
-        className={tone.stroke}
-      />
-      <path
-        d={`M${ocx} ${ocy}L${n2(rx)} ${n2(ry)}`}
-        strokeWidth={2}
-        strokeDasharray={copied ? undefined : "3 3"}
-        strokeLinecap="round"
-        className={copied ? "stroke-danger" : "stroke-ink"}
-      />
-      <circle cx={ocx} cy={ocy} r={3} className="fill-ink" />
-      <Label
-        x={ocx + 52}
-        y={ocy + 6}
-        size={18}
-        className={finished ? (fails ? "fill-danger" : "fill-success") : "fill-ink-faint"}
-        mono
-      >
-        {finished ? (fails ? "≠" : "=") : p >= 0.88 ? "…" : ""}
-      </Label>
-      <Label x={ocx - 50} y={ocy + 4} size={10.5} anchor="end" className="fill-ink-faint">
-        Both sides, overlaid
-      </Label>
+      <Part hint="compare" shown={overlay > 0}>
+        <circle
+          cx={ocx}
+          cy={ocy}
+          r={38}
+          className={finished ? (fails ? "fill-danger-soft" : "fill-success-soft") : "fill-sunken"}
+        />
+        <circle cx={ocx} cy={ocy} r={30} fill="none" strokeWidth={1.2} className={stroke} />
+        <path
+          d={`M${ocx} ${ocy}L${n2(lx)} ${n2(ly)}`}
+          strokeWidth={2}
+          strokeLinecap="round"
+          className={tone.stroke}
+        />
+        <path
+          d={`M${ocx} ${ocy}L${n2(rx)} ${n2(ry)}`}
+          strokeWidth={2}
+          strokeDasharray={copied ? undefined : "3 3"}
+          strokeLinecap="round"
+          className={copied ? "stroke-danger" : "stroke-ink"}
+        />
+        <circle cx={ocx} cy={ocy} r={3} className="fill-ink" />
+        <Label
+          x={ocx + 52}
+          y={ocy + 6}
+          size={18}
+          className={finished ? (fails ? "fill-danger" : "fill-success") : "fill-ink-faint"}
+          mono
+        >
+          {finished ? (fails ? "≠" : "=") : p >= 0.88 ? "…" : ""}
+        </Label>
+        <Label x={ocx - 50} y={ocy + 4} size={10.5} anchor="end" className="fill-ink-faint">
+          Both sides, overlaid
+        </Label>
+      </Part>
     </g>
   );
   return (
     <HoodSvg
       title="Pairing check"
       desc={describe.pairing(ctx)}
+      hints={pairingHints(ctx)}
       panels={[
         { key: "left", box: [10, 22, 236, 204], node: tileNodes[0] },
         { key: "right", box: [244, 22, 470, 204], node: tileNodes[1] },
@@ -2548,16 +3430,18 @@ export function PairingDrawing({ ctx, frame }: P) {
       ]}
     >
       {tileNodes}
-      <Label
-        x={240}
-        y={120}
-        size={20}
-        anchor="middle"
-        className={finished && fails ? "fill-danger" : "fill-ink-faint"}
-        mono
-      >
-        {finished && fails ? "≠" : "="}
-      </Label>
+      <Part hint="compare" shown={overlay > 0}>
+        <Label
+          x={240}
+          y={120}
+          size={20}
+          anchor="middle"
+          className={finished && fails ? "fill-danger" : "fill-ink-faint"}
+          mono
+        >
+          {finished && fails ? "≠" : "="}
+        </Label>
+      </Part>
       {compare}
     </HoodSvg>
   );

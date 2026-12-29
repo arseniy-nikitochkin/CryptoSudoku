@@ -27,7 +27,7 @@ function unitText(value: number, unit: FigureUnit): string {
   }
 }
 
-/** A spec estimate in words: "128 B to 256 B", "under 1 KB", "about 968,000 CU", "none in the spec". */
+/** A spec estimate in words: "192 B to 384 B", "under 1 KB", "about 968,000 CU", "none in the spec". */
 export function estimateText(figure: Figure): string {
   if (!figure.known) return "none in the spec";
   const about = figure.approximate ? "about " : "";
@@ -90,7 +90,7 @@ export interface FigureRow {
   readonly label: string;
   readonly estimate: string;
   readonly source: string;
-  /** The estimate with its section, "Spec 15.4: 128 B to 256 B", or "Spec: none". */
+  /** The estimate with its section, "Spec 15.4: 192 B to 384 B", or "Spec: none". */
   readonly cited: string;
   readonly placeholder: string;
 }

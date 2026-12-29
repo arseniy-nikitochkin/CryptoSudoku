@@ -4,6 +4,7 @@
  * is a picture over the real numbers; the bars below are the computed values.
  */
 
+import { type HoodHint, Part } from "../../draw/hints.tsx";
 import { BLOWUP, LDE_SIZE, TRACE_LENGTH } from "../params.ts";
 import { STARK_TITLES } from "../titles.ts";
 import {
@@ -63,6 +64,54 @@ export function describeExtension(props: StarkDrawingProps): string {
   return `Each of the 4 trace columns is interpolated on the trace domain H, ${TRACE_LENGTH} points, into a polynomial of degree at most ${TRACE_LENGTH - 1}; v's has degree ${v?.degree}. Each is then evaluated at the ${LDE_SIZE} points of the coset ${lde.ldeDomain.shift}·⟨${lde.ldeDomain.generator}⟩, which share no point with H: blowup ${BLOWUP}. The curve is a picture over the real numbers; in the field the values look scattered, from ${v?.onLde.slice(0, 4).join(", ")} on. Extended row 0, at x = ${row?.x}, is (${row?.values.join(", ")}) with salt ${row?.salt}: ${lde.salt.label}`;
 }
 
+/** The extension's hints: H and the coset, the curve, the field's values, the extended row and its salt. */
+function extensionHints(computed: boolean): HoodHint[] {
+  return [
+    {
+      id: "h",
+      name: "Trace domain H",
+      text: "The points the trace rows sit on; a column's values there fix its polynomial, of degree below the trace length.",
+      links: ["curve"],
+    },
+    {
+      id: "coset",
+      name: "Extension coset",
+      text: "More points, shifted so that none is in H; each column's polynomial is evaluated and committed here.",
+      links: ["curve", "values"],
+    },
+    {
+      id: "curve",
+      name: "Column polynomial",
+      text: "The one polynomial through column v's values on H, drawn over the real numbers as a picture, not to scale.",
+      links: ["h", "coset"],
+    },
+    {
+      id: "values",
+      name: computed ? "Values in the field" : "Extended values",
+      text: computed
+        ? "The same polynomial at the coset points, computed with toy parameters in a field of 257 elements, where values look scattered."
+        : "The polynomial's values at the coset points; the stub computes none, so the bars are drawn, not computed.",
+      links: ["coset"],
+    },
+    ...(computed
+      ? [
+          {
+            id: "row",
+            name: "Extended row 0",
+            text: "Every column's value at the first coset point: one row of the extension, which becomes one Merkle leaf.",
+            links: ["salt"],
+          },
+          {
+            id: "salt",
+            name: "Salt",
+            text: "Bytes from the page's fixed seed, in place of the hiding mode's randomness, which keeps a leaf's hash from revealing its row.",
+            links: ["row"],
+          },
+        ]
+      : []),
+  ];
+}
+
 export function ExtensionDrawing(props: StarkDrawingProps) {
   const { run, frame } = props;
   const p = shownProgress(props);
@@ -105,18 +154,32 @@ export function ExtensionDrawing(props: StarkDrawingProps) {
           ? `Low-degree extension · ${n} points to ${n * BLOWUP}, blowup ${BLOWUP}`
           : `Low-degree extension · blowup ${BLOWUP}`}
       </Eyebrow>
-      <Label x={X0} y={48} size={9.5} className="fill-ink-faint">
-        {pictureNote}
-      </Label>
+      <Part tags={["curve"]}>
+        <Label x={X0} y={48} size={9.5} className="fill-ink-faint">
+          {pictureNote}
+        </Label>
+      </Part>
       <g opacity={n2(span(p, 0, 0.1))}>
-        <circle cx={legend.h} cy={legend.y - 3.5} r={3} className="fill-ink" />
-        <Label x={legend.h + 7} y={legend.y} size={9.5} className="fill-ink-muted">
-          {hText}
-        </Label>
-        <circle cx={legend.c} cy={legend.y - 3.5} r={2.4} className={STARK.fill} />
-        <Label x={legend.c + 7} y={legend.y} size={9.5} className="fill-ink-muted">
-          {cText}
-        </Label>
+        <Part
+          hint="h"
+          shown={span(p, 0, 0.1) > 0}
+          hit={{ x: legend.h - 4, y: legend.y - 11, width: hW + 12, height: 15 }}
+        >
+          <circle cx={legend.h} cy={legend.y - 3.5} r={3} className="fill-ink" />
+          <Label x={legend.h + 7} y={legend.y} size={9.5} className="fill-ink-muted">
+            {hText}
+          </Label>
+        </Part>
+        <Part
+          hint="coset"
+          shown={span(p, 0, 0.1) > 0}
+          hit={{ x: legend.c - 4, y: legend.y - 11, width: cW + 12, height: 15 }}
+        >
+          <circle cx={legend.c} cy={legend.y - 3.5} r={2.4} className={STARK.fill} />
+          <Label x={legend.c + 7} y={legend.y} size={9.5} className="fill-ink-muted">
+            {cText}
+          </Label>
+        </Part>
       </g>
     </g>
   );
@@ -125,59 +188,67 @@ export function ExtensionDrawing(props: StarkDrawingProps) {
     <g>
       {/* Axis: the group unrolled, H every 16th element, the coset between. */}
       <path d={`M${X0} ${AXIS_Y}H${X1}`} strokeWidth={1} className="stroke-line-strong" />
-      {traceV.map((v, i) => {
-        const x = xOf(16 * i);
-        const t = easeOut(stagger(rise, i, TRACE_LENGTH, 0, 1));
-        if (t <= 0) return null;
-        const y = AXIS_Y + (yOf(v) - AXIS_Y) * t;
-        return (
-          <g key={`h${x}`}>
-            <path d={`M${n2(x)} ${AXIS_Y}V${n2(y)}`} strokeWidth={0.8} className="stroke-line" />
-            <circle cx={n2(x)} cy={n2(y)} r={3} className="fill-ink" />
-            {lde ? (
-              <Label
-                x={x}
-                y={AXIS_Y + 13}
-                size={9}
-                anchor="middle"
-                className="fill-ink-muted"
-                mono
-                opacity={t}
-              >
-                {String(v)}
-              </Label>
-            ) : null}
-          </g>
-        );
-      })}
-      <DrawPath d={linePath(curve)} t={draw} strokeWidth={1.4} className={STARK.stroke} />
-      {Array.from({ length: LDE_SIZE }, (_, j) => {
-        if (j >= sampled) return null;
-        const d = 1 + 4 * j;
-        const x = xOf(d);
-        const y = yOf(cyclicSpline(traceV, d / 16));
-        return (
-          <g key={`c${x}`}>
-            <path
-              d={`M${n2(x)} ${AXIS_Y - 3}V${AXIS_Y + 3}`}
-              strokeWidth={0.9}
-              className={STARK.stroke}
-            />
-            <circle cx={n2(x)} cy={n2(y)} r={2} className={STARK.fill} />
-          </g>
-        );
-      })}
+      <Part hint="h" shown={rise > 0}>
+        {traceV.map((v, i) => {
+          const x = xOf(16 * i);
+          const t = easeOut(stagger(rise, i, TRACE_LENGTH, 0, 1));
+          if (t <= 0) return null;
+          const y = AXIS_Y + (yOf(v) - AXIS_Y) * t;
+          return (
+            <g key={`h${x}`}>
+              <path d={`M${n2(x)} ${AXIS_Y}V${n2(y)}`} strokeWidth={0.8} className="stroke-line" />
+              <circle cx={n2(x)} cy={n2(y)} r={3} className="fill-ink" />
+              {lde ? (
+                <Label
+                  x={x}
+                  y={AXIS_Y + 13}
+                  size={9}
+                  anchor="middle"
+                  className="fill-ink-muted"
+                  mono
+                  opacity={t}
+                >
+                  {String(v)}
+                </Label>
+              ) : null}
+            </g>
+          );
+        })}
+      </Part>
+      <Part hint="curve" shown={draw > 0}>
+        <DrawPath d={linePath(curve)} t={draw} strokeWidth={1.4} className={STARK.stroke} />
+      </Part>
+      <Part hint="coset" shown={sampled > 0}>
+        {Array.from({ length: LDE_SIZE }, (_, j) => {
+          if (j >= sampled) return null;
+          const d = 1 + 4 * j;
+          const x = xOf(d);
+          const y = yOf(cyclicSpline(traceV, d / 16));
+          return (
+            <g key={`c${x}`}>
+              <path
+                d={`M${n2(x)} ${AXIS_Y - 3}V${AXIS_Y + 3}`}
+                strokeWidth={0.9}
+                className={STARK.stroke}
+              />
+              <circle cx={n2(x)} cy={n2(y)} r={2} className={STARK.fill} />
+            </g>
+          );
+        })}
+      </Part>
     </g>
   );
 
   const caption = lde ? (
-    <Para x={X0} y={186} width={narrow ? 272 : X1 - X0} size={9.5} opacity={span(sample, 0, 0.1)}>
-      {`v at the ${LDE_SIZE} coset points, computed in F₂₅₇: in a finite field the values look scattered`}
-    </Para>
+    <Part hint="values" shown={span(sample, 0, 0.1) > 0}>
+      <Para x={X0} y={186} width={narrow ? 272 : X1 - X0} size={9.5} opacity={span(sample, 0, 0.1)}>
+        {`v at the ${LDE_SIZE} coset points, computed in F₂₅₇: in a finite field the values look scattered`}
+      </Para>
+    </Part>
   ) : null;
 
   const bars = (
-    <g>
+    <Part hint="values" shown={sampled > 0}>
       <path d={`M${X0} ${BAR_BASE}H${X1}`} strokeWidth={0.8} className="stroke-line" />
       {lde
         ? ldeV.map((v, j) => {
@@ -210,7 +281,7 @@ export function ExtensionDrawing(props: StarkDrawingProps) {
               />
             ) : null,
           )}
-    </g>
+    </Part>
   );
 
   const rowLayout = useRowLayout(
@@ -228,9 +299,11 @@ export function ExtensionDrawing(props: StarkDrawingProps) {
       layout={rowLayout}
     />
   ) : mode === "drawn" ? (
-    <Para x={X0} y={268} width={narrow ? 272 : X1 - X0}>
-      The stub extends nothing: the points and bars are drawn, not computed.
-    </Para>
+    <Part tags={["values"]}>
+      <Para x={X0} y={268} width={narrow ? 272 : X1 - X0}>
+        The stub extends nothing: the points and bars are drawn, not computed.
+      </Para>
+    </Part>
   ) : null;
 
   const half = xOf(128);
@@ -241,6 +314,7 @@ export function ExtensionDrawing(props: StarkDrawingProps) {
       title={STARK_TITLES.lde}
       desc={describeExtension(props)}
       mode={mode}
+      hints={extensionHints(lde !== null)}
       height={lde ? Math.max(300, Math.ceil(rowLayout.bottom + 6)) : 300}
       panels={[
         { key: "head", box: HEAD_BOX, node: head },
@@ -355,19 +429,22 @@ function ExtendedRow({
   const saltX = chipsX + values.length * pitch;
   return (
     <g opacity={o < 1 ? n2(o) : undefined}>
-      <Label x={X0} y={266} size={10.5} className="fill-ink-muted">
-        Extended row 0
-      </Label>
-      <Label x={layout.xLabelX} y={266} size={10} className="fill-ink-faint" mono>
-        {`x = ${x}`}
-      </Label>
-      {values.map((v, k) => (
-        // biome-ignore lint/suspicious/noArrayIndexKey: positional marks of a fixed drawing
-        <Chip key={`${k}-${v}`} x={chipsX + k * pitch} y={chipsY} w={chipW} h={17} size={9.5}>
-          {String(v)}
-        </Chip>
-      ))}
+      <Part hint="row">
+        <Label x={X0} y={266} size={10.5} className="fill-ink-muted">
+          Extended row 0
+        </Label>
+        <Label x={layout.xLabelX} y={266} size={10} className="fill-ink-faint" mono>
+          {`x = ${x}`}
+        </Label>
+        {values.map((v, k) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: positional marks of a fixed drawing
+          <Chip key={`${k}-${v}`} x={chipsX + k * pitch} y={chipsY} w={chipW} h={17} size={9.5}>
+            {String(v)}
+          </Chip>
+        ))}
+      </Part>
       <Chip
+        hint="salt"
         x={saltX}
         y={chipsY}
         w={saltW}
@@ -378,18 +455,22 @@ function ExtendedRow({
       >
         {`Salt ${salt}`}
       </Chip>
-      <Label
-        x={layout.leaf.x}
-        y={layout.leaf.y}
-        size={10}
-        anchor={layout.leaf.anchor}
-        className="fill-ink-faint"
-      >
-        → leaf 0
-      </Label>
-      <Para x={X0} y={layout.noteY} width={layout.width} size={9.5}>
-        {SALT_NOTE}
-      </Para>
+      <Part hint="row">
+        <Label
+          x={layout.leaf.x}
+          y={layout.leaf.y}
+          size={10}
+          anchor={layout.leaf.anchor}
+          className="fill-ink-faint"
+        >
+          → leaf 0
+        </Label>
+      </Part>
+      <Part hint="salt">
+        <Para x={X0} y={layout.noteY} width={layout.width} size={9.5}>
+          {SALT_NOTE}
+        </Para>
+      </Part>
     </g>
   );
 }
