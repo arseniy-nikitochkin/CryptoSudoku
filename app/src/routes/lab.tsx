@@ -2,7 +2,6 @@ import { createFileRoute, redirect, useHydrated, useNavigate } from "@tanstack/r
 import { Suspense, useState } from "react";
 import type { BoardCheckDetail } from "../chain/events.ts";
 import { BoardFigure } from "../features/activity/BoardFigure.tsx";
-import { DesignCompare } from "../features/hood/DesignCompare.tsx";
 import { LabTheatre, warmTheatre } from "../features/hood/lazy.ts";
 import { HOOD_SYSTEMS, type HoodSystem, type HoodVariation } from "../features/hood/model.ts";
 import {
@@ -171,7 +170,6 @@ function Lab() {
           compute figure is a spec estimate, with its section, or a placeholder marked as such.
         </p>
       </div>
-      {hydrated ? <DesignCompare /> : null}
     </Page>
   );
 }

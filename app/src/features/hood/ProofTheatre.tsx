@@ -23,7 +23,6 @@ import { IconPause, IconPlay, IconReplay, IconSkipBack, IconX } from "../../ui/i
 import { SegmentedControl } from "../../ui/SegmentedControl.tsx";
 import { Tooltip } from "../../ui/Tooltip.tsx";
 import { CLOCK_SPEEDS, type ClockSpeed } from "./clock.ts";
-import { useDesign } from "./design-compare.ts";
 import { HintLayer } from "./draw/hints.tsx";
 import { type HoodView, HoodViewProvider, NARROW_PX_PER_UNIT, TONE, VIEW_W } from "./draw/svg.tsx";
 import {
@@ -771,7 +770,6 @@ function Controls({
   const compact = useCompact(ref);
   const nextSpeed = CLOCK_SPEEDS[(CLOCK_SPEEDS.indexOf(c.speed) + 1) % CLOCK_SPEEDS.length] ?? 1;
   const runLabel = c.playing ? "Pause" : "Play";
-  const { controls: placement } = useDesign();
   const transport = (
     <div className="flex shrink-0 items-center gap-x-2.5">
       <div className="flex items-center gap-0.5">
@@ -822,7 +820,7 @@ function Controls({
           onClick={c.onForward}
         />
       </div>
-      {stageControl && placement !== "right-after-speed" ? (
+      {stageControl ? (
         <>
           <span aria-hidden="true" className="h-6 w-px shrink-0 bg-line" />
           <StageButton controls={c} system={system} />
@@ -850,50 +848,17 @@ function Controls({
       onChange={(v) => c.onSpeed(Number(v) as ClockSpeed)}
     />
   );
-  const divider = <span aria-hidden="true" className="h-6 w-px shrink-0 bg-line" />;
-  // Where the controls sit is one of the lab's design comparisons (spec 8); the DOM order
+  // The view's name, the run's controls centred, then the speed (spec 8); the DOM order
   // follows the visual one, so Tab moves through them as they read.
-  if (placement === "center")
-    return (
-      <fieldset
-        ref={ref}
-        aria-label="Playback"
-        data-hood-controls={placement}
-        className="m-0 grid w-full min-w-0 grid-cols-[1fr_auto_1fr] items-center gap-x-3 border-0 p-0"
-      >
-        <div className="min-w-0 justify-self-start">{lead}</div>
-        {transport}
-        <div className="flex min-w-0 justify-self-end">{speed}</div>
-      </fieldset>
-    );
   return (
     <fieldset
       ref={ref}
       aria-label="Playback"
-      data-hood-controls={placement}
-      className="m-0 flex w-full min-w-0 items-center gap-x-3 border-0 p-0"
+      className="m-0 grid w-full min-w-0 grid-cols-[1fr_auto_1fr] items-center gap-x-3 border-0 p-0"
     >
-      <div className="mr-auto min-w-0">{lead}</div>
-      {placement === "right-before-speed" ? (
-        <>
-          {transport}
-          {divider}
-          {speed}
-        </>
-      ) : (
-        <>
-          {speed}
-          {divider}
-          {/* After the speed, the stage control sits between it and the run's controls. */}
-          {stageControl ? (
-            <>
-              <StageButton controls={c} system={system} />
-              {divider}
-            </>
-          ) : null}
-          {transport}
-        </>
-      )}
+      <div className="min-w-0 justify-self-start">{lead}</div>
+      {transport}
+      <div className="flex min-w-0 justify-self-end">{speed}</div>
     </fieldset>
   );
 }

@@ -8,7 +8,6 @@
 import { createContext, type ReactNode, useContext, useId } from "react";
 import { cn } from "../../../lib/cn.ts";
 import { symbolOf } from "../../../sudoku/format.ts";
-import { useDesign } from "../design-compare.ts";
 import type { HoodSystem } from "../model.ts";
 import { clamp01, n2 } from "./geometry.ts";
 import { describeWithHints, HintTable, type HoodHint, Part, useShownHint } from "./hints.tsx";
@@ -386,11 +385,7 @@ export type ChipProps = {
 /** Width of a monospaced character, as a share of the font size. */
 const MONO_CHAR = 0.6;
 
-/**
- * A value chip's box, in the design the lab's comparison has chosen (spec 8): a
- * capsule, or flat, with square corners, its tint and no outline, and a mark at
- * its left in the colour the outline had, so an active or refused chip still shows.
- */
+/** A value chip's box: a capsule, its fill and outline from `box` (spec 8). */
 export function ChipBox({
   x,
   y,
@@ -407,44 +402,17 @@ export function ChipBox({
   box: string;
   dashed?: boolean;
 }) {
-  const { chips } = useDesign();
-  const dash = dashed ? "2 3" : undefined;
-  if (chips === "capsule")
-    return (
-      <rect
-        x={n2(x)}
-        y={n2(y)}
-        width={n2(width)}
-        height={n2(height)}
-        rx={n2(height / 2)}
-        strokeWidth={1}
-        strokeDasharray={dash}
-        className={box}
-      />
-    );
-  const classes = box.split(/\s+/).filter(Boolean);
-  // A surface fill vanishes without its outline, so flat chips sit on the sunken tint.
-  const fill = classes
-    .filter((c) => !c.startsWith("stroke-"))
-    .map((c) => (c === "fill-surface" ? "fill-sunken" : c));
-  const stroke = classes.filter((c) => c.startsWith("stroke-"));
   return (
-    <g>
-      <rect
-        x={n2(x)}
-        y={n2(y)}
-        width={n2(width)}
-        height={n2(height)}
-        rx={2}
-        className={fill.join(" ")}
-      />
-      <path
-        d={`M${n2(x + 1.5)} ${n2(y + 3)}V${n2(y + height - 3)}`}
-        strokeWidth={2}
-        strokeDasharray={dash}
-        className={stroke.join(" ")}
-      />
-    </g>
+    <rect
+      x={n2(x)}
+      y={n2(y)}
+      width={n2(width)}
+      height={n2(height)}
+      rx={n2(height / 2)}
+      strokeWidth={1}
+      strokeDasharray={dashed ? "2 3" : undefined}
+      className={box}
+    />
   );
 }
 
