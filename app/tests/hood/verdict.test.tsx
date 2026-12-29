@@ -836,7 +836,20 @@ describe.each([
     expect(partText("prize")).toMatch(/pending|not yet|waiting/i);
     expectNoSuccessClaims(s);
     expect(desc()).toMatch(/wait|pending|not yet/i);
-    expect(verdictOf(track).summary(s.ctx)).toMatch(/wait/i);
+    // The summary says the verdict is not known yet and that it follows the transaction's result.
+    const summary = verdictOf(track).summary(s.ctx);
+    expect(summary).toMatch(/result/i);
+    expect(summary).toMatch(/transaction/i);
+    expect(summary).toMatch(/wait|once|until|when|after|follow|not (yet )?known|pending/i);
+    // It names no outcome: neither success nor any failure, no winner or payment, and none of the
+    // reasons a finished run gives.
+    expect(summary).not.toMatch(
+      /accepted|reject|refus|declin|cancel|expired|no proof|failed|wrong|recorded|record the|winner|paid|pays|prize/i,
+    );
+    for (const e of ENDINGS) {
+      const reason = e.scene().ctx.outcome.reason;
+      if (reason) expect(summary).not.toContain(reason);
+    }
     expect(`${everything(s)}`).not.toMatch(/share paid|created for|not created|not paid/i);
   });
 
