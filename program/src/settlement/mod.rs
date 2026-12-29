@@ -137,8 +137,10 @@ pub fn all_winners_paid(bounty: &BountyAccount<'_>) -> Result<bool, ProgramError
 
 /// Closes a Bounty account as [`close_program_account`] does. The compiler
 /// keeps the handle from being used after the close, because the routine
-/// consumes it. A copy of its view taken before the close is not covered
-/// (`state` module).
+/// consumes it. A copy of its view taken before the close can still be
+/// passed to another program, and its address, owner, lamports, flags, data
+/// length and borrow state read. Its data cannot be read, because the lint
+/// refuses the data borrows (`state` module).
 pub fn close_bounty_account(
     bounty: BountyAccount<'_>,
     recipient: &mut AccountView,
@@ -149,8 +151,10 @@ pub fn close_bounty_account(
 
 /// Closes a Submission account as [`close_program_account`] does. The compiler
 /// keeps the handle from being used after the close, because the routine
-/// consumes it. A copy of its view taken before the close is not covered
-/// (`state` module).
+/// consumes it. A copy of its view taken before the close can still be
+/// passed to another program, and its address, owner, lamports, flags, data
+/// length and borrow state read. Its data cannot be read, because the lint
+/// refuses the data borrows (`state` module).
 pub fn close_submission_account(
     submission: SubmissionAccount<'_>,
     recipient: &mut AccountView,
@@ -404,6 +408,10 @@ fn move_lamports(
         .lamports()
         .checked_add(amount)
         .ok_or(ProgramError::ArithmeticOverflow)?;
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "credits the recipient, a wallet passed as a plain account; the debit goes through the handle"
+    )]
     to.set_lamports(to_balance);
     Ok(())
 }

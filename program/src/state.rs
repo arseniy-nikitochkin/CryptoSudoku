@@ -14,16 +14,32 @@
 //!   its handles. `Bounty::from_bytes` and `Submission::from_bytes` view plain
 //!   bytes, exist only for the host layout test, and are not compiled for the
 //!   SBF target. A Bounty is created only through a `NewBountyAddress`.
+//!   `Bounty::initialize` and `Submission::record_commit` are private to this
+//!   module and its handles; their callers are `BountyAccount::create` and
+//!   `SubmissionAccount::create_or_overwrite`.
 //! - Clippy (`program/clippy.toml`, run with `-D warnings`). The raw data
 //!   borrows of `AccountView` (`try_borrow`, `try_borrow_mut`, and the
 //!   unchecked and raw-pointer accessors) are refused except in the handles'
-//!   module and in `token::borrow_owned`.
+//!   module and in `token::borrow_owned`. Its methods that change an account
+//!   (`set_lamports`, `assign`, `close`, `close_unchecked`) are refused except
+//!   in the handles' module and in the statement of `settlement::move_lamports`
+//!   that credits a wallet. `AccountView::new_unchecked`, which builds a view
+//!   from a raw pointer, is refused everywhere.
 //! - Review. `AccountView` is `Copy`, so a copy of the view a handle exposes can
-//!   still have its lamports set, its owner assigned, or be closed, and can
-//!   outlive the handle. The handles' `set_lamports` and `close` are visible to
-//!   the whole crate; that only the settlement routines call them is a rule of
-//!   the code, not of the compiler. The handles do not record whether the
-//!   account is writable. An `#[allow]` added elsewhere would silence the lint.
+//!   outlive the handle. From that copy, code can read the account's address,
+//!   owner, lamports, flags (signer, writable, executable), data length and
+//!   borrow state, and can pass it to another program. Code cannot read its
+//!   data, because the lint refuses the data borrows. The handles'
+//!   `set_lamports` and `close` and the calls to other programs are visible to
+//!   the whole crate; that only the settlement routines use them to move funds
+//!   is a rule of the code, not of the compiler. The handles do not record
+//!   whether the account is writable. An `#[allow]` added elsewhere would
+//!   silence the lint, and code added inside the allowed scopes is not linted.
+//!   Unsafe code can reach account data or change an account without calling a
+//!   listed method, for example by casting an `AccountView` to a pointer.
+//!   Dependency helpers, such as pinocchio-token's `from_account_view*` and the
+//!   sysvar readers, read account data outside the lint, each after its own
+//!   owner or address check; the program calls none of them today.
 
 mod account;
 
@@ -277,7 +293,7 @@ impl Bounty {
 
     /// Writes every field of a new bounty at the address for `(creator, id)`
     /// with `bump`. Counters, flags and the winners list start at zero.
-    pub(crate) fn initialize(
+    fn initialize(
         &mut self,
         bump: u8,
         creator: &Address,
@@ -418,7 +434,7 @@ impl Submission {
 
     /// Writes every field for a new or replaced commitment, with
     /// `state = Committed` (spec 5.3 `commit`).
-    pub(crate) fn record_commit(
+    fn record_commit(
         &mut self,
         bump: u8,
         bounty: &Address,

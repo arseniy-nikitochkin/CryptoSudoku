@@ -7,11 +7,12 @@
 //! so no borrow has to be held across a call to another program. What this
 //! does and does not enforce is listed in the `state` module.
 
-// The handles are where a Bounty's or a Submission's data is borrowed; the
-// rest of the program goes through them (`program/clippy.toml`).
+// The handles are where a Bounty's or a Submission's data is borrowed, and
+// where their lamports are set and they are closed; the rest of the program
+// goes through them (`program/clippy.toml`).
 #![allow(
     clippy::disallowed_methods,
-    reason = "the handles are the one place that borrows Bounty and Submission data"
+    reason = "the handles are the one place that borrows Bounty and Submission data, sets their lamports and closes them"
 )]
 
 use pinocchio::{
