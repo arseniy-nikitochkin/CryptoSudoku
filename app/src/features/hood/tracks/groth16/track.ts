@@ -32,7 +32,7 @@ function computed(ctx: Ctx): readonly HonestyLabel[] {
 
 /** Every Groth16 scheme is checked this way: none uses gnark's commitment extension (spec 8, 15.5). */
 const PLAIN =
-  "These are the stages of plain Groth16 over BLS12-381 as the program's own verifier checks it (spec 15.4).";
+  "This is plain Groth16 over BLS12-381, as the program's own verifier checks it (spec 15.4).";
 
 const witness: HoodStage<Groth16Data> = {
   id: "witness",
@@ -74,7 +74,7 @@ const constraints: HoodStage<Groth16Data> = {
   notes: (ctx) =>
     ctx.mode === "lab"
       ? [
-          "Simplified: a sum of 10 and a product of 24 with every value in 1 to 4 means 1, 2, 3 and 4. A real circuit chooses its own gadgets, and this one would not hold for 9x9.",
+          "The lab's shortcut: four values, each from 1 to 4, that add up to 10 and multiply to 24 must be 1, 2, 3 and 4. That only works on a 4x4 board. A real circuit uses other checks.",
         ]
       : [],
   honesty: computed,
@@ -91,8 +91,8 @@ const polynomials: HoodStage<Groth16Data> = {
   describe: describe.polynomials,
   facts: (ctx) => [
     { label: "Points drawn", value: `${ctx.data.qap.xs.length} of ${ctx.data.rows.length}` },
-    { label: "deg A, B, C", value: String(ctx.data.qap.A.length - 1) },
-    { label: "deg h", value: String(ctx.data.qap.H.length - 1) },
+    { label: "Degree of A, B, C", value: String(ctx.data.qap.A.length - 1) },
+    { label: "Degree of h", value: String(ctx.data.qap.H.length - 1) },
   ],
   honesty: (ctx) => (ctx.mode === "lab" ? [{ kind: "toy" }] : [{ kind: "drawn" }]),
   proveShare: 0.65,
@@ -189,9 +189,9 @@ export const groth16Track: HoodTrack<Groth16Data> = {
       const d = ctx.data;
       const r = d.firstBroken === null ? null : d.rows[d.firstBroken];
       return r
-        ? `The witness breaks constraint ${(d.firstBroken ?? 0) + 1}, ${r.where}: ${r.numeric}, where it must be ${r.c}. This solution has no valid witness, so no valid proof can exist. Nothing is sent and no fee is paid.`
+        ? `The browser stopped at the witness: the solution breaks constraint ${(d.firstBroken ?? 0) + 1}, ${r.where}. It gives ${r.numeric}, where it must be ${r.c}. This solution has no valid witness, so no valid proof can exist. Nothing is sent and no fee is paid.`
         : "This solution has no valid witness, so no valid proof can exist. Nothing is sent and no fee is paid.";
     }
-    return "The pairing check fails: the program builds the public inputs from the signer, wallet B, but the proof was made for wallet A, so vk_x differs and the product of the four pairings is not 1.";
+    return "The pairing check fails. The proof was made for wallet A, but wallet B sent it. The program builds the public inputs from the sender's wallet, so they differ from the proof's. Its vk_x no longer matches the proof, and the product of the four pairings is not 1.";
   },
 };

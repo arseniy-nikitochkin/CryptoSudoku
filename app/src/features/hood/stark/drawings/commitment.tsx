@@ -131,14 +131,14 @@ function commitmentHints(computed: boolean, ribbon: readonly RibbonItem[]): Hood
     {
       id: "leaves",
       name: "Leaves",
-      text: "One leaf per extended row: the row's values hashed with a salt that stands in for the hiding mode's randomness.",
+      text: "One leaf per extended row: the row's values hashed together with a salt, which stands in for the hiding mode's randomness.",
     },
     ...(computed
       ? [
           {
             id: "leaf-0",
             name: "Leaf 0",
-            text: "Extended row 0 with its salt; opening it later takes the sibling hashes on its path, from which anyone recomputes the root.",
+            text: "Extended row 0 with its salt. To open it later, the browser also sends the sibling hashes on its path, and anyone can recompute the root from them.",
             links: [MERKLE_TAGS.path, MERKLE_TAGS.siblings, "root"],
           },
         ]
@@ -146,12 +146,12 @@ function commitmentHints(computed: boolean, ribbon: readonly RibbonItem[]): Hood
     {
       id: "nodes",
       name: "Hash levels",
-      text: "Each node hashes its two children, level by level, so a change to any leaf changes the root.",
+      text: "Each node is the hash of its two children. Change any leaf and the root changes too.",
     },
     {
       id: "root",
       name: "Trace root",
-      text: "One hash that commits to every salted row; it goes into the transcript before any challenge is drawn.",
+      text: "One hash that commits to every salted row. It goes into the transcript before any challenge is drawn.",
       links: ["tx-trace-root", MERKLE_TAGS.root],
     },
     {

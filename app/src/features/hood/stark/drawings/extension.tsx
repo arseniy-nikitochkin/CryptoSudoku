@@ -70,27 +70,27 @@ function extensionHints(computed: boolean): HoodHint[] {
     {
       id: "h",
       name: "Trace domain H",
-      text: "The points the trace rows sit on; a column's values there fix its polynomial, of degree below the trace length.",
+      text: "The points the trace rows sit on. A column's values at these points fix its curve.",
       links: ["curve"],
     },
     {
       id: "coset",
       name: "Extension coset",
-      text: "More points, shifted so that none is in H; each column's polynomial is evaluated and committed here.",
+      text: "The new points, shifted so that none of them is a trace point. Each column's curve is read and committed here.",
       links: ["curve", "values"],
     },
     {
       id: "curve",
       name: "Column polynomial",
-      text: "The one polynomial through column v's values on H, drawn over the real numbers as a picture, not to scale.",
+      text: "The one curve through column v's values on H. It is drawn with ordinary numbers as a picture, not to scale.",
       links: ["h", "coset"],
     },
     {
       id: "values",
       name: computed ? "Values in the field" : "Extended values",
       text: computed
-        ? "The same polynomial at the coset points, computed with toy parameters in a field of 257 elements, where values look scattered."
-        : "The polynomial's values at the coset points; the stub computes none, so the bars are drawn, not computed.",
+        ? "The same curve read at the coset points, computed with toy parameters in a field of 257 elements. There the values look scattered."
+        : "The curve's values at the coset points. The stub computes none, so the bars are drawn, not computed.",
       links: ["coset"],
     },
     ...(computed
@@ -98,13 +98,13 @@ function extensionHints(computed: boolean): HoodHint[] {
           {
             id: "row",
             name: "Extended row 0",
-            text: "Every column's value at the first coset point: one row of the extension, which becomes one Merkle leaf.",
+            text: "Every column's value at the first coset point. This one row of the extension becomes one Merkle leaf.",
             links: ["salt"],
           },
           {
             id: "salt",
             name: "Salt",
-            text: "Bytes from the page's fixed seed, in place of the hiding mode's randomness, which keeps a leaf's hash from revealing its row.",
+            text: "Bytes from the page's fixed seed, added to the row before it is hashed. They stand in for the hiding mode's randomness, which keeps a leaf's hash from revealing its row.",
             links: ["row"],
           },
         ]

@@ -56,6 +56,14 @@ export function honestyTexts(root: ParentNode = document): string[] {
   );
 }
 
+/**
+ * True when one of the labels opens with the mark (spec 8: each label "still opens with its
+ * mark"). The tail of a label is plain words the spec does not fix, so only its opening is read.
+ */
+export function opens(texts: readonly string[], mark: string): boolean {
+  return texts.some((t) => t.startsWith(mark));
+}
+
 /** The kinds of the honesty labels of the shown stage. */
 export function honestyKinds(root: ParentNode = document): string[] {
   return [...root.querySelectorAll<HTMLElement>("[data-honesty]")].map(

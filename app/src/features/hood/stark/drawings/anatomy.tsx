@@ -76,17 +76,17 @@ export const PART_HINTS: readonly HoodHint[] = [
   {
     id: partHint("commitments"),
     name: "Trace and quotient commitments",
-    text: "The two Merkle roots, from which the verifier replays the transcript and against which it checks every opened row.",
+    text: "The two Merkle roots. The verifier replays the transcript from them and checks every opened row against them.",
   },
   {
     id: partHint("evaluations"),
     name: "Out-of-domain evaluations",
-    text: "The committed polynomials' values at ζ and its shifts, for the check C(ζ) = Q(ζ)·(ζ¹⁶ − 1).",
+    text: "The committed curves' values at ζ and its shifts, for the check C(ζ) = Q(ζ)·(ζ¹⁶ − 1).",
   },
   {
     id: partHint("fri-roots"),
     name: "FRI round commitments",
-    text: "One Merkle root per folding round, each fixing its layer before that round's β is drawn.",
+    text: "One Merkle root per folding round. Each fixes its layer before that round's β is drawn.",
   },
   {
     id: partHint("final-polynomial"),
@@ -96,12 +96,12 @@ export const PART_HINTS: readonly HoodHint[] = [
   {
     id: partHint("nonce"),
     name: "Grinding nonce",
-    text: "The nonce whose hash meets the zero-bit target; the verifier checks it with one hash.",
+    text: "The nonce whose hash meets the zero-bit target. The verifier checks it with one hash.",
   },
   {
     id: partHint("query-openings"),
     name: "Query openings",
-    text: "At each query, the trace row, the quotient row and a pair per FRI round, with their salts and Merkle paths.",
+    text: "For each query: the trace row, the quotient row and one pair per FRI round, with their salts and Merkle paths.",
     links: ["kind-values", "kind-salts", "kind-paths"],
   },
 ];
@@ -113,14 +113,14 @@ function anatomyHints(placeholder: boolean): HoodHint[] {
       id: "bar",
       name: placeholder ? "The stub's proof" : "The proof",
       text: placeholder
-        ? "The stub's random placeholder bytes, drawn with the toy proof's parts scaled to that size: not a measurement."
+        ? "The stub's random placeholder bytes, drawn with the toy proof's parts scaled to that size. Not a measurement."
         : "Every byte of the toy proof in order, computed with toy parameters and coloured by part.",
     },
     ...PART_HINTS,
     {
       id: "query-bounds",
       name: "Query boundaries",
-      text: "Where each query's openings start; every query carries the same kinds of openings.",
+      text: "Where each query's openings begin. Every query carries the same kinds of openings.",
       links: [partHint("query-openings")],
     },
     {
@@ -134,17 +134,17 @@ function anatomyHints(placeholder: boolean): HoodHint[] {
     {
       id: "kind-values",
       name: "Opened values",
-      text: "The rows and FRI pairs from which the verifier recomputes the leaves' hashes, D(x) and the folds.",
+      text: "The opened rows and FRI pairs. From them the verifier recomputes the leaves' hashes, D(x) and the folds.",
     },
     {
       id: "kind-salts",
       name: "Salts",
-      text: "Each opened leaf's salt, needed to recompute its hash; it stands in for the hiding mode's randomness.",
+      text: "The salt of each opened leaf, needed to recompute its hash. It stands in for the hiding mode's randomness.",
     },
     {
       id: "kind-paths",
       name: "Merkle paths",
-      text: "The sibling hashes from each opened leaf up to its root: most of a STARK proof's bytes.",
+      text: "The sibling hashes from each opened leaf up to its root. They are most of a STARK proof's bytes.",
       links: [partHint("query-openings")],
     },
   ];

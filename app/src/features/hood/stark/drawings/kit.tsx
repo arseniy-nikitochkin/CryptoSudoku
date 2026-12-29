@@ -136,17 +136,17 @@ const NO_HINTS: readonly HoodHint[] = [];
 /** What a not-reached drawing's reason means, by the reason's words. */
 const NOT_REACHED_TEXT: Readonly<Record<string, string>> = {
   "Not reached: the prover stopped at the trace.":
-    "A wrong solution breaks a constraint in the trace, so the prover has no valid trace and never gets this far.",
+    "A wrong solution breaks a rule in the trace. The browser has no valid trace, so it never gets this far.",
   "Not reached: the prover made no proof.":
-    "A wrong solution breaks a constraint in the trace, so the prover stops before any proof exists.",
+    "A wrong solution breaks a rule in the trace, so the browser stops before any proof exists.",
   "Not reached: there is no proof to upload.":
-    "The prover made no proof, so nothing is uploaded and no transaction is sent.",
+    "The browser made no proof, so nothing is uploaded and no transaction is sent.",
   "Not reached: there is no proof to verify.":
-    "The prover made no proof, so no verification transaction is sent.",
+    "The browser made no proof, so no verification transaction is sent.",
   "Not reached: an earlier step failed.":
-    "A verification step failed, so the program stops there and this step's transaction is never sent.",
+    "An earlier verification step failed. The program stops there, and this step's transaction is never sent.",
   "Not reached: the proof was not accepted.":
-    "Without an accepted proof the program records no winner and pays nothing.",
+    "The proof was not accepted, so the program records no winner and pays nothing.",
 };
 
 /** The one hint of a drawing that was not reached: its reason. */
@@ -712,7 +712,7 @@ export function eventKey(e: TranscriptEvent): string {
 export const TRANSCRIPT_HINT: HoodHint = {
   id: "transcript",
   name: "Fiat–Shamir transcript",
-  text: "A running hash of everything the prover has sent; every challenge is read from it, so the prover cannot choose one.",
+  text: "A running hash of everything the browser has sent so far. Every challenge is read from it, so the browser cannot choose one.",
 };
 
 /** A transcript event's hint by its key, for an accepted event. */
@@ -720,51 +720,51 @@ export function eventHint(key: string): HoodHint {
   const fixed: Record<string, readonly [string, string]> = {
     "tx-start": [
       "Transcript start",
-      "The transcript starts from a hash of a fixed domain label, so its challenges belong to this protocol alone.",
+      "The transcript begins with a fixed label, so its challenges belong to this protocol alone.",
     ],
     "tx-givens": [
       "Givens absorbed",
-      "The public givens go into the transcript first, so every challenge after them depends on this board.",
+      "The public givens are hashed in first. Every challenge after this depends on this exact board.",
     ],
     "tx-wallet": [
       "Wallet absorbed",
-      "The solver's wallet goes in next, so another wallet replays different challenges and a copied proof fails.",
+      "The solver's wallet is hashed in next. Another wallet replays different challenges, so a copied proof fails.",
     ],
     "tx-trace-root": [
       "Trace root absorbed",
-      "The trace's commitment goes in before α is drawn, so the trace is fixed before any challenge depends on it.",
+      "The trace's root is hashed in before α is drawn. The trace is fixed before any challenge depends on it.",
     ],
     "tx-alpha": [
       "Challenge α",
-      "Drawn from the transcript after the trace root; its powers weight the constraints in C so they cannot cancel.",
+      "A random number drawn after the trace root. Its powers weight the rules inside C, so one broken rule cannot hide behind another.",
     ],
     "tx-quotient-root": [
       "Quotient root absorbed",
-      "The quotient's commitment goes in before ζ is drawn, so the prover cannot shape it to pass at that point.",
+      "The quotient's root is hashed in before ζ is drawn. The browser cannot shape Q to pass at a point it already knows.",
     ],
     "tx-zeta": [
       "Point ζ",
-      "Drawn after both roots, outside the trace domain and the coset; every committed polynomial is evaluated there.",
+      "A random point drawn after both roots. It lies outside the trace domain and the coset, and every committed curve is read there.",
     ],
     "tx-ood": [
       "Out-of-domain values absorbed",
-      "The values at ζ go in before λ is drawn, so they are fixed before the combination that tests them.",
+      "The values at ζ are hashed in before λ is drawn. They are fixed before the stage that tests them.",
     ],
     "tx-lambda": [
       "Challenge λ",
-      "Its powers weight the openings' quotients in D, so one wrong value cannot be cancelled by another.",
+      "A random number whose powers weight the claims inside D, so one wrong value cannot cancel another.",
     ],
     "tx-final": [
       "Final layer absorbed",
-      "The last FRI values go in whole, which closes the folding before the grinding.",
+      "The last FRI values are hashed in whole. That closes the folding before the grinding.",
     ],
     "tx-grind": [
       "Grinding check",
-      "The hash of the transcript state and the nonce, which must start with the required zero bits.",
+      "The hash of the transcript state and the nonce. It must start with the required zero bits.",
     ],
     "tx-nonce": [
       "Nonce absorbed",
-      "The nonce goes in, so the query positions drawn next depend on the grinding work.",
+      "The nonce is hashed in. The query positions drawn next depend on that work.",
     ],
   };
   const known = fixed[key];
@@ -774,21 +774,21 @@ export function eventHint(key: string): HoodHint {
     return {
       id: key,
       name: `FRI round ${root[1]} root absorbed`,
-      text: "This round's commitment goes in before its folding challenge is drawn.",
+      text: "This round's root is hashed in before its folding challenge is drawn.",
     };
   const beta = /^tx-beta-(\d+)$/.exec(key);
   if (beta)
     return {
       id: key,
       name: `Folding challenge β${subscriptOf(Number(beta[1]))}`,
-      text: "Drawn after the round's root; it folds each pair of the round's values into one value of the next round.",
+      text: "A random number drawn after the round's root. It folds each pair of the round's values into one value of the next round.",
     };
   const query = /^tx-q-(\d+)$/.exec(key);
   if (query)
     return {
       id: key,
       name: `Query position q${subscriptOf(Number(query[1]))}`,
-      text: "Drawn last, after the grinding, so the prover cannot know beforehand where it must open its commitments.",
+      text: "Drawn last, after the grinding. The browser cannot know beforehand where it must open its commitments.",
     };
   return { id: key, name: "Transcript event", text: "One step of the transcript." };
 }

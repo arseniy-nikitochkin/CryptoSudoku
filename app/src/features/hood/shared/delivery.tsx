@@ -248,31 +248,31 @@ const SEGMENT_HIT = 8;
 const SEGMENT_HINTS: Readonly<Record<TxSegment["key"], { name: string; text: string }>> = {
   signature: {
     name: "Signature",
-    text: "The solver's signature over the transaction; the program takes the solver's wallet from this signer.",
+    text: "The solver's signature. It shows who sent the transaction, and the program takes the solver's wallet from it.",
   },
   header: {
     name: "Header",
-    text: "The message header: how many of the accounts sign, and how many are only read.",
+    text: "A few bytes that say how many accounts sign and how many are only read.",
   },
   accounts: {
     name: "Account keys",
-    text: "The address of every account the transaction reads or writes, such as the bounty and the solver.",
+    text: "The address of every account the transaction touches, such as the bounty and the solver.",
   },
   blockhash: {
     name: "Recent blockhash",
-    text: "A recent block's hash: the transaction expires shortly after it, so it cannot be replayed later.",
+    text: "The hash of a recent block. It makes the transaction expire quickly, so nobody can replay it later.",
   },
   budget: {
     name: "Compute budget",
-    text: "Instructions that set how much compute the transaction may use and the fee it offers per unit.",
+    text: "Sets how much computing the transaction may use and what fee it offers.",
   },
   instruction: {
     name: "Submit instruction",
-    text: "The call to the program: the accounts it uses, the scheme id and the proof's length, then the proof.",
+    text: "The call to the program: which accounts to use, which proof scheme, and how long the proof is.",
   },
   proof: {
     name: "Proof",
-    text: "The proof's bytes, carried in the same transaction that verifies them, records the winner and pays.",
+    text: "The proof's bytes. They ride in the same transaction that checks them, records the winner and pays.",
   },
 };
 
@@ -287,27 +287,27 @@ function deliveryHints(
     {
       id: "overhead",
       name: "Everything but the proof",
-      text: "What any transaction carries: signature, accounts, blockhash and instructions, which the proof must fit beside.",
+      text: "What every transaction carries anyway: a signature, account addresses, a blockhash and the instructions. The proof has to fit beside them.",
       links: overhead,
     },
     {
       id: "limit",
       name: "Transaction limit",
-      text: `A transaction holds at most ${formatInteger(limit)} bytes (spec 15.1), so the proof and everything else must fit within it.`,
+      text: `A transaction holds at most ${formatInteger(limit)} bytes (spec 15.1). The proof and everything else must fit inside.`,
       links: ["total"],
     },
     {
       id: "total",
       name: "Transaction size",
       text: ctx.live?.txBytes
-        ? "The simulated transaction's size with the stub's proof, both placeholders, measured against the limit."
-        : "The parts added up, from an illustrative layout, a placeholder: phase 2 has not designed the submit instruction.",
+        ? "The size of the simulated transaction with the stub's proof. Both are placeholders."
+        : "All the parts added up. The layout is a placeholder, because phase 2 has not designed this instruction yet.",
       links: ["limit"],
     },
     {
       id: "send",
       name: "Sent to the program",
-      text: "One transaction, all or nothing: if the proof fails, nothing is recorded and no prize is paid.",
+      text: "One transaction, all or nothing. If the proof fails, nothing is recorded and nobody is paid.",
     },
   ];
 }
@@ -328,7 +328,7 @@ export function inlineDeliveryStage<D>(proofSize: ProofSizeOf): HoodStage<D> {
     side: "delivery",
     title: "Inline delivery",
     summary: () =>
-      "The proof's bytes go in the one transaction that verifies them and pays, next to the accounts. A transaction holds at most 1,232 bytes.",
+      "The proof is assumed to fit inside one transaction, the same one that checks it and pays the prize. A transaction holds at most 1,232 bytes, and the bar shows how much of that the proof takes.",
     describe: (ctx) => deliveryDescribe(ctx, proofSize),
     facts: (ctx) => {
       const { size, limit, proofBytes } = sizes(ctx, proofSize);

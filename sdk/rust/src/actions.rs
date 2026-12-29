@@ -465,13 +465,14 @@ fn run_commit(
         landed_slot: None,
     };
     let store_used: RefCell<Arc<dyn SolutionStore>> = RefCell::new(Arc::clone(shared.store()));
-    let put = || -> Result<bool> {
+    let put = || -> Result<()> {
         match shared.store().put(&entry) {
-            Ok(created) => Ok(created),
+            Ok(_) => Ok(()),
             Err(error) if !input.allow_memory_only => Err(error.into()),
             Err(_) => {
                 *store_used.borrow_mut() = Arc::clone(shared.memory());
-                Ok(shared.memory().put(&entry)?)
+                shared.memory().put(&entry)?;
+                Ok(())
             }
         }
     };
@@ -514,7 +515,7 @@ fn run_commit(
     }
 
     // Stored before it is signed, never over an entry of another identity.
-    let created = put()?;
+    put()?;
     let built = build_commit(&bounty, &solver, commitment);
     let result = land_commit(
         shared,
@@ -544,17 +545,12 @@ fn run_commit(
             })
         }
         Err(error) => {
-            if !matches!(error, Error::OutcomeUnknown(_)) && created {
-                // Known to have had no effect: nothing can still land, so the entry this call wrote
-                // can go, unless another commit with the same commitment is pending. The entry
-                // stays on failure, which is the safe side.
-                let store = Arc::clone(&store_used.borrow());
-                if let Ok(Some(current)) = store.get(&id) {
-                    let ours = signed.borrow();
-                    if current.pending.iter().all(|p| ours.contains(&p.signature)) {
-                        let _ = store.delete(&id);
-                    }
-                }
+            let ours = signed.borrow().clone();
+            if !matches!(error, Error::OutcomeUnknown(_)) && !ours.is_empty() {
+                // The outcome is known: remove this call's records from the entry, which stays
+                // (spec 7.2 "Pending commits"). Nothing signed means no record, and a rewrite
+                // could overwrite one another process adds (14.1). A failure here is ignored.
+                let _ = store_used.borrow().clear_pending(&id, &ours, None);
             }
             Err(error)
         }

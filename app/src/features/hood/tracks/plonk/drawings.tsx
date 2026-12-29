@@ -98,27 +98,27 @@ const rowHint = (row: number) => (row === 0 ? "transcript" : `tx-${row}`);
 const ROW_HINTS: readonly { name: string; text: string }[] = [
   {
     name: "Fiat–Shamir transcript",
-    text: "A running hash of the key, the public inputs and every round's output; challenges are read from it, not chosen by the prover.",
+    text: "A running hash of everything said so far: the key, the public inputs and each round's output. The random numbers are read from it, so the browser cannot pick them.",
   },
   {
     name: "[a] [b] [c] in, β and γ out",
-    text: "The wire commitments are hashed in, then β and γ are read out, once the prover is bound to its wires.",
+    text: "The three wire commitments are hashed in. Only then are β and γ read out, when the browser can no longer change its wires.",
   },
   {
     name: "[z] in, α out",
-    text: "The grand product's commitment is hashed in, then α is read out, so α is fixed only once z is.",
+    text: "The commitment to z is hashed in, then α is read out. So α is fixed only after z is.",
   },
   {
     name: "Quotient in, ζ out",
-    text: "The three parts of t are hashed in, then ζ is read out, so the prover cannot aim t at a chosen point.",
+    text: "The three parts of t are hashed in, then ζ is read out. The browser cannot aim t at a point it knows in advance.",
   },
   {
     name: "Evaluations in, v out",
-    text: "The six evaluations are hashed in, then v is read out to fold the openings at ζ together.",
+    text: "The six values are hashed in, then v is read out. It bundles the openings at ζ into one.",
   },
   {
     name: "Opening proofs in",
-    text: "[W_ζ] and [W_ζω] are hashed in last; the prover draws nothing more, and the verifier draws u from them.",
+    text: "[W_ζ] and [W_ζω] are hashed in last. The browser draws nothing more, and the verifier draws u from them.",
   },
 ];
 
@@ -128,23 +128,23 @@ const CHALLENGE_HINTS: Readonly<
 > = {
   beta: {
     name: "Challenge β",
-    text: "A random number from the hash; in the grand product it ties each wire's value to its position, w + β·id + γ.",
+    text: "A random number from the hash. In round 2 it ties each wire's value to its position in the table.",
   },
   gamma: {
     name: "Challenge γ",
-    text: "A random shift from the hash; with β it lets z come back to 1 only if every copy constraint holds.",
+    text: "A second random number from the hash. With β, it lets z return to 1 only if every copy constraint holds.",
   },
   alpha: {
     name: "Challenge α",
-    text: "A random weight; it adds the permutation check to the gate check, so a failure in one cannot cancel the other.",
+    text: "A random weight. It lets the gate check and the copy checks be added together without one hiding a failure in another.",
   },
   zeta: {
     name: "Challenge ζ",
-    text: "A random point from the hash; every polynomial is opened there, and a false identity holds there only by rare chance.",
+    text: "A random point from the hash. Every polynomial is read there, and a false claim passes there only by very rare luck.",
   },
   v: {
     name: "Challenge v",
-    text: "A random number from the hash; its powers fold the polynomials opened at ζ into one opening proof.",
+    text: "A random number from the hash. Its powers bundle the polynomials opened at ζ into one opening proof.",
   },
 };
 
@@ -724,37 +724,37 @@ function gatesHints(ctx: Ctx): HoodHint[] {
     {
       id: "gate-current",
       name: "Gate being checked",
-      text: "The row the prover has reached, also named at the top; its equation is written out below with the row's values.",
+      text: "The row the browser has reached. Its equation is written out below with the row's numbers.",
     },
     {
       id: "gate-index",
       name: "Gate number",
-      text: "Each row of the table is one gate, numbered in the order the prover fills and checks them.",
+      text: "Each row is one gate. They are numbered in the order the browser fills and checks them.",
     },
     {
       id: "selectors",
       name: "Selectors q_L, q_R, q_O, q_M, q_C",
-      text: "Fixed by the circuit, the same for every solver: they make a row an addition, a multiplication, a constant or a public input.",
+      text: "Fixed numbers that are part of the circuit, the same for every solver. They make a row an addition, a multiplication, a constant or a public input.",
     },
     {
       id: "wires",
       name: "Wires a, b, c",
-      text: "The values this gate reads: solution cells, the wallet, or numbers worked out from them; the prover never sends them.",
+      text: "The values this gate works on: solution cells, the wallet, or numbers worked out from them. They are never sent.",
     },
     {
       id: "pi",
       name: "Public input term",
-      text: "Nonzero only in a public input row, where it pins a wire to a given or to the wallet that the verifier supplies.",
+      text: "Used only in a public input row. It pins a wire to a given or to the wallet, which the verifier supplies.",
     },
     {
       id: "check",
       name: "Gate holds",
-      text: "With this row's values the equation comes to 0, so the gate holds; every gate must hold for a proof to exist.",
+      text: "With this row's numbers the equation comes to 0, so the gate holds. Every gate must hold for a proof to exist.",
     },
     {
       id: "equation",
       name: "Gate equation",
-      text: "The current row's equation, first in symbols, then with its values; a gate holds when it comes to 0.",
+      text: "The current row's equation, first in symbols, then with its numbers. A gate holds when it comes to 0.",
       links: ["gate-current"],
     },
     ...(broken
@@ -762,7 +762,7 @@ function gatesHints(ctx: Ctx): HoodHint[] {
           {
             id: "broken",
             name: "Broken gate",
-            text: "This row's equation is not 0: the solution breaks a rule, so no valid witness exists and the prover stops.",
+            text: "This row's equation does not come to 0. The solution breaks this gate, so no valid witness exists and the browser stops.",
             links: ["gate-current"],
           },
         ]
@@ -770,7 +770,7 @@ function gatesHints(ctx: Ctx): HoodHint[] {
     {
       id: "wire-grid",
       name: "Every wire of the table",
-      text: "Three wires per gate, a, b and c, in table order; each fills in once its gate has been checked.",
+      text: "Three wires per gate, a, b and c, in table order. Each fills in once its gate has been checked.",
     },
     ...(broken
       ? []
@@ -778,12 +778,12 @@ function gatesHints(ctx: Ctx): HoodHint[] {
           {
             id: "copy-arcs",
             name: "Copy constraints, σ",
-            text: "Each arc links two wires that must hold the same value, such as one cell read by several gates.",
+            text: "Each arc links two wires that must hold the same value, such as one cell read by several gates. The map of these links is called σ.",
           },
           {
             id: "cycle",
             name: "One cell's cycle",
-            text: "Every wire holding this one cell's value, linked in a cycle: σ maps each to the next, so all must be equal.",
+            text: "Every wire that holds this one cell's value, linked in a loop. All of them must be equal.",
           },
         ]),
   ];
@@ -1071,7 +1071,7 @@ function round1Hints(): HoodHint[] {
   const lane = (name: string): HoodHint => ({
     id: `lane-${name}`,
     name: `Wire polynomial ${name}(X)`,
-    text: `Wire ${name}'s value on each row, as dots; the faint curve passes through them, the coloured one is that curve blinded.`,
+    text: `Wire ${name}'s value on each row, as dots, with a faint line through them: the wire's polynomial. The coloured line is the same polynomial with random noise mixed in.`,
   });
   return [
     lane("a"),
@@ -1080,18 +1080,18 @@ function round1Hints(): HoodHint[] {
     {
       id: "commitments",
       name: "Commitments [a], [b], [c]",
-      text: "Each blinded curve's value at τ, hidden in a curve point (drawn, not computed); it binds the prover to the polynomial.",
+      text: "A short fingerprint of each noisy polynomial: its value at the secret point τ, hidden in a curve point (drawn, not computed). Once it is published, the browser cannot swap the polynomial.",
       links: ["tx-1"],
     },
     {
       id: "tau",
       name: "τ, the setup's secret",
-      text: "A secret point from the setup; nobody knows it, yet anyone can commit to a polynomial's value there as a curve point.",
+      text: "A secret number from the one-time setup. Nobody knows it, yet anyone can commit to a polynomial's value there.",
     },
     {
       id: "blinding",
       name: "Blinding",
-      text: "Adds a random multiple of Z_H, which is zero on every row, so the values stay and the rest of the curve hides them.",
+      text: "Random noise added to each polynomial. It is zero on every row, so the real values stay and the rest of the polynomial hides them.",
       links: ["lane-a", "lane-b", "lane-c"],
     },
   ];
@@ -1247,34 +1247,34 @@ function round2Hints(): HoodHint[] {
     {
       id: "ring",
       name: "The toy field, as a ring",
-      text: "Every value of the toy field around a circle, 1 at the top; z's value moves around it row by row.",
+      text: "Every number of the lab's toy field around a circle, with 1 at the top. The value of z moves around it row by row.",
     },
     {
       id: "walk",
       name: "Steps of z",
-      text: "Each line is one row's step, z times that row's factor; the dot is where z is now.",
+      text: "Each line is one row's step: z times that row's fraction. The dot is where z is now.",
       links: ["z-value"],
     },
     {
       id: "z-value",
       name: "Current z",
-      text: "The running product after the rows walked so far; valid copy constraints bring it back to 1 after the last row.",
+      text: "The running product after the rows so far. If the copy constraints hold, it is back at 1 after the last row.",
     },
     {
       id: "home",
       name: "Start and end at 1",
-      text: "z starts at 1, and comes back to 1 after the last row only if every wire equals the wires σ links it to.",
+      text: "z starts at 1. It returns to 1 after the last row only if every linked pair of wires holds the same value.",
     },
     {
       id: "factor",
       name: "One row's factor",
-      text: "Per wire, w + β·id + γ over w + β·σ(id) + γ; across the table these cancel when σ only links equal values.",
+      text: "For each wire, a fraction built from its value, its position, β and γ. Across the whole table these cancel only when linked wires are equal.",
       links: ["tx-1"],
     },
     {
       id: "commit-z",
       name: "Commitment [z]",
-      text: "z's polynomial committed with KZG, a curve point drawn, not computed; hashing it into the transcript draws α.",
+      text: "The commitment to z's polynomial, a curve point (drawn, not computed). Hashing it into the transcript draws α.",
       links: ["tx-2"],
     },
   ];
@@ -1461,41 +1461,41 @@ function round3Hints(): HoodHint[] {
     {
       id: "term-gates",
       name: "Gate checks",
-      text: "Every gate's equation as one polynomial over the rows; it is zero on each row because every gate holds.",
+      text: "Every gate's equation as one polynomial over the rows. It is zero on each row, because every gate holds.",
     },
     {
       id: "term-perm",
       name: "α · permutation",
-      text: "z's step rule from round 2 as a polynomial, weighted by α; zero on each row when z steps correctly.",
+      text: "The rule for z's steps from round 2, as a polynomial, weighted by α. It is zero on each row when z steps correctly.",
       links: ["tx-2"],
     },
     {
       id: "term-start",
       name: "α² · z starts at 1",
-      text: "L₁·(z − 1), weighted by α²: zero on every row exactly when z is 1 at the first one.",
+      text: "A check that z is 1 on the first row, weighted by α².",
       links: ["tx-2"],
     },
     {
       id: "sum",
       name: "Sum, zero on H",
-      text: "The three checks added up; it is zero at every point of the domain H, the dots, so Z_H divides it.",
+      text: "The three checks added up. The sum is zero on every row, the dots, so Z_H divides it evenly.",
       links: [...TERM_HINTS],
     },
     {
       id: "divide",
       name: "Division by Z_H",
-      text: "Z_H is zero exactly on the domain; it divides the sum with no remainder only if every check holds on every row.",
+      text: "Z_H is zero on exactly the rows. The division leaves no remainder only if every check holds on every row.",
       links: ["sum"],
     },
     {
       id: "quotient",
       name: "Quotient t",
-      text: "The division's result, by its coefficients, their heights drawn, not computed; too long for one commitment, it is cut in three.",
+      text: "The result of the division, shown by its coefficients (their heights drawn, not computed). It is too long for one commitment, so it is cut in three.",
     },
     {
       id: "t-parts",
       name: "t_lo, t_mid, t_hi",
-      text: "The quotient's three parts, each committed with KZG as a curve point, drawn, not computed; hashing them draws ζ.",
+      text: "The three parts of t, each committed as a curve point (drawn, not computed). Hashing them draws ζ.",
       links: ["tx-3"],
     },
   ];
@@ -1775,31 +1775,31 @@ function round4Hints(): HoodHint[] {
     {
       id: "eval-wires",
       name: "a(ζ), b(ζ), c(ζ)",
-      text: "The three wire polynomials at ζ; with them the verifier checks the gate equation at that one point.",
+      text: "The three wire polynomials read at ζ. With them the verifier checks the gate equation at that one point.",
       links: ["zeta"],
     },
     {
       id: "eval-sigma",
       name: "σ₁(ζ), σ₂(ζ)",
-      text: "Two of the permutation's polynomials at ζ, for the copy-constraint check; the third enters through its commitment.",
+      text: "Two of the polynomials that describe the copy links, read at ζ. They go into the copy-constraint check.",
       links: ["zeta"],
     },
     {
       id: "eval-z",
       name: "z(ζω)",
-      text: "The grand product one row on, at ζ·ω, so the verifier can check z's step from one row to the next.",
+      text: "The running product read one row further on, at ζ·ω. It lets the verifier check z's step from one row to the next.",
       links: ["zeta"],
     },
     {
       id: "zeta",
       name: "The point ζ",
-      text: "Drawn from the transcript once t was committed: a random point off the domain, where every polynomial is read.",
+      text: "A random point drawn from the transcript after t was committed. It is not one of the rows.",
       links: ["tx-3"],
     },
     {
       id: "six",
       name: "Six evaluations",
-      text: "These six numbers go into the proof and are hashed into the transcript, which draws v.",
+      text: "These six numbers go into the proof. They are also hashed into the transcript, which draws v.",
     },
   ];
 }
@@ -1959,29 +1959,29 @@ function round5Hints(): HoodHint[] {
     {
       id: "open-zeta",
       name: "Opening at ζ",
-      text: "Here f is the polynomials opened at ζ, folded with powers of v; minus its claimed value, it is zero at ζ.",
+      text: "The polynomials opened at ζ, bundled into one with powers of v. Minus its claimed value, the bundle is zero at ζ.",
       links: ["tx-4"],
     },
     {
       id: "open-zetaw",
       name: "Opening at ζω",
-      text: "z minus its claimed value z(ζω) is zero at ζω, so X − ζω divides it with no remainder.",
+      text: "The same for z at ζω. Minus its claimed value it is zero there, so X − ζω divides it evenly.",
     },
     {
       id: "claim",
       name: "Claimed value",
-      text: "The value the proof states at the point; subtracting it moves the curve's crossing there down to zero.",
+      text: "The value the proof states at the point. Subtracting it brings the polynomial down to zero there.",
     },
     {
       id: "w-commit",
       name: "Opening proofs [W_ζ], [W_ζω]",
-      text: "Each quotient's commitment at τ, a curve point drawn, not computed; a valid one exists only if the claim is right.",
+      text: "The commitment to each division's result, a curve point (drawn, not computed). A valid one exists only if the claimed value is true.",
       links: ["tx-5"],
     },
     {
       id: "divides",
       name: "Exact division",
-      text: "Were the claimed value wrong, X − point would leave a remainder, and no valid opening proof would exist.",
+      text: "If the claimed value were wrong, the division would leave a remainder, and no valid opening proof could exist.",
     },
   ];
 }
@@ -2155,22 +2155,22 @@ function proofHints(): HoodHint[] {
     {
       id: "points",
       name: "Nine commitments in G1",
-      text: "[a], [b], [c], [z], the three parts of t and the two opening proofs: curve points, drawn, not computed.",
+      text: "[a], [b], [c], [z], the three parts of t and the two opening proofs. Each is a curve point (drawn, not computed).",
     },
     {
       id: "evals",
       name: "Six evaluations",
-      text: "The claimed values at ζ and ζω, field elements the verifier checks against the commitments.",
+      text: "The values claimed at ζ and ζω. The verifier checks them against the commitments.",
     },
     {
       id: "uncompressed",
       name: "snarkjs layout, uncompressed",
-      text: "Each point as its two coordinates, 64 bytes, then the six values of 32 bytes: 768 bytes in all.",
+      text: "Each point as two coordinates, 64 bytes, then the six values at 32 bytes each: 768 bytes in all.",
     },
     {
       id: "compressed",
       name: "Compressed, 480 bytes",
-      text: "Each point in 32 bytes, its x coordinate with one bit for y, and the values unchanged: 480 bytes.",
+      text: "Each point as one coordinate plus one bit, 32 bytes. The six values stay the same: 480 bytes in all.",
     },
   ];
 }
@@ -2416,7 +2416,7 @@ function transcriptReplayHints(ctx: Ctx): HoodHint[] {
     {
       id: "givens",
       name: "Givens",
-      text: "The bounty's givens, which the program supplies itself; a proof made for another puzzle would not pass.",
+      text: "The bounty's givens, which the program supplies itself. A proof made for another puzzle would not pass.",
       links: ["re-bg", "pi"],
     },
     copied
@@ -2424,20 +2424,20 @@ function transcriptReplayHints(ctx: Ctx): HoodHint[] {
           id: "wallet",
           name: live ? "Signer's wallet" : "Wallet B, the signer",
           text: live
-            ? "Not the wallet this proof was made for; absorbing it changes every challenge drawn after it."
-            : "The signer is wallet B, but the proof was made for A; absorbing B changes every challenge drawn after it.",
+            ? "Not the wallet this proof was made for. Hashing it in changes every challenge drawn after it."
+            : "Wallet B signed, but the proof was made for wallet A. Hashing in B changes every challenge drawn after it.",
           links: ["re-bg", "pi"],
         }
       : {
           id: "wallet",
           name: "Signer's wallet",
-          text: "The program puts the transaction's signer here, so a proof only works when sent from the wallet it was made for.",
+          text: "The program puts the transaction's signer here. So a proof only works when sent from the wallet it was made for.",
           links: ["re-bg", "pi"],
         },
     {
       id: "from-proof",
       name: "From the proof",
-      text: "The proof's nine commitments and six evaluations, absorbed in the same order the prover added them.",
+      text: "The proof's nine commitments and six values, hashed in the same order the browser added them.",
       links: ["re-bg", "re-alpha", "re-zeta", "re-v", "re-u"],
     },
     {
@@ -2445,7 +2445,7 @@ function transcriptReplayHints(ctx: Ctx): HoodHint[] {
       name: "β and γ",
       text: copied
         ? "Hashed from public inputs with another wallet, so they differ from the β and γ the proof was made with."
-        : "Hashed from the key, the public inputs and [a], [b], [c]: the same β and γ the prover drew in round 1.",
+        : "Hashed from the key, the public inputs and [a], [b], [c]. The same β and γ the browser drew in round 1.",
       links: ["givens", "wallet", "from-proof"],
     },
     {
@@ -2453,15 +2453,15 @@ function transcriptReplayHints(ctx: Ctx): HoodHint[] {
       name: "α",
       text: copied
         ? "Drawn after β and γ, which already differ, so α differs too."
-        : "Drawn after [z], as in round 2; it weights the permutation check against the gate check.",
+        : "Drawn after [z], as in round 2. It weights the copy checks against the gate check.",
       links: ["from-proof"],
     },
     {
       id: "re-zeta",
       name: "ζ",
       text: copied
-        ? "Drawn after a different α, so the program checks at another point than the openings were made for."
-        : "Drawn after the quotient's three commitments: the point where the program checks every identity.",
+        ? "Drawn after a different α. So the program checks at another point than the proof's openings were made for."
+        : "Drawn after the three parts of t. It is the point where the program checks everything.",
       links: ["from-proof", "zh-l1", "pi"],
     },
     {
@@ -2469,43 +2469,43 @@ function transcriptReplayHints(ctx: Ctx): HoodHint[] {
       name: "v",
       text: copied
         ? "Drawn after a different ζ, so v differs too."
-        : "Drawn after the six evaluations; it folds the openings at ζ into one.",
+        : "Drawn after the six values. It bundles the openings at ζ into one.",
       links: ["from-proof"],
     },
     {
       id: "re-u",
       name: "u",
       text: copied
-        ? "Hashed only from the two opening proofs, which are unchanged, so u equals the proof's own."
-        : "Drawn from the two opening proofs only; it merges the two openings into one pairing check.",
+        ? "Hashed only from the two opening proofs, which did not change. So u is the same as the proof's own."
+        : "Drawn from the two opening proofs only. It merges the two openings into the one final check.",
       links: ["from-proof"],
     },
     copied
       ? {
           id: "prover-col",
           name: live ? "The proof's challenges" : "Made for wallet A",
-          text: "The challenges the proof was made with, shown to compare; the program never sees them, it only replays.",
+          text: "The challenges the proof was made with, shown for comparison. The program never sees them: it only replays the transcript.",
         }
       : {
           id: "match",
           name: "Same as the prover's",
-          text: "Same proof, same public inputs, same hash: the replayed challenges equal the prover's with no message back.",
+          text: "Same proof, same public inputs, same hash. So the program gets the browser's challenges with no message back.",
           links: ["re-bg", "re-alpha", "re-zeta", "re-v", "re-u"],
         },
     {
       id: "zh-l1",
       name: "Z_H(ζ) and L₁(ζ)",
-      text: "The vanishing polynomial and the first Lagrange polynomial at ζ, which the program evaluates itself for the checks.",
+      text: "Two helper values at ζ that the program works out itself for its checks.",
       links: ["re-zeta"],
     },
     {
       id: "pi",
       name: "PI(ζ)",
       text: !copied
-        ? "The public inputs' polynomial at ζ, −Σ xᵢ·Lᵢ(ζ); it brings the givens and the wallet into the gate check."
+        ? "The public inputs turned into one number at ζ. It brings the givens and the wallet into the gate check."
         : live
-          ? "Built from other inputs than the proof's, so it differs from the value its openings fit."
-          : "Built with wallet B, so it differs from the value for A that the proof's openings fit.",
+          ? "Built from other inputs than the proof's, so it differs from the value the proof's openings fit."
+          : "Built with wallet B, so it differs from the value for wallet A that the proof's openings fit.",
       links: ["givens", "wallet", "re-zeta"],
     },
   ];
@@ -2891,25 +2891,25 @@ function combineHints(ctx: Ctx): HoodHint[] {
     {
       id: "d-terms",
       name: "[D], the linearisation",
-      text: "Key and proof commitments, each scaled by numbers from the evaluations and challenges, added into one point; drawn, not computed.",
+      text: "Commitments from the key and the proof, each scaled by a number from the claimed values and the challenges, added into one point (drawn, not computed).",
     },
     {
       id: "f-terms",
       name: "[F]",
-      text: "[D] plus the wire and permutation commitments times powers of v: one point for one opening check; drawn, not computed.",
+      text: "[D] plus the wire and copy-link commitments, scaled by powers of v. One point for one opening check (drawn, not computed).",
       links: ["d-terms"],
     },
     {
       id: "e-point",
       name: "[E]",
-      text: "The generator times one number built from the claimed evaluations, u and PI(ζ); drawn, not computed.",
+      text: "The claimed values, u and PI(ζ), packed into one number and placed on the curve (drawn, not computed).",
     },
     {
       id: "fe",
       name: "F − E",
       text: copied
-        ? "With the replayed challenges and PI(ζ), it lands away from where the proof's openings expect it; drawn, not computed."
-        : "Committed minus claimed: the point the opening proofs must account for in the pairing check; drawn, not computed.",
+        ? "With the replayed challenges and PI(ζ), it lands away from where the proof's openings expect it (drawn, not computed)."
+        : "What was committed minus what was claimed. The opening proofs must account for exactly this point (drawn, not computed).",
       links: ["f-terms", "e-point"],
     },
     ...(copied
@@ -2917,7 +2917,7 @@ function combineHints(ctx: Ctx): HoodHint[] {
           {
             id: "expected",
             name: ctx.mode === "live" ? "Expected" : "For wallet A",
-            text: "Where F − E would land with the challenges the proof was made with, the only place its openings fit; drawn, not computed.",
+            text: "Where F − E would land with the challenges the proof was made with. Only there do its openings fit (drawn, not computed).",
             links: ["fe"],
           },
         ]
@@ -3210,32 +3210,32 @@ function pairingHints(ctx: Ctx): HoodHint[] {
     {
       id: "left",
       name: "Left pairing",
-      text: "e(W_ζ + u·W_ζω, [x]₂): both opening proofs, merged with u, paired with τ in G2; drawn, not computed.",
+      text: "Both opening proofs, merged with u, paired with a public point from the setup, in G2 (drawn, not computed).",
     },
     {
       id: "right",
       name: "Right pairing",
       text: copied
-        ? "Its G1 point is built with the replayed challenges, so it is another point than the proof needs; drawn, not computed."
-        : "The openings moved to their points, ζ and ζω, plus F − E, paired with G2's generator; drawn, not computed.",
+        ? "Its point is built with the replayed challenges, so it is not the point the proof needs (drawn, not computed)."
+        : "The openings moved to their points, ζ and ζω, plus F − E, paired with G2's generator (drawn, not computed).",
     },
     {
       id: "g1-side",
       name: "The G1 side",
-      text: "The point being paired, added up from its terms like vectors; drawn, not computed.",
+      text: "The point being paired, added up from its parts like arrows (drawn, not computed).",
     },
     {
       id: "dial",
       name: "Pairing value, as an angle",
-      text: "A pairing's value is an element of a large group; here it is drawn as an angle, not computed.",
+      text: "A pairing's result is an element of a large group. Here it is drawn as an angle on a dial, not computed.",
       links: ["compare"],
     },
     {
       id: "compare",
       name: "Both sides, overlaid",
       text: copied
-        ? "The two needles on one face point apart: the pairings differ, so the program rejects the proof."
-        : "The two needles on one face point the same way: the pairings are equal, so the check holds.",
+        ? "The two needles point apart. The pairings differ, so the program rejects the proof."
+        : "The two needles point the same way. The pairings are equal, so the check passes.",
       links: ["dial"],
     },
   ];

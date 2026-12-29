@@ -61,23 +61,23 @@ function outOfDomainHints(
     {
       id: "h",
       name: "Trace domain H",
-      text: "The points the trace rows sit on, where the constraints make C zero.",
+      text: "The points the trace rows sit on. There the rules make C zero.",
     },
     {
       id: "coset",
       name: "Extension coset",
-      text: "The points the polynomials were committed on; the queries will open values here.",
+      text: "The points the curves were committed on. The queries will open values here.",
     },
     {
       id: "zeta",
       name: "Point ζ",
-      text: "Drawn after both commitments, outside H and the coset, so ζ¹⁶ − 1 is not zero and no queried point equals ζ.",
+      text: "A random point drawn after both commitments. It lies outside H and the coset, so ζ¹⁶ − 1 is not zero and no query can land on it.",
       links: ["tx-zeta", "shifts"],
     },
     {
       id: "shifts",
       name: "Shifts of ζ",
-      text: "ζ times powers of ω: the constraints also read the next row and rows further on, so those values are opened too.",
+      text: "ζ moved one or more rows on, ζ times powers of ω. The rules also read later rows, so those values are opened too.",
       links: ["zeta"],
     },
     ...(o
@@ -85,20 +85,20 @@ function outOfDomainHints(
           {
             id: "trace-values",
             name: "Trace openings",
-            text: "The trace columns' polynomials at ζ and its shifts: what the constraints need to compute C(ζ).",
+            text: "The trace columns' curves read at ζ and its shifts. They are what the rules need to work out C(ζ).",
             links: ["check"],
           },
           {
             id: "quotient-values",
             name: "Quotient openings",
-            text: "Each quotient chunk at ζ; added as Q₀ + ζ¹⁶·Q₁ + ζ³²·Q₂ they give Q(ζ).",
+            text: "Each part of Q read at ζ. Added as Q₀ + ζ¹⁶·Q₁ + ζ³²·Q₂ they give Q(ζ).",
             links: ["check"],
           },
           {
             id: "check",
             name: "Check at ζ",
             text: o.check.holds
-              ? `C(ζ) from the trace openings equals Q(ζ)·(ζ¹⁶ − 1) from the quotient's, ${o.check.composition} on both sides with toy parameters.`
+              ? `C(ζ) from the trace openings equals Q(ζ)·(ζ¹⁶ − 1) from the quotient's: ${o.check.composition} on both sides, with toy parameters.`
               : "C(ζ) from the trace openings differs from Q(ζ)·(ζ¹⁶ − 1) from the quotient's, with toy parameters.",
             links: ["trace-values", "quotient-values"],
           },

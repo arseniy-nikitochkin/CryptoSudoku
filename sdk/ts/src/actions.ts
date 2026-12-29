@@ -460,9 +460,9 @@ async function runCommit(
     pending: [],
   };
   let storeUsed: SolutionStore = ctx.store;
-  const put = async (): Promise<boolean> => {
+  const put = async (): Promise<void> => {
     try {
-      return (await ctx.store.put(entry)).created;
+      await ctx.store.put(entry);
     } catch (cause) {
       if (!input.allowMemoryOnly) {
         throw cause instanceof SolutionStoreError
@@ -470,7 +470,7 @@ async function runCommit(
           : new SolutionStoreError("write", "The solution store refused the write.", cause);
       }
       storeUsed = ctx.memoryStore;
-      return (await ctx.memoryStore.put(entry)).created;
+      await ctx.memoryStore.put(entry);
     }
   };
   if (submission !== null && submission.bountyCreatedSlot === bounty.createdSlot) {
@@ -511,7 +511,7 @@ async function runCommit(
   }
 
   // Stored before it is signed, never over an entry of another identity.
-  const created = await put();
+  await put();
   const built = await buildCommit(ctx, bounty, identity, commitment);
   const cap = defaultFeeCap(bounty.asset === 0 ? "sol" : "token", bounty.prizePerWinner);
   try {
@@ -541,7 +541,6 @@ async function runCommit(
               bounty.commitDeadline,
             ),
           async beforeSend(attempt: SignedAttempt) {
-            signed.push(attempt.signature);
             try {
               await storeUsed.addPending(identityKeyed, attempt);
             } catch (cause) {
@@ -558,6 +557,8 @@ async function runCommit(
               await ctx.memoryStore.put(entry);
               await ctx.memoryStore.addPending(identityKeyed, attempt);
             }
+            // Listed only once recorded: a signature whose record failed was never sent.
+            signed.push(attempt.signature);
           },
         },
         payer,
@@ -580,17 +581,14 @@ async function runCommit(
       transaction: resultOf(landed),
     };
   } catch (error) {
-    if (!(error instanceof OutcomeUnknownError)) {
-      // Known to have had no effect: nothing can still land, so the entry this call wrote can go,
-      // unless another commit with the same commitment is pending.
-      if (created) {
-        try {
-          const current = await storeUsed.get(identityKeyed);
-          const stillPending = (current?.pending ?? []).some((p) => !signed.includes(p.signature));
-          if (current !== null && !stillPending) await storeUsed.delete(identityKeyed);
-        } catch {
-          // The entry stays, which is the safe side.
-        }
+    if (!(error instanceof OutcomeUnknownError) && signed.length > 0) {
+      // The outcome is known: this call's records come off the entry, which stays (spec 7.2
+      // "Pending commits"). Nothing signed means no record, and a rewrite could overwrite one
+      // another process adds (14.1). A failure here is ignored; the caller gets the original error.
+      try {
+        await storeUsed.clearPending(identityKeyed, signed);
+      } catch {
+        // The records stay, which is the safe side.
       }
     }
     throw error;

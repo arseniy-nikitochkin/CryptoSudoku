@@ -22,6 +22,7 @@ import {
   honestyKinds,
   honestyTexts,
   marksAcrossStages,
+  opens,
   railButton,
   railStatuses,
   setReducedMotion,
@@ -150,17 +151,25 @@ describe("the stages, in the order of spec 8", () => {
       id: "statement",
       title: /^The statement$/,
       words: [
-        /public inputs/,
-        /private input/,
-        /solution stays in this browser/,
-        /only the proof leaves/,
+        /givens/,
+        /wallet/,
+        /are the public inputs/,
+        /the private input/,
+        /stays in this browser/,
+        /only the proof is sent/,
       ],
       desc: [/private input/, /public inputs/, /Only the proof leaves|does not/],
     },
     {
       id: "gates",
       title: /^Gate table and copy constraints$/,
-      words: [/one gate on three wires/, /selectors/, /Copy constraints/, /permutation σ/],
+      words: [
+        /Each row is one gate/,
+        /three values/,
+        /selector/,
+        /copy constraints/,
+        /permutation σ/,
+      ],
       desc: [
         /table of 128 gates/,
         /q_L·a \+ q_R·b \+ q_O·c \+ q_M·a·b \+ q_C \+ PI = 0/,
@@ -171,70 +180,85 @@ describe("the stages, in the order of spec 8", () => {
     {
       id: "round-1",
       title: /^Round 1 · Wire commitments$/,
-      words: [/Round 1/, /blinded/, /KZG/, /Fiat–Shamir transcript/, /β and γ/],
+      words: [
+        /Round 1/,
+        /random noise/,
+        /called blinding/,
+        /KZG/,
+        /the Fiat–Shamir transcript, a running hash/,
+        /β and γ/,
+      ],
       desc: [/wire columns a, b and c/, /blinded/, /commitment/, /β = \d+ and γ = \d+/],
     },
     {
       id: "round-2",
       title: /^Round 2 · Grand product z$/,
-      words: [/Round 2/, /grand product z/, /back to 1/, /α/],
+      words: [/Round 2/, /z, known as the permutation's grand product/, /back at 1/, /α/],
       desc: [/z starts at 1/, /lands on 1 again/, /α = \d+/],
     },
     {
       id: "round-3",
       title: /^Round 3 · Quotient t$/,
-      words: [/Round 3/, /divides by Z_H/, /three parts/, /ζ/],
+      words: [/Round 3/, /divides evenly by Z_H/, /three parts/, /ζ/],
       desc: [/t_lo, t_mid and t_hi/, /ζ = \d+/],
     },
     {
       id: "round-4",
       title: /^Round 4 · Evaluations at ζ$/,
-      words: [/Round 4/, /random point ζ/, /six numbers/, /v/],
+      words: [/Round 4/, /random point, ζ/, /six numbers/, /called evaluations/, /v/],
       desc: [/a, b, c, σ₁, σ₂ and z/, /a\(ζ\) = \d+/, /z\(ζω\) = \d+/, /v = \d+/],
     },
     {
       id: "round-5",
       title: /^Round 5 · Opening proofs$/,
-      words: [/Round 5/, /KZG opening proofs W_ζ and W_ζω/, /divides by/],
+      words: [/Round 5/, /W_ζ and W_ζω, are the KZG opening proofs/, /divides evenly by/],
       desc: [/\(X − ζ\)/, /opening proofs W_ζ and W_ζω/, /draws u/],
     },
     {
       id: "proof",
       title: /^Commitments and evaluations$/,
-      words: [/nine commitments/, /six evaluations/],
+      words: [/nine commitments/, /six evaluations/, /the values read at ζ and ζω/],
       desc: [/Nine curve points in G1/, /six field elements/, /768 bytes/, /480/],
     },
     {
       id: "delivery",
       title: /^Inline delivery$/,
-      words: [/one transaction that verifies them and pays/, /1,232 bytes/],
+      words: [/one transaction, the same one that checks it and pays/, /1,232 bytes/],
       desc: [/1,232 bytes/, /768 bytes/, /fits one transaction/],
     },
     {
       id: "transcript",
       title: /^Transcript replayed$/,
-      words: [/replays the transcript/, /public inputs it builds itself/, /PI\(ζ\)/],
+      words: [/replays the transcript/, /public inputs it gathers itself/, /PI\(ζ\)/],
       desc: [/replays the transcript/, /6 givens and the signer's wallet/, /PI\(ζ\) = \d+/],
     },
     {
       id: "combine",
       title: /^Commitments combined$/,
-      words: [/combines commitments/, /\[D\]/, /\[F\]/, /\[E\]/],
+      words: [/scales and adds them into a few combined points/, /\[D\]/, /\[F\]/, /\[E\]/],
       desc: [/\[D\], the linearisation/, /\[F\]/, /\[E\]/, /Drawn, not computed/],
     },
     {
       id: "pairing",
       title: /^Pairing check$/,
-      words: [/two pairings/, /e\(W_ζ \+ u·W_ζω, \[x\]₂\)/],
+      words: [/two pairings/, /F − E/],
       desc: [/Two tiles/, /pairings are equal/, /Drawn, not computed/],
     },
     {
       id: "verdict",
       title: /^The verdict$/,
-      words: [/^Accepted/, /winner record/],
+      words: [/^Accepted/, /records the solver as a winner/, /pays one prize/],
       desc: [/accepted/, /winner record/],
     },
   ];
+
+  it("the statement's words call the givens and the wallet the public inputs, and the solution the private input", async () => {
+    await openPlonk();
+    await pause();
+    await jump("statement");
+    expect(summary()).toMatch(/public inputs/);
+    expect(summary()).toMatch(/private input/);
+  });
 
   it("each stage has its drawing, its plain words and a text equivalent", async () => {
     await openPlonk();
@@ -425,14 +449,14 @@ describe("what the lab says about its values", () => {
     for (const id of ["gates", "round-1", "round-2", "round-3", "round-4", "transcript"]) {
       const { kinds, texts } = await labelsAt(id);
       expect(kinds, id).toContain("toy");
-      expect(texts, id).toContain("Toy parameters");
+      expect(opens(texts, "Toy parameters"), id).toBe(true);
     }
     const gates = await labelsAt("gates");
     expect(gates.kinds).toContain("simplified");
-    expect(gates.texts).toContain("Simplified constraints");
-    expect(column()).toMatch(
-      /A real circuit chooses its own gates, and this would not hold for 9x9/,
-    );
+    expect(opens(gates.texts, "Simplified constraints")).toBe(true);
+    expect(column()).toMatch(/The lab's shortcuts/);
+    expect(column()).toMatch(/only works on a 4x4 board/);
+    expect(column()).toMatch(/A real circuit uses other gates/);
     for (const id of ["round-5", "proof", "combine", "pairing"])
       expect((await labelsAt(id)).kinds, id).not.toContain("toy");
   });
@@ -453,7 +477,7 @@ describe("what the lab says about its values", () => {
     ]) {
       const { kinds, texts } = await labelsAt(id);
       expect(kinds, id).toContain("drawn");
-      expect(texts, id).toContain("Drawn, not computed");
+      expect(opens(texts, "Drawn, not computed"), id).toBe(true);
     }
     // The gate table is computed, not drawn.
     expect((await labelsAt("gates")).kinds).not.toContain("drawn");
@@ -469,9 +493,8 @@ describe("what the lab says about its values", () => {
     await jump("round-2");
     expect(column()).toMatch(/toy field of 65,537 elements, with a domain of 128 rows/);
     await jump("round-1");
-    expect(column()).toMatch(
-      /SHA-256 over a toy field; snarkjs uses Keccak-256 over BN254's scalar field/,
-    );
+    expect(column()).toMatch(/SHA-256 over small toy numbers/);
+    expect(column()).toMatch(/snarkjs uses Keccak-256 over BN254's scalar field/);
     await jump("transcript");
     expect(column()).toMatch(/snarkjs uses Keccak-256/);
   });
@@ -511,8 +534,8 @@ describe("what the lab says about its values", () => {
     const { kinds, texts } = marksAcrossStages(plonkTrack.stages.map((s) => s.id));
     expect(kinds.has("toy")).toBe(true);
     expect(kinds.has("drawn")).toBe(true);
-    expect(texts).toContain("Toy parameters");
-    expect(texts).toContain("Drawn, not computed");
+    expect(opens(texts, "Toy parameters")).toBe(true);
+    expect(opens(texts, "Drawn, not computed")).toBe(true);
   });
 
   it("the lab uses the lab's two fixed sample wallets and no others", async () => {
@@ -664,7 +687,7 @@ describe("a copied proof: it fails at the pairing check", () => {
     expect(forA.zeta).not.toBe(forB.zeta);
     expect(desc).toMatch(/every challenge but u differs/);
     expect(summary()).toMatch(/wallet B/);
-    expect(summary()).toMatch(/PI\(ζ\), differs/);
+    expect(summary()).toMatch(/so does PI\(ζ\)/);
   });
 
   it("the combination and the pairing check say why it fails: the replayed challenges do not match the openings, and the two pairings differ", async () => {
@@ -677,8 +700,9 @@ describe("a copied proof: it fails at the pairing check", () => {
     await jump("pairing");
     expect(shownStatus()).toBe("failed");
     expect(summary()).toMatch(
-      /With the replayed challenges the two sides differ: the proof is rejected/,
+      /With the replayed challenges, the right side is built from a different point/,
     );
+    expect(summary()).toMatch(/The two sides differ, and the proof is rejected/);
     expect(drawingText()?.desc).toMatch(
       /the dials point apart: the pairings differ, and the check fails/,
     );
@@ -727,10 +751,11 @@ describe("the verifier's stages name what they check", () => {
     await pause();
     await jump("transcript");
     expect(summary()).toMatch(/replays the transcript to draw the same challenges/);
+    expect(summary()).toMatch(/it absorbs \(hashes in\) the same things in the same order/);
     expect(summary()).toMatch(
-      /absorbing the public inputs it builds itself: the bounty's givens and the signer's wallet/,
+      /the public inputs it gathers itself \(the bounty's givens and the wallet that signed\)/,
     );
-    expect(summary()).toMatch(/evaluates PI\(ζ\)/);
+    expect(summary()).toMatch(/evaluates the public inputs at ζ, which gives PI\(ζ\)/);
     expect(column()).toMatch(/β, γ, α, ζ, v, u/);
   });
 
@@ -739,7 +764,7 @@ describe("the verifier's stages name what they check", () => {
     await pause();
     await jump("combine");
     expect(summary()).toMatch(
-      /\[D\], the linearisation, then \[F\].*and \[E\] from the evaluations and PI\(ζ\)/,
+      /\[D\] and \[F\] from the commitments, and \[E\] from the claimed values and PI\(ζ\)/,
     );
     expect(column()).toContain("[D]");
     expect(column()).toContain("[F]");
@@ -750,7 +775,11 @@ describe("the verifier's stages name what they check", () => {
     await openPlonk();
     await pause();
     await jump("pairing");
-    expect(summary()).toContain("e(W_ζ + u·W_ζω, [x]₂) = e(ζ·W_ζ + u·ζω·W_ζω + F − E, [1]₂)");
+    expect(summary()).toMatch(/computes two pairings/);
+    expect(summary()).toMatch(/If the two are equal/);
+    // The equation itself is in the text equivalent, which this revision did not change.
+    expect(drawingText()?.desc).toContain("e(W_ζ + u·W_ζω, [x]₂)");
+    expect(drawingText()?.desc).toContain("e(ζ·W_ζ + u·ζω·W_ζω + F − E, [1]₂)");
     expect(column()).toMatch(/Pairings2, in one check/);
   });
 });

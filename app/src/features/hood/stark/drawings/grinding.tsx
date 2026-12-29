@@ -71,20 +71,20 @@ function grindingHints(computed: boolean, ribbon: readonly RibbonItem[]): HoodHi
     {
       id: "hash",
       name: "Grinding hash",
-      text: "SHA-256 of the transcript state, a grinding tag and a nonce; the state ties the work to this proof.",
+      text: "SHA-256 of the transcript state, a grinding tag and a nonce. The transcript state ties the work to this one proof.",
     },
     {
       id: "target",
       name: "Zero-bit target",
-      text: "The hash must start with this many zero bits; each extra bit doubles the cost of retrying for lucky queries.",
+      text: "The hash must start with this many zero bits. Each extra bit doubles the cost of retrying for lucky queries.",
       links: ["attempts"],
     },
     {
       id: "attempts",
       name: "Nonces tried",
       text: computed
-        ? "Each row hashes one nonce, computed with toy parameters; the leading zero bits are coloured, and most rows miss the target."
-        : "Each row hashes one nonce, its leading zero bits coloured; drawn, not computed.",
+        ? "Each row is one nonce tried, computed with toy parameters. Its leading zero bits are coloured, and most rows miss the target."
+        : "Each row is one nonce tried, with its leading zero bits coloured. Drawn, not computed.",
       links: ["target"],
     },
     ...(computed
@@ -92,12 +92,12 @@ function grindingHints(computed: boolean, ribbon: readonly RibbonItem[]): HoodHi
           {
             id: "count",
             name: "Attempts",
-            text: "How many nonces the prover hashed; on average about 2 to the power of the bits required.",
+            text: "How many nonces the browser hashed. On average it takes about 2 to the power of the required bits.",
           },
           {
             id: "nonce",
             name: "Nonce found",
-            text: "The first nonce whose hash meets the target; the verifier checks it with one hash, then absorbs it.",
+            text: "The first nonce whose hash meets the target. The verifier checks it with one hash and then absorbs it.",
             links: ["tx-grind", "tx-nonce"],
           },
         ]

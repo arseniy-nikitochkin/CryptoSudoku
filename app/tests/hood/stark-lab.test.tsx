@@ -22,6 +22,7 @@ import {
   honestyKinds,
   honestyTexts,
   marksAcrossStages,
+  opens,
   railButton,
   railStatuses,
   setReducedMotion,
@@ -138,23 +139,25 @@ describe("the 17 stages, in the order of the spec", () => {
       id: "statement",
       title: /^The statement$/,
       words: [
-        /public inputs/,
-        /private input/,
-        /solution stays in this browser/,
-        /only the proof leaves/,
+        /givens/,
+        /wallet/,
+        /are the public inputs/,
+        /the private input/,
+        /stays in this browser/,
+        /only the proof is sent/,
       ],
       desc: [/private input/, /public inputs/, /Fiat–Shamir transcript/, /Only the proof leaves/],
     },
     {
       id: "trace",
       title: /^Execution trace$/,
-      words: [/execution trace is a table with one row per step/, /16 rows/],
+      words: [/table called the execution trace/, /one row per step/, /16 rows/],
       desc: [/table of 16 rows/, /4 columns|four columns/, /12 constraints/, /82 checks hold/],
     },
     {
       id: "lde",
       title: /^Low-degree extension$/,
-      words: [/low-degree extension/, /64 points/, /salt/, /hiding mode/],
+      words: [/low-degree extension/, /64 new points/, /salt/, /hiding mode/],
       desc: [/interpolated/, /64 points/, /blowup 4/, /salt/, /fixed seed/],
     },
     {
@@ -166,27 +169,36 @@ describe("the 17 stages, in the order of the spec", () => {
     {
       id: "quotient",
       title: /^Composition and quotient$/,
-      words: [/composition polynomial/, /quotient/, /x¹⁶ − 1/],
+      words: [
+        /merged into one (curve|polynomial), the composition polynomial C/,
+        /the quotient Q/,
+        /x¹⁶ − 1/,
+      ],
       desc: [/12 constraints/, /quotient Q/, /remainder zero/, /Q₀/, /root/],
     },
     {
       id: "out-of-domain",
       title: /^Out-of-domain evaluations$/,
-      words: [/point ζ outside both domains/, /C\(ζ\) = Q\(ζ\)·\(ζ¹⁶ − 1\)/],
+      words: [/random point, ζ/, /out of domain/, /C\(ζ\) = Q\(ζ\)·\(ζ¹⁶ − 1\)/],
       desc: [/ζ = \d+/, /11 values/, /They agree/],
     },
     {
       id: "deep",
       title: /^DEEP composition$/,
-      words: [/FRI starts here/, /one polynomial D/, /powers of λ/],
+      words: [
+        /DEEP composition/,
+        /one (curve|polynomial), D/,
+        /weighted by a random number λ/,
+        /The next stage, FRI/,
+      ],
       desc: [/λ = \d+/, /11 openings/, /degree/],
     },
     {
       id: "fri",
       title: /^FRI folding$/,
       words: [
-        /folded in half round after round/,
-        /new challenge β/,
+        /halves the number of values/,
+        /fresh random number β/,
         /committed with a Merkle tree/,
         /constant/,
       ],
@@ -199,21 +211,22 @@ describe("the 17 stages, in the order of the spec", () => {
     {
       id: "grinding",
       title: /^Grinding$/,
-      words: [/nonce/, /8 zero bits/, /query positions/],
+      words: [/nonce/, /8 zero bits/, /queries, drawn next/],
       desc: [/[Nn]once \d+ is the first/, /8 zero bits/, /absorbed into the transcript/],
     },
     {
       id: "queries",
       title: /^Query openings$/,
-      words: [/4 query positions/, /Merkle path/, /every FRI round|FRI round/],
+      words: [/4 random query positions/, /Merkle path/, /every FRI round|FRI round/],
       desc: [/4 query positions/, /siblings/, /climbs to its tree's root/],
     },
     {
       id: "proof",
       title: /^Commitments, evaluations and openings$/,
       words: [
-        /commitments/,
-        /out-of-domain values/,
+        /the commitments \(two Merkle roots\)/,
+        /the evaluations at the out-of-domain point/,
+        /final polynomial/,
         /FRI roots/,
         /final layer/,
         /query openings/,
@@ -257,7 +270,13 @@ describe("the 17 stages, in the order of the spec", () => {
     {
       id: "verify-queries",
       title: /^Steps 2 to 7: queries, in 6 batches$/,
-      words: [/Steps 2 to 7/, /4 queries/, /paths/, /D\(x\) against FRI round 0/],
+      words: [
+        /Steps 2 to 7/,
+        /4 queries/,
+        /path/,
+        /D matches the opened rows/,
+        /every FRI round was folded correctly/,
+      ],
       desc: [/Steps 2 to 7 of 8/, /6 batches/],
     },
     {
@@ -275,10 +294,25 @@ describe("the 17 stages, in the order of the spec", () => {
     {
       id: "verdict",
       title: /^The verdict$/,
-      words: [/^Accepted/, /winner record/],
+      words: [/^Accepted/, /records the solver as a winner/, /pays one prize/],
       desc: [/accepted/, /winner record/],
     },
   ];
+
+  it("the statement's words call the givens and the wallet the public inputs, and the solution the private input", async () => {
+    await openStark();
+    await pause();
+    await jump("statement");
+    expect(summary()).toMatch(/public inputs/);
+    expect(summary()).toMatch(/private input/);
+  });
+
+  it("the quotient stage's words name the quotient", async () => {
+    await openStark();
+    await pause();
+    await jump("quotient");
+    expect(summary()).toMatch(/quotient/);
+  });
 
   it("each stage has its drawing, its plain words and a text equivalent", async () => {
     await openStark();
@@ -409,7 +443,7 @@ describe("what the lab says about its values", () => {
     for (const id of IDS.filter((i) => i !== "final-transaction" && i !== "verdict")) {
       const { kinds, texts } = await labelsAt(id);
       expect(kinds, id).toContain("toy");
-      expect(texts, id).toContain("Toy parameters");
+      expect(opens(texts, "Toy parameters"), id).toBe(true);
     }
   });
 
@@ -417,9 +451,9 @@ describe("what the lab says about its values", () => {
     await openStark();
     await pause();
     const trace = await labelsAt("trace");
-    expect(trace.texts).toContain("Simplified constraints");
+    expect(opens(trace.texts, "Simplified constraints")).toBe(true);
     await jump("lde");
-    expect(column()).toMatch(/All arithmetic is modulo 257/);
+    expect(column()).toMatch(/arithmetic modulo 257/);
     expect(column()).toMatch(/real Plonky3 configuration/);
     await jump("trace-commitment");
     expect(column()).toMatch(/SHA-256/);
@@ -435,12 +469,12 @@ describe("what the lab says about its values", () => {
     for (const id of ["lde", "trace-commitment", "quotient", "queries"]) {
       const { kinds, texts } = await labelsAt(id);
       expect(kinds, id).toContain("fixed-seed");
-      expect(texts, id).toContain(`Fixed seed: ${seed}`);
+      expect(opens(texts, `Fixed seed: ${seed}`), id).toBe(true);
     }
     // The extension's text equivalent states it too, with a salt it drew.
     await jump("lde");
     expect(drawingText()?.desc).toContain(`fixed seed "${seed}"`);
-    expect(column()).toMatch(/Each extended row gets a salt/);
+    expect(column()).toMatch(/Each stretched row also gets a salt/);
     expect(document.querySelector("main")?.textContent).toContain(seed);
     // A stage with no salt does not claim one.
     for (const id of ["out-of-domain", "deep", "fri", "grinding"]) {
@@ -454,7 +488,7 @@ describe("what the lab says about its values", () => {
     for (const id of ["upload", "final-transaction"]) {
       const { kinds, texts } = await labelsAt(id);
       expect(kinds, id).toContain("drawn");
-      expect(texts, id).toContain("Drawn, not computed");
+      expect(opens(texts, "Drawn, not computed"), id).toBe(true);
     }
     await jump("final-transaction");
     expect(drawingText()?.desc).toMatch(/The lab draws this transaction; nothing is sent/);
@@ -484,7 +518,7 @@ describe("what the lab says about its values", () => {
     const { kinds, texts } = marksAcrossStages(starkTrack.stages.map((s) => s.id));
     expect(kinds.has("toy")).toBe(true);
     expect(kinds.has("fixed-seed")).toBe(true);
-    expect(texts).toContain("Toy parameters");
+    expect(opens(texts, "Toy parameters")).toBe(true);
     expect(texts.some((t) => t.startsWith("Fixed seed: "))).toBe(true);
   });
 
@@ -608,10 +642,8 @@ describe("a copied proof: it fails at step 1, at the out-of-domain check", () =>
     await copied();
     await jump("verify-transcript");
     await waitFor(() => expect(shownStatus()).toBe("failed"));
-    expect(summary()).toMatch(
-      /Here the signer is wallet B, .*, not wallet A, for which the proof was made/,
-    );
-    const m = summary().match(/so ζ is (\d+) instead of (\d+)/);
+    expect(summary()).toMatch(/Here wallet B, .*, signed, but the proof was made for wallet A/);
+    const m = summary().match(/the program draws ζ = (\d+) where the browser drew (\d+)/);
     expect(m, summary()).not.toBeNull();
     expect(m?.[1]).not.toBe(m?.[2]);
     expect(drawingText()?.desc).toMatch(/Out-of-domain check: fails/);
@@ -629,10 +661,10 @@ describe("a copied proof: it fails at step 1, at the out-of-domain check", () =>
     expect(shownStage()).toBe("verdict");
     await waitFor(() => expect(shownStatus()).toBe("failed"));
     expect(summary()).toMatch(/The out-of-domain check fails at step 1/);
-    expect(summary()).toMatch(
-      /the program builds the public inputs from the wallet that sends the proof/,
-    );
     expect(view()).toContain("Rejected");
+    expect(summary()).toMatch(
+      /[Tt]he program builds the public inputs from the wallet that sends the proof/,
+    );
   });
 
   it("an honest run's step 1 passes: the equation holds, ζ is the prover's, and the verdict is accepted", async () => {
@@ -708,7 +740,7 @@ describe("the verification stages name what they check", () => {
     // The constant is the one FRI ended on.
     const constant = summary().match(/all 4 are (\d+)/)?.[1];
     await jump("fri");
-    expect(summary()).toContain(`all ${constant}: a constant, of degree 0`);
+    expect(summary()).toContain(`all ${constant}: a constant`);
   });
 });
 

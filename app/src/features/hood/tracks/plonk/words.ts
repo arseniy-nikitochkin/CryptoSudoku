@@ -90,42 +90,42 @@ export const summary = {
   gates(ctx: Ctx): string {
     const broken = brokenWords(ctx);
     if (broken)
-      return `Every row of the table is one gate on three wires a, b and c. Filling the table, the prover breaks ${broken}. This solution has no valid witness, so no proof is made.`;
-    return "Every row is one gate on three wires a, b and c, and its selectors say which gate it is: an addition, a multiplication, a constant or a public input. Copy constraints say which wires hold the same value: the permutation σ.";
+      return `PLONK writes the sudoku rules as a table. Each row is one gate: a tiny equation on three values, the wires a, b and c. While filling the table, the browser hits a gate this solution breaks: ${broken}. A filled table in which every gate and every copy link holds is a valid witness. This solution has no valid witness, so no proof is made.`;
+    return "PLONK writes the sudoku rules as a table. Each row is one gate: a tiny equation on three values, the wires a, b and c. The selector columns set what the gate does: add, multiply, fix a constant or read a public input. The arcs are copy constraints. They link wires that must hold the same value, and the map of all these links is the permutation σ.";
   },
   round1(): string {
-    return "Round 1: each wire column becomes a polynomial, blinded with random multiples of Z_H so it reveals nothing, and is committed with KZG. The commitments go into the Fiat–Shamir transcript, which draws the challenges β and γ.";
+    return "Round 1. Each wire column becomes a polynomial, a smooth curve through its values, with random noise mixed in, called blinding, so that it gives nothing away. The browser commits to each one with KZG: it publishes a short fingerprint, a point on an elliptic curve, that locks the polynomial in without showing it. The three fingerprints go into the Fiat–Shamir transcript, a running hash that answers with two random numbers, the challenges β and γ.";
   },
   round2(): string {
-    return "Round 2: with β and γ, the prover builds the permutation's grand product z. It comes back to 1 only if every copy constraint holds. Its commitment goes into the transcript, which draws α.";
+    return "Round 2 proves the copy constraints. The browser keeps a running product, z, known as the permutation's grand product, and multiplies it by one fraction per row, made from that row's wires, β and γ. If every linked pair of wires holds the same value, the fractions cancel and z ends back at 1. The browser commits to z, and the transcript answers with α.";
   },
   round3(): string {
-    return "Round 3: the gate and permutation checks, weighted by α, add into one polynomial that is zero on the whole domain, so it divides by Z_H. The quotient t is cut into three parts and committed; the transcript draws ζ.";
+    return "Round 3 merges every check into one. The gate check and the two copy checks are added up, weighted by α. If all of them hold, the sum is zero on every row, so it divides evenly by Z_H, a polynomial that is zero on exactly those rows. The result, the quotient t, is too long for one commitment, so it is cut into three parts, and the browser commits to each. The transcript answers with ζ.";
   },
   round4(): string {
-    return "Round 4: the prover evaluates the wire polynomials, two of the permutation's and z at the random point ζ (z at ζω). The six numbers go into the transcript, which draws v.";
+    return "Round 4. The transcript picked a random point, ζ. The browser reads six polynomials there (z one row further on, at ζω) and writes down the six values, called evaluations. In a real, far larger field, a wrong polynomial would almost surely give a wrong value at a random point. The six numbers go into the transcript, which answers with v.";
   },
   round5(): string {
-    return "Round 5: the KZG opening proofs W_ζ and W_ζω show that those numbers are the polynomials' values: a polynomial minus its value at a point divides by (X − point) exactly.";
+    return "Round 5. Anyone could claim six numbers, so the browser proves they come from the committed polynomials. A polynomial minus its true value at a point divides evenly by (X − point), and a false value leaves a remainder. The two results, W_ζ and W_ζω, are the KZG opening proofs.";
   },
   proof(): string {
-    return "The proof is nine commitments, curve points in G1, and six evaluations, field elements. Fresh blinding in round 1 makes two proofs of one solution look unrelated.";
+    return "The finished proof: nine commitments, which are curve points, and the six evaluations, the values read at ζ and ζω. That is all that is sent. Because of the random noise from round 1, two proofs of the same solution look unrelated.";
   },
   transcript(ctx: Ctx): string {
     if (copied(ctx))
       return ctx.mode === "live"
-        ? "The program replays the transcript with the public inputs it builds: the bounty's givens and the signer. They are not the inputs this proof was made for, so its challenges, and PI(ζ), differ."
-        : "The program replays the transcript with the public inputs it builds: the bounty's givens and the signer, wallet B. The proof was made for wallet A, so every challenge drawn after them, and PI(ζ), differs.";
-    return "The program replays the transcript to draw the same challenges, absorbing the public inputs it builds itself: the bounty's givens and the signer's wallet. It evaluates PI(ζ), the public inputs' polynomial at ζ.";
+        ? "The program replays the transcript. Right after its key come the public inputs it gathers itself: the bounty's givens and the wallet that signed. That is not the wallet this proof was made for. A different wallet changes the hash, so the challenges differ, and so does PI(ζ)."
+        : "The program replays the transcript. Right after its key come the public inputs it gathers itself: the bounty's givens and the wallet that signed, wallet B. But the proof was made for wallet A. A different wallet changes the hash, so the challenges drawn from it differ, and so does PI(ζ).";
+    return "Now the program on-chain takes over. It replays the transcript to draw the same challenges, so it absorbs (hashes in) the same things in the same order: its verifying key, then the public inputs it gathers itself (the bounty's givens and the wallet that signed), then the proof's commitments and values. So it gets the random numbers the browser got. It also evaluates the public inputs at ζ, which gives PI(ζ).";
   },
   combine(ctx: Ctx): string {
     return copied(ctx)
-      ? "The verifier combines commitments into [D], [F] and [E] with its replayed challenges. They are not the ones the proof's openings were made for."
-      : "The verifier combines commitments into one: [D], the linearisation, then [F] with the wire and permutation commitments, and [E] from the evaluations and PI(ζ).";
+      ? "The program adds the commitments into [D], [F] and [E] with its replayed challenges. They are not the ones the proof's openings were made for, so F − E lands in the wrong place."
+      : "To save work, the program does not check each commitment on its own. It scales and adds them into a few combined points, drawn as arrows: [D] and [F] from the commitments, and [E] from the claimed values and PI(ζ). Their difference, F − E, goes into the final check.";
   },
   pairing(ctx: Ctx): string {
     return copied(ctx)
-      ? "One check of two pairings: e(W_ζ + u·W_ζω, [x]₂) = e(ζ·W_ζ + u·ζω·W_ζω + F − E, [1]₂). With the replayed challenges the two sides differ: the proof is rejected."
-      : "One check of two pairings: e(W_ζ + u·W_ζω, [x]₂) = e(ζ·W_ζ + u·ζω·W_ζω + F − E, [1]₂). It holds only if every opening is right, and so every check before it.";
+      ? "The final check compares two pairings. With the replayed challenges, the right side is built from a different point than the proof needs. The two sides differ, and the proof is rejected."
+      : "The final check. A pairing is an operation on two curve points that lets the program compare hidden numbers without seeing them. The program computes two pairings: one from the opening proofs, and one from the opening proofs together with F − E. If the two are equal, every opening was honest, and so was every check before it.";
   },
 };
