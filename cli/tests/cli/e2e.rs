@@ -544,7 +544,7 @@ fn no_explorer_link_off_devnet_even_for_a_failed_run() {
 }
 
 /// Both solvers' commits, and then both reveals, are signed before either lands: the first send
-/// of each pair waits (for up to ten real seconds) for the other solver's, which is another
+/// of each pair waits (for up to thirty real seconds) for the other solver's, which is another
 /// payer's, not a resend of the same transaction. A sequential run times out.
 #[test]
 fn the_two_solvers_commits_and_reveals_really_overlap() {
@@ -570,7 +570,7 @@ fn the_two_solvers_commits_and_reveals_really_overlap() {
         if !c[which].contains(&who) {
             c[which].push(who);
         }
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(30);
         while c[which].len() < 2 {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {

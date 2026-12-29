@@ -669,24 +669,29 @@ impl Chain {
                 .and_then(|s| s.statuses.into_iter().next().flatten());
             if let Some(status) = status {
                 {
-                    let (slot, existing): (u64, Vec<Address>) = {
+                    // The slot the transaction ran in, not the chain's slot by now: the other
+                    // solver's thread moves the clock while this one is between two locks.
+                    let slot = status.slot;
+                    let existing: Vec<Address> = {
                         let svm = lock(&self.svm);
-                        let existing = tx
-                            .message
+                        tx.message
                             .account_keys
                             .iter()
                             .filter(|k| svm.get_account(k).is_some_and(|a| a.lamports > 0))
                             .copied()
-                            .collect();
-                        (slot_now(&svm), existing)
+                            .collect()
                     };
                     let mut created = lock(&self.created_at);
                     for k in existing {
                         created.entry(k).or_insert(slot);
                     }
                     if let Some(lag) = lock(&self.lag).as_mut() {
-                        lag.node_slot = slot.saturating_sub(1);
-                        lag.refusals = 0;
+                        // A node does not go back to a slot it has answered from.
+                        let behind = slot.saturating_sub(1);
+                        if behind >= lag.node_slot {
+                            lag.node_slot = behind;
+                            lag.refusals = 0;
+                        }
                     }
                 }
                 let after = self.lamports(&tx.message.account_keys);
@@ -857,11 +862,14 @@ impl Transport for Chain {
                 r
             }
             Action::Stale => {
+                // The slot before the send: the other solver's thread may move the clock while
+                // this one is in `forward`, and the node must stay behind the landing.
+                let before = slot_now(&lock(&self.svm));
                 let r = self.forward(tx, options);
                 // The node stopped at one slot and stays there: set once, when the fault starts,
                 // not again on each resend.
                 if !self.stale_statuses.swap(true, Ordering::SeqCst) {
-                    *lock(&self.stale_slot) = slot_now(&lock(&self.svm)).saturating_sub(1);
+                    *lock(&self.stale_slot) = before.saturating_sub(1);
                 }
                 r
             }
