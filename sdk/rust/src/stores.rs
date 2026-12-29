@@ -126,8 +126,13 @@ impl MemorySolutionStore {
 ///
 /// They contain the solutions in the clear: protect the directory. A write reaches the disk
 /// whole or not at all. An entry is never written over another one, and a file that is not an
-/// entry is moved aside, never deleted. Two processes that update the same entry at the same
-/// time are not coordinated.
+/// entry is moved aside, never deleted. Saves and updates run one after another within a
+/// process, across all stores, so one of several saves of an identity creates the entry and the
+/// others find it. Without hard links the entry's file is visible to other processes while it is
+/// written, so a file that is not an entry is read again for up to half a second before it is
+/// moved aside. Of two processes that update the same entry at the same time, one update can be
+/// lost. An operation that never ends (a network mount that hangs) holds up the other saves and
+/// updates of the process.
 #[derive(Debug)]
 pub struct FileSolutionStore {
     directory: PathBuf,
@@ -396,6 +401,10 @@ fn sync_directory(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Held by every save and update of a file store, so that they run one after another in this
+/// process, across all stores. Nothing that holds it takes it again.
+static TURN: Mutex<()> = Mutex::new(());
+
 impl FileSolutionStore {
     fn path(&self, id: &SolutionId) -> PathBuf {
         self.directory.join(format!("{}.json", key(id)))
@@ -416,7 +425,10 @@ impl FileSolutionStore {
         // A name of its own: two writers of one entry never share a temporary file, and a
         // leftover one has no `.json` extension, so it is never read as an entry.
         let temporary = unique(&target, "tmp");
-        write_durably(&temporary, &serialize(entry), true)?;
+        if let Err(error) = write_durably(&temporary, &serialize(entry), true) {
+            let _ = fs::remove_file(&temporary);
+            return Err(error);
+        }
         if let Err(error) = fs::rename(&temporary, &target) {
             let _ = fs::remove_file(&temporary);
             return Err(error);
@@ -427,7 +439,10 @@ impl FileSolutionStore {
     /// Links a whole new file to `target`; `false` when the name is taken.
     fn create(target: &Path, text: &str) -> io::Result<bool> {
         let temporary = unique(target, "new");
-        write_durably(&temporary, text, true)?;
+        if let Err(error) = write_durably(&temporary, text, true) {
+            let _ = fs::remove_file(&temporary);
+            return Err(error);
+        }
         let linked = match fs::hard_link(&temporary, target) {
             Ok(()) => Ok(true),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
@@ -449,15 +464,31 @@ impl FileSolutionStore {
     }
 
     fn put_entry(&self, entry: &StoredSolution) -> io::Result<bool> {
+        // One save at a time in this process, for every store: a file that another save of this
+        // process is still writing is then never taken for a damaged one.
+        let _saving = lock(&TURN);
         fs::create_dir_all(&self.directory)?;
         let target = self.path(&entry.id);
         let text = serialize(entry);
-        for _ in 0..3 {
+        'attempts: for _ in 0..3 {
             if Self::create(&target, &text)? {
                 return Ok(true);
             }
-            if self.load(&entry.id)?.is_some() {
-                return Ok(false);
+            // Another process may still be writing the file: read it again for up to half a
+            // second before taking it for a damaged one.
+            for round in 0..=10 {
+                if round > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                match fs::read(&target) {
+                    Ok(bytes) => {
+                        if std::str::from_utf8(&bytes).ok().and_then(parse).is_some() {
+                            return Ok(false);
+                        }
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => continue 'attempts,
+                    Err(error) => return Err(error),
+                }
             }
             // The name is taken by a file that is not an entry: keep its bytes, make room.
             match fs::rename(&target, unique(&target, "unreadable")) {
@@ -518,6 +549,7 @@ impl SolutionStore for FileSolutionStore {
     }
 
     fn add_pending(&self, id: &SolutionId, attempt: &SignedAttempt) -> Result<(), StoreError> {
+        let _turn = lock(&TURN);
         let pending = |e: io::Error| store_error(StoreOperation::Pending, &e);
         let mut entry = self.load(id).map_err(pending)?.ok_or_else(no_entry)?;
         entry.pending.push(*attempt);
@@ -530,6 +562,7 @@ impl SolutionStore for FileSolutionStore {
         signatures: &[Signature],
         landed_slot: Option<u64>,
     ) -> Result<(), StoreError> {
+        let _turn = lock(&TURN);
         let pending = |e: io::Error| store_error(StoreOperation::Pending, &e);
         match self.load(id).map_err(pending)? {
             None => Ok(()),
@@ -540,6 +573,7 @@ impl SolutionStore for FileSolutionStore {
     }
 
     fn delete(&self, id: &SolutionId) -> Result<(), StoreError> {
+        let _turn = lock(&TURN);
         match fs::remove_file(self.path(id)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
                 Err(store_error(StoreOperation::Delete, &error))

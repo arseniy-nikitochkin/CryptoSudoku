@@ -676,16 +676,34 @@ fn the_instruction_level_commit_applies_neither_guard_and_stores_nothing() {
 
 // ------------------------------------------- what a failed commit does with its entry (spec 8)
 
+/// The entry is there, whole, with no record of the failed commit and no landed slot (spec 7.2:
+/// a failed commit leaves its entry and removes its own records).
+#[track_caller]
+fn assert_kept_clean(env: &Env, what: &str) {
+    let entry = env
+        .entry(&SOLUTION_A)
+        .unwrap_or_else(|| env.fail(format!("the entry was {what}")));
+    assert_eq!(entry.solution, SOLUTION_A, "{what}");
+    assert!(entry.pending.is_empty(), "{what}: {:?}", entry.pending);
+    assert_eq!(entry.landed_slot, None, "{what}");
+}
+
 #[test]
-fn a_commit_that_is_known_to_have_had_no_effect_removes_the_entry_it_wrote() {
+fn a_commit_that_is_known_to_have_had_no_effect_keeps_the_entry_it_wrote_without_its_records() {
     // The wallet refused.
     let env = Env::commit_phase();
     env.solver.set_mode(SignMode::Refuse);
     let client = env.client();
     env.err(env.commit(&client, &SOLUTION_A));
+    assert_kept_clean(&env, "removed after a refused signature");
+    // Nothing was signed, so the entry is not rewritten: another process may be recording on it.
     assert!(
-        env.entry(&SOLUTION_A).is_none(),
-        "kept after a refused signature"
+        !env.world
+            .log()
+            .iter()
+            .any(|l| l.contains("store clears pending")),
+        "a commit that signed nothing rewrote the entry:\n{}",
+        env.world.log_text()
     );
 
     // The node refused it before sending it on.
@@ -698,10 +716,7 @@ fn a_commit_that_is_known_to_have_had_no_effect_removes_the_entry_it_wrote() {
     }));
     let client = env.client();
     env.err(env.commit(&client, &SOLUTION_A));
-    assert!(
-        env.entry(&SOLUTION_A).is_none(),
-        "kept after a failed simulation"
-    );
+    assert_kept_clean(&env, "removed after a failed simulation");
 
     // It was included with an error.
     let env = Env::commit_phase();
@@ -713,10 +728,8 @@ fn a_commit_that_is_known_to_have_had_no_effect_removes_the_entry_it_wrote() {
     }));
     let client = env.client();
     env.err(env.commit(&client, &SOLUTION_A));
-    assert!(
-        env.entry(&SOLUTION_A).is_none(),
-        "kept after a landed error"
-    );
+    assert!(!env.world.signatures().is_empty(), "nothing was signed");
+    assert_kept_clean(&env, "removed after a landed error");
 
     // Nothing that was sent can still land, and none has a status.
     let env = Env::with(Opts {
@@ -726,10 +739,8 @@ fn a_commit_that_is_known_to_have_had_no_effect_removes_the_entry_it_wrote() {
     env.world.drop_everything();
     let client = env.client();
     env.err(env.commit(&client, &SOLUTION_A));
-    assert!(
-        env.entry(&SOLUTION_A).is_none(),
-        "kept after every version expired"
-    );
+    assert!(!env.world.signatures().is_empty(), "nothing was signed");
+    assert_kept_clean(&env, "removed after every version expired");
 }
 
 #[test]

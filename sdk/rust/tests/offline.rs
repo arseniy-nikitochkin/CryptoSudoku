@@ -23,5 +23,7 @@ mod prize;
 mod schedule;
 #[path = "offline/store_contract.rs"]
 mod store_contract;
+#[path = "offline/store_races.rs"]
+mod store_races;
 #[path = "offline/vectors.rs"]
 mod vectors;

@@ -194,7 +194,7 @@ describe("storing before signing, recording before sending", () => {
     expect(await s.store.inner.list()).toHaveLength(0);
   });
 
-  it("is refused for a wallet that cannot be used before anything is sent, leaving no entry behind", async () => {
+  it("is refused for a wallet that cannot be used before anything is sent, leaving its entry without a record", async () => {
     const s = await scenario();
     const { wallet } = sendOnlyWallet(s.solver);
     const error = await rejection(
@@ -205,7 +205,10 @@ describe("storing before signing, recording before sending", () => {
     );
     expect(error).toBeInstanceOf(WalletUnsupportedError);
     expect(s.world.sent).toHaveLength(0);
-    expect(await s.store.inner.list()).toHaveLength(0);
+    const stored = await s.store.inner.list();
+    expect(stored).toHaveLength(1);
+    expect(stored[0]?.pending).toEqual([]);
+    expect(stored[0]?.landedSlot).toBeUndefined();
   });
 });
 
@@ -575,15 +578,25 @@ describe("solution storage identity", () => {
   });
 });
 
-describe("what a failed commit does with the entry it wrote (spec 8)", () => {
-  it("removes it when the transaction landed with an error", async () => {
+describe("what a failed commit does with the entry it wrote (spec 7.2 Solution storage and Pending commits)", () => {
+  /** The entry is there, whole, with no record of this commit and no landed slot. */
+  async function expectKeptClean(s: Scenario) {
+    const stored = await s.store.inner.list();
+    expect(stored).toHaveLength(1);
+    expect(Array.from(stored[0]?.solution ?? [])).toEqual(Array.from(SOLUTION_A));
+    expect(stored[0]?.pending).toEqual([]);
+    expect(stored[0]?.landedSlot).toBeUndefined();
+  }
+
+  it("keeps it, without its records, when the transaction landed with an error", async () => {
     const s = await scenario();
     s.world.policy = () => ({ kind: "land", err: programFailure(6014, 2) });
     await rejection(commitA(s));
-    expect(await s.store.inner.list()).toHaveLength(0);
+    expect(s.world.sent.length).toBeGreaterThan(0);
+    await expectKeptClean(s);
   });
 
-  it("removes it when the wallet refused to sign", async () => {
+  it("keeps it, without its records, when the wallet refused to sign", async () => {
     const s = await scenario();
     const wallet = partialWallet(s.solver, { refuse: () => new Error("no") });
     await rejection(
@@ -592,22 +605,25 @@ describe("what a failed commit does with the entry it wrote (spec 8)", () => {
         solution: SOLUTION_A,
       }),
     );
-    expect(await s.store.inner.list()).toHaveLength(0);
+    await expectKeptClean(s);
+    // Nothing was signed, so the entry is not rewritten: another process may be recording on it.
+    expect(s.store.ops.filter((o) => o.op === "clearPending")).toEqual([]);
   });
 
-  it("removes it when the node refused the transaction before sending it on", async () => {
+  it("keeps it, without its records, when the node refused the transaction before sending it on", async () => {
     const s = await scenario();
     s.world.policy = () => ({ kind: "preflight-failed", failure: programFailure(6014, 2) });
     await rejection(commitA(s));
-    expect(await s.store.inner.list()).toHaveLength(0);
+    await expectKeptClean(s);
   });
 
-  it("removes it when every version expired with no status and the deadline passed", async () => {
+  it("keeps it, without its records, when every version expired with no status and the deadline passed", async () => {
     const s = await scenario({ commitIn: 300 });
     s.world.policy = () => ({ kind: "drop" });
     const error = await rejection(commitA(s));
     expect(error).toBeInstanceOf(WrongPhaseError);
-    expect(await s.store.inner.list()).toHaveLength(0);
+    expect(s.world.signatures.length).toBeGreaterThan(0);
+    await expectKeptClean(s);
   });
 
   it("keeps it when the outcome is unknown, with its pending record", async () => {
@@ -629,7 +645,7 @@ describe("what a failed commit does with the entry it wrote (spec 8)", () => {
     expect(await s.store.inner.list()).toHaveLength(1);
   });
 
-  it("removes nothing but the entry it wrote when it fails on a landed error with a newer entry present", async () => {
+  it("touches nothing but its own entry when it fails on a landed error with another entry present", async () => {
     const s = await scenario();
     const bC = await bCommitment(s);
     const other = entry({
@@ -643,8 +659,9 @@ describe("what a failed commit does with the entry it wrote (spec 8)", () => {
     s.world.policy = () => ({ kind: "land", err: programFailure(6014, 2) });
     const error = await rejection(commitA(s));
     expect(error).toBeInstanceOf(TransactionFailedError);
-    expect(await s.store.inner.list()).toHaveLength(1);
-    expect(await s.store.inner.get(other)).not.toBeNull();
+    expect(await s.store.inner.list()).toHaveLength(2);
+    expect(serializeEntry((await s.store.inner.get(other)) as never)).toBe(serializeEntry(other));
+    expect(await s.store.inner.get(identity(s, await aCommitment(s)))).not.toBeNull();
   });
 });
 

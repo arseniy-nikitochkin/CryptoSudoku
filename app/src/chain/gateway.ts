@@ -271,14 +271,16 @@ export interface ExternalChange {
  *   signer on that bounty is sent from any tab of this browser: `commit`
  *   refuses with "commit-pending" and never queues. Other operations on one
  *   bounty by one signer run one at a time, in the order they were called.
- * - After a failed commit, the entry that commit wrote is removed only when
- *   no commit with that commitment is pending in any tab, and the
- *   transaction is known to have had no effect: the wallet refused to sign,
- *   it was refused before sending, it was included with an error, or the
+ * - On the simulation, after a failed commit, the entry that commit wrote is
+ *   removed only when no commit with that commitment is pending in any tab,
+ *   and the transaction is known to have had no effect: the wallet refused to
+ *   sign, it was refused before sending, it was included with an error, or the
  *   block height passed the last valid block height of every transaction
  *   sent for it with none of their signatures having a status. A `network`
  *   failure leaves it unknown and keeps the entry; so does a timeout. An
- *   entry with the same identity that existed before the commit is kept.
+ *   entry with the same identity that existed before the commit is kept. On
+ *   devnet the entry always stays, and only this call's records come off it
+ *   (spec 7.2).
  * - The reveal uses the entry that matches the Submission's commitment and
  *   `bounty_created_slot`, read at finalized commitment.
  * - Otherwise an entry is deleted only on state read successfully at
