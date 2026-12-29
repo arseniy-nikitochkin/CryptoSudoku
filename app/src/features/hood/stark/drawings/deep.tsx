@@ -98,33 +98,33 @@ function deepHints(computed: boolean, ribbon: readonly RibbonItem[]): HoodHint[]
     {
       id: "formula",
       name: "DEEP combination",
-      text: "Each opened value f(z) gives a quotient (f(x) − f(z)) / (x − z); the quotients are summed with powers of λ.",
+      text: "Each opened value f(z) is turned into a division, (f(x) − f(z)) / (x − z). The results are added up, weighted by powers of λ.",
       links: ["openings", "weights", "d"],
     },
     {
       id: "openings",
       name: "Opened values",
       text: computed
-        ? "The values at ζ and its shifts, computed with toy parameters; each is tied back to its committed polynomial by a quotient."
-        : "The values at ζ and its shifts, drawn, not computed; each is tied back to its committed polynomial by a quotient.",
+        ? "The values claimed at ζ and its shifts, computed with toy parameters. A division ties each one back to its committed curve."
+        : "The values claimed at ζ and its shifts, drawn, not computed. A division ties each one back to its committed curve.",
       links: ["weights"],
     },
     {
       id: "weights",
       name: "Powers of λ",
-      text: "Each quotient gets its own power of λ, so that one wrong value cannot be cancelled by another in the sum.",
+      text: "Each division gets its own power of λ, so that one wrong value cannot be cancelled by another.",
       links: ["tx-lambda", "sum"],
     },
     {
       id: "sum",
       name: "Sum",
-      text: "The weighted quotients added into one polynomial, D.",
+      text: "The weighted divisions added into one curve, D.",
       links: ["weights", "d"],
     },
     {
       id: "d",
       name: "Polynomial D",
-      text: "Of degree below the trace length only if every opened value is right; FRI then tests this one polynomial.",
+      text: "D has a degree below the trace length only if every opened value is true. FRI then tests this one curve.",
       links: ["sum"],
     },
     ...transcriptHints(ribbon, { "tx-lambda": ["weights"] }),

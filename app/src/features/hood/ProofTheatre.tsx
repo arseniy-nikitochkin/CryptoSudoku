@@ -88,15 +88,15 @@ const SPEED_OPTIONS = CLOCK_SPEEDS.map((s) => ({
 export function honestyText(label: HonestyLabel): string {
   switch (label.kind) {
     case "toy":
-      return "Toy parameters";
+      return "Toy parameters: a small, simplified example, so that it fits on screen. Real parameters are far larger.";
     case "drawn":
-      return "Drawn, not computed";
+      return "Drawn, not computed: parts of this drawing are only a picture of the step. The page does not calculate them.";
     case "simplified":
-      return "Simplified constraints";
+      return "Simplified constraints: easier rules than a real circuit would use.";
     case "stub":
-      return "Stub";
+      return "Stub: a stand-in that does no real proving or checking.";
     case "fixed-seed":
-      return `Fixed seed: ${label.seed}`;
+      return `Fixed seed: ${label.seed}. The random-looking bytes come from it, so every visit shows the same values.`;
     case "estimate":
       return `${label.source.replace(/^spec/, "Spec")}: ${label.text}`;
     case "placeholder":

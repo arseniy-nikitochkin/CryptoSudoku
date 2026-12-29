@@ -68,25 +68,25 @@ function statementHints(computed: boolean, ribbon: readonly RibbonItem[]): HoodH
       id: "solution",
       name: "Solution, the private input",
       text: computed
-        ? "The filled board the proof is about; it stays in this browser, and the prover sends only the proof."
-        : "The filled board the proof is about, its values not shown; it stays in this browser, and only the proof is sent.",
+        ? "The filled-in board the proof is about. It stays in this browser, and only the proof is sent."
+        : "The filled-in board the proof is about, its values not shown here. It stays in this browser, and only the proof is sent.",
     },
     {
       id: "givens",
       name: "Givens, a public input",
-      text: "The puzzle's filled cells, known to the verifier too; the proof shows the solution keeps every one of them.",
+      text: "The numbers the puzzle starts with. The verifier knows them too, and the proof shows the solution keeps every one.",
       links: ["absorb-givens", "tx-givens"],
     },
     {
       id: "wallet",
       name: "Wallet, a public input",
-      text: "The solver's address, which the proof is bound to, so the same proof sent from another wallet fails.",
+      text: "The solver's address. The proof is tied to it, so the same proof sent from another wallet fails.",
       links: ["absorb-wallet", "tx-wallet"],
     },
     {
       id: "proof",
       name: "Proof π",
-      text: "The only thing sent, bound to the public inputs; in the hiding mode it reveals nothing about the solution.",
+      text: "The only thing that is sent. It is tied to the public inputs, and in hiding mode it reveals nothing about the solution.",
       links: ["givens", "wallet"],
     },
     ...(ribbon.length > 0

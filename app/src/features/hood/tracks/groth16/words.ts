@@ -66,31 +66,31 @@ export const summary = {
   witness(ctx: Ctx): string {
     const broken = brokenWords(ctx);
     if (broken)
-      return `The witness is every value of the circuit: the inputs and each value computed from them. Computing them, the prover breaks ${broken}. This solution has no valid witness, so no valid proof can exist.`;
-    return `The witness is every value of the circuit: the inputs and each value computed from them. The board's cells flow in, and the prover computes ${formatInteger(ctx.data.witness.filter((w) => w.definedBy !== null).length)} more values that the constraints need.`;
+      return `The witness is the full list of numbers the proof is built from. While filling it in, the browser hits a constraint, one small equation, that this solution breaks: ${broken}. This solution has no valid witness, so no valid proof can exist.`;
+    return `The witness is the full list of numbers the proof is built from. The solution's cells go in first. The browser then works out ${formatInteger(ctx.data.witness.filter((w) => w.definedBy !== null).length)} more numbers from them, so that every sudoku rule can be checked with simple multiplications.`;
   },
   constraints(): string {
-    return "Each rule becomes rows of the form a · b = c: a cell holds 1 to 4; each row, column and box holds 1, 2, 3 and 4; the givens are kept; the wallet is bound into the proof.";
+    return "Every sudoku rule is broken down into tiny equations of one shape, a · b = c. That shape is called a rank-1 constraint. The browser checks them one by one. Together they say that each cell holds 1 to 4, that each row, column and box holds 1, 2, 3 and 4, that the givens are kept, and that the proof belongs to this wallet.";
   },
-  polynomials(): string {
-    return "The a, b and c of every row become polynomials A, B and C. Where every row holds, A·B − C is zero at each row's point, so it divides by Z, the polynomial that is zero there: the quotient h exists only for a valid witness.";
+  polynomials(ctx: Ctx): string {
+    return `To check all ${formatInteger(ctx.data.rows.length)} constraints at once, they are packed into polynomials, smooth curves through chosen values. Polynomial A passes through every constraint's a, B through every b, C through every c. If all the constraints hold, A·B − C is zero at each marked point. Then it divides evenly by Z, a polynomial that is zero at exactly those points. The result, the quotient h, exists only for a correct solution.`;
   },
   proof(): string {
-    return "The proof is three points: A and C on the curve G1, B on G2. Fresh random values r and s blind them, so two proofs of one solution look unrelated and reveal nothing about it.";
+    return "The whole proof is just three points on elliptic curves: A and C on the curve G1, B on G2. Such a point can carry a number without revealing it. Two fresh random numbers, r and s, shift the points. So two proofs of the same solution look unrelated, and neither gives the solution away.";
   },
   vkx(ctx: Ctx): string {
     const copied = ctx.input.variation === "copied-proof";
     if (copied && ctx.mode === "live")
-      return "A, B and C pass their curve and subgroup checks. The program then builds the public inputs from the bounty's givens and the signer's wallet. Folded with the verifying key, they give a vk_x that is not the one this proof was made for.";
+      return "A, B and C pass their point checks: they are on their curves and in the right subgroups. Then the program gathers the public inputs itself: the bounty's givens and the wallet that signed. That is not the wallet this proof was made for, so folding them gives a different vk_x than the proof expects.";
     return copied
-      ? "A, B and C pass their curve and subgroup checks. The program then builds the public inputs from the bounty's givens and the signer, wallet B. Folded with the verifying key, they give a vk_x that is not the one the proof was made for."
-      : "First the program checks that A, B and C are on their curves and in their subgroups. Then it builds the public inputs itself, from the bounty's givens and the signer's wallet, and folds them with the verifying key into one point: vk_x = IC₀ + Σ xᵢ · ICᵢ.";
+      ? "A, B and C pass their point checks: they are on their curves and in the right subgroups. Then the program gathers the public inputs itself: the bounty's givens and the wallet that signed, wallet B. The proof was made for wallet A, so folding them gives a different vk_x than the proof expects."
+      : "Now the program on-chain takes over. First it checks that A, B and C are valid points: on their curves and in the right subgroups. Then it gathers the public inputs itself, the bounty's givens and the wallet that signed, and folds them with its verifying key, a set of fixed points made for this circuit, into a single point, vk_x.";
   },
   pairing(ctx: Ctx): string {
     const copied = ctx.input.variation === "copied-proof";
     return copied
-      ? `One check of four pairings: e(A, B) = e(α, β) · e(vk_x, γ) · e(C, δ). With ${ctx.mode === "live" ? "the program's" : "wallet B's"} vk_x the two sides differ: the proof is rejected.`
-      : "One check of four pairings: e(A, B) = e(α, β) · e(vk_x, γ) · e(C, δ). The verifier checks that e(−A, B) · e(α, β) · e(vk_x, γ) · e(C, δ) = 1.";
+      ? `The final check multiplies four pairings and expects exactly 1. But vk_x was built from ${ctx.mode === "live" ? "the sender's wallet" : "wallet B"}, not from the wallet the proof was made for. The product is not 1, and the proof is rejected.`
+      : "The final check. A pairing is an operation on two curve points that lets the program compare hidden numbers without seeing them. The equation to check is e(A, B) = e(α, β) · e(vk_x, γ) · e(C, δ). The program computes four pairings, with A negated, and multiplies them: for a valid proof the product is exactly 1.";
   },
 };
 
@@ -98,7 +98,7 @@ export const summary = {
 
 /*
  * The parts of each drawing that respond to the pointer (spec 8): a name and
- * one sentence. They add no value the stage does not show, and curve points
+ * one or two short sentences. They add no value the stage does not show, and curve points
  * and pairings say they are drawn, not computed.
  */
 
@@ -125,52 +125,52 @@ export function witnessHints(ctx: Ctx, stopped: boolean): readonly HoodHint[] {
       id: "solution",
       name: "Solution",
       text: stopped
-        ? "The solution being proved; the cells washed red are the ones the broken constraint reads."
-        : "The private input: each cell's value goes into its own slot of the witness, as a private value.",
+        ? "The solution being proved. The red cells are the ones the broken constraint reads."
+        : "The secret input. Each cell's value goes into its own slot of the witness.",
       links: stopped ? ["cell", "broken"] : ["cell"],
     },
     {
       id: "witness",
       name: "Witness z",
-      text: "Every value of the circuit in one vector: the constant 1, the public inputs, the cells and the values computed from them.",
+      text: "Every number the proof is built from, in one list: the constant 1, the public inputs, the solution's cells and the values worked out from them.",
       links: ["one", "public", "cell", "computed"],
     },
     {
       id: "one",
       name: "The constant 1",
-      text: "Always the first value: it lets a constraint use fixed numbers as well as the witness's own values.",
+      text: "Always the first entry. It lets an equation use plain numbers, not only values from the list.",
     },
     {
       id: "public",
       name: "Public inputs",
-      text: "The givens and the wallet: the verifier knows them too, and the proof holds only for these values.",
+      text: "The givens and the wallet. The program knows these too, and the proof only works for exactly these values.",
     },
     {
       id: "cell",
       name: "Private cells",
-      text: "The solution's cells, one slot each: they stay secret, and the proof shows they fit the rules without revealing them.",
+      text: "The solution's cells, one slot each. They stay secret: the proof shows they follow the rules without revealing them.",
       links: ["solution"],
     },
     {
       id: "computed",
       name: "Computed values",
       text: stopped
-        ? "Private values computed from the inputs; those after the broken constraint stay empty, because the prover stops there."
-        : "Private values the prover computes from the inputs, such as partial products, so each constraint needs one multiplication.",
+        ? "Helper numbers worked out from the inputs. The slots after the broken constraint stay empty, because the browser stops there."
+        : "Helper numbers the browser works out from the inputs, such as partial products. With them, every constraint needs just one multiplication.",
     },
     {
       id: "checks",
       name: "Constraint checks",
       text: stopped
-        ? "One tick per rank-1 constraint, lit as the prover checks it; the red one is the first that fails, where it stops."
-        : "One tick per rank-1 constraint, lit as the prover checks it while computing the values; every one holds.",
+        ? "One tick per constraint, a small equation the numbers must satisfy. The red one is the first that fails, and the browser stops there."
+        : "One tick per constraint, a small equation the numbers must satisfy. Each lights up as the browser checks it, and all of them hold.",
     },
   ];
   if (stopped && d.firstBroken !== null)
     hints.push({
       id: "broken",
       name: `Constraint ${d.firstBroken + 1} breaks`,
-      text: "The first constraint this solution fails, on the cells washed red: no valid witness exists, so no proof can be made.",
+      text: "The first constraint this solution breaks, on the red cells. No valid witness exists, so no proof can be made.",
       links: ["solution"],
     });
   return hints;
@@ -183,61 +183,61 @@ export function constraintsHints(ctx: Ctx): readonly HoodHint[] {
     {
       id: "current",
       name: "Current constraint",
-      text: "The constraint checked now, in symbols, and where on the board it applies; the boxes hold its a, b and c.",
+      text: "The equation being checked right now, and where on the board it applies. The three boxes hold its a, b and c.",
       links: ["a", "b", "c"],
     },
     {
       id: "a",
       name: "a",
-      text: "The left side of the one multiplication: a weighted sum of witness values, shown evaluated for this constraint.",
+      text: "The left factor of the one multiplication. It is a small sum of witness values, shown here as a number.",
       links: ["current"],
     },
     {
       id: "b",
       name: "b",
-      text: "The right side: another weighted sum of witness values, since a rank-1 constraint allows exactly one product, a times b.",
+      text: "The right factor. Each constraint allows exactly one multiplication, a times b.",
       links: ["current"],
     },
     {
       id: "c",
       name: "c",
-      text: "What the product must equal, a third weighted sum of witness values; the check mark shows a · b = c holds.",
+      text: "What a times b must equal. The check mark means it does.",
       links: ["current"],
     },
     {
       id: "ledger",
       name: "Checked constraints",
-      text: "The last few constraints with their values filled in; each one holds, so the prover moves on.",
+      text: "The last few equations with their numbers filled in. Each one holds, so the browser moves on.",
     },
     {
       id: "range",
       name: "Cell values",
-      text: `For each cell, a chain of products that ends in zero only when the value is ${anyDigit}.`,
+      text: `For each cell, a short chain of multiplications that ends in zero only if the value is ${anyDigit}.`,
     },
     {
       id: "row",
       name: "Rows",
-      text: `Each row must hold ${digits} once: a sum and a chain of products check it together.`,
+      text: `Each row must hold ${digits} once. A sum and a product check that together.`,
     },
     {
       id: "column",
       name: "Columns",
-      text: `Each column must hold ${digits} once, checked like a row by a sum and a chain of products.`,
+      text: `Each column must hold ${digits} once, checked the same way as a row.`,
     },
     {
       id: "box",
       name: "Boxes",
-      text: `Each box must hold ${digits} once, checked like a row by a sum and a chain of products.`,
+      text: `Each box must hold ${digits} once, checked the same way as a row.`,
     },
     {
       id: "given",
       name: "Givens",
-      text: "One constraint per given: the cell's value times 1 equals the public given, so the puzzle's filled cells are kept.",
+      text: "One equation per given: the cell's value must equal the puzzle's number, so the puzzle's own numbers are kept.",
     },
     {
       id: "wallet",
       name: "Wallet",
-      text: "w · w = w² puts the wallet, a public input, in a constraint, so the proof is bound to that wallet.",
+      text: "One equation that includes the wallet, w · w = w². It ties the proof to that wallet.",
     },
   ];
 }
@@ -248,54 +248,54 @@ export function polynomialsHints(ctx: Ctx): readonly HoodHint[] {
     {
       id: "guides",
       name: "One point per constraint",
-      text: `Each of the ${n} constraints drawn gets its own x, from 1 to ${n}; a dotted line marks where its values sit.`,
+      text: `Each of the ${n} constraints drawn here gets its own x, from 1 to ${n}. The dotted lines mark those places.`,
     },
     {
       id: "A",
       name: "A(x)",
-      text: "The lowest-degree polynomial through the constraints' a values; each dot is one constraint's a, at its own x.",
+      text: "The polynomial through every constraint's a value. Each dot is one constraint's a.",
       links: ["guides"],
     },
     {
       id: "B",
       name: "B(x)",
-      text: "The lowest-degree polynomial through the constraints' b values; each dot is one constraint's b, at its own x.",
+      text: "The polynomial through every constraint's b value. Each dot is one constraint's b.",
       links: ["guides"],
     },
     {
       id: "C",
       name: "C(x)",
-      text: "The lowest-degree polynomial through the constraints' c values; each dot is one constraint's c, at its own x.",
+      text: "The polynomial through every constraint's c value. Each dot is one constraint's c.",
       links: ["guides"],
     },
     {
       id: "P",
       name: "A·B − C",
-      text: "A times B minus C: zero wherever a constraint holds, so it touches zero at every constraint's x.",
+      text: "A times B, minus C. It is zero wherever a constraint holds, so here it touches zero at every dot.",
       links: ["A", "B", "C", "zeros"],
     },
     {
       id: "zeros",
       name: "Roots",
-      text: "Each dot is one constraint's x, where A·B − C is zero because that constraint holds.",
+      text: "The places where A·B − C is zero. There is one for each constraint, because each one holds.",
       links: ["P", "Z"],
     },
     {
       id: "Z",
       name: "Z(x)",
-      text: `The vanishing polynomial (x − 1)…(x − ${n}): zero at every constraint's x and nowhere else.`,
+      text: `A polynomial built to be zero at x = 1 to ${n} and nowhere else.`,
       links: ["zeros"],
     },
     {
       id: "h",
       name: "Quotient h",
-      text: "A·B − C divided by Z with no remainder, possible only if every constraint holds; the prover folds h into the proof's C.",
+      text: "A·B − C divided by Z, which comes out even only if every constraint holds. The browser packs h into the proof's point C.",
       links: ["P", "Z"],
     },
     {
       id: "note",
       name: "What is drawn",
-      text: `Only ${n} of the ${formatInteger(ctx.data.rows.length)} constraints, over the real numbers; a prover uses them all, over BLS12-381's scalar field.`,
+      text: `Only ${n} of the ${formatInteger(ctx.data.rows.length)} constraints, drawn over the real numbers. A real proof uses all of them, with the numbers of BLS12-381's scalar field.`,
     },
   ];
 }
@@ -305,59 +305,59 @@ export function proofHints(): readonly HoodHint[] {
     {
       id: "g1",
       name: "G1",
-      text: "BLS12-381's group of curve points over its base field, where A and C live; the curve's shape is drawn, not computed.",
+      text: "The first of BLS12-381's two groups of curve points. A and C live here (the curve's shape is drawn, not computed).",
       links: ["gen"],
     },
     {
       id: "g2",
       name: "G2",
-      text: "Points over an extension of BLS12-381's base field, twice the bytes per point; B lives here, and the shape is drawn, not computed.",
+      text: "The second group, built over a larger number system, so its points take twice the bytes. B lives here (the shape is drawn, not computed).",
     },
     {
       id: "gen",
       name: "Generator G",
-      text: "G1's fixed base point: every point of the group, A and C included, is a multiple of it; drawn, not computed.",
+      text: "G1's fixed starting point (drawn, not computed). Every point of the group, A and C included, is a multiple of it.",
     },
     {
       id: "A",
       name: "Point A",
-      text: "In G1, it carries the a side of the constraints, shifted by the random r; its place is drawn, not computed.",
+      text: "Carries the a side of all the constraints, shifted by the random number r. Its place is drawn, not computed.",
       links: ["r"],
     },
     {
       id: "B",
       name: "Point B",
-      text: "In G2, it carries the b side of the constraints, shifted by the random s; its place is drawn, not computed.",
+      text: "Carries the b side of all the constraints, shifted by the random number s. Its place is drawn, not computed.",
       links: ["s"],
     },
     {
       id: "C",
       name: "Point C",
-      text: "In G1, it carries the c side and the quotient h, and offsets r and s; its place is drawn, not computed.",
+      text: "Carries the c side and the quotient h, adjusted so that r and s cancel out in the final check. Its place is drawn, not computed.",
       links: ["r", "s"],
     },
     {
       id: "r",
       name: "Blinding r",
-      text: "A fresh random number for this proof that shifts A, so A alone reveals nothing about the solution.",
+      text: "A fresh random number for this proof. It shifts A, so A alone tells nothing about the solution.",
       links: ["A", "C"],
     },
     {
       id: "s",
       name: "Blinding s",
-      text: "A second fresh random number that shifts B; with r, it makes two proofs of one solution look unrelated.",
+      text: "A second fresh random number, which shifts B. With r, it makes two proofs of one solution look unrelated.",
       links: ["B", "C"],
     },
     {
       id: "full",
       name: "Uncompressed",
-      text: "Each point with both coordinates: A and C 96 bytes each, B 192, 384 in all over BLS12-381 (spec 15.4).",
+      text: "Each point written with both coordinates: A and C take 96 bytes each, B takes 192. That is 384 bytes in all (spec 15.4).",
       links: ["A", "B", "C"],
     },
     {
       id: "compressed",
       name: "Compressed",
-      text: "Each point keeps x and a flag that picks y: half the bytes, 192 in all (spec 15.4); y follows from the curve.",
+      text: "Each point written as x plus one bit that picks y. Half the size: 192 bytes in all (spec 15.4).",
       links: ["A", "B", "C"],
     },
   ];
@@ -370,56 +370,56 @@ export function vkxHints(ctx: Ctx): readonly HoodHint[] {
     {
       id: "card",
       name: "Point checks",
-      text: "The program first checks the proof's three points, A and C in G1 and B in G2, and refuses one that fails.",
+      text: "Before anything else, the program checks the proof's three points, and refuses the proof if one fails.",
       links: ["on-curve", "subgroup"],
     },
     {
       id: "on-curve",
       name: "On its curve",
-      text: "The point's coordinates satisfy its curve's equation; a point off the curve is refused before any pairing is made.",
+      text: "The point's coordinates fit its curve's equation. A point off the curve is refused before the pairing check.",
     },
     {
       id: "subgroup",
       name: "In its subgroup",
-      text: "The point lies in the prime-order subgroup the pairing works in; outside it the check's guarantees fail, so it is refused.",
+      text: "The point belongs to the part of the curve the pairing check works in. Outside it that check would not be safe, so the point is refused.",
     },
     {
       id: "key",
       name: "IC vectors",
-      text: "Points of the verifying key, fixed at setup and compiled into the program: IC₀ and one for each public input.",
+      text: "Fixed points of the verifying key, built into the program at setup: IC₀, and one for each public input.",
       links: ["ic0", "givens", "wallet-in"],
     },
     {
       id: "ic0",
       name: "IC₀",
-      text: "The key's fixed starting vector, the same for every proof; each public input's term is added to it.",
+      text: "The key's fixed starting point, the same for every proof. Each public input's share is added to it.",
     },
     {
       id: "givens",
       name: "Givens",
-      text: "Public inputs the program reads from the bounty, never from the instruction's data; each scales its own vector of the key.",
+      text: "Public inputs the program reads from the bounty itself, never from what the sender supplies. Each one scales its own IC point.",
     },
     {
       id: "wallet-in",
       name: copied ? (live ? "The signer's wallet" : "Wallet B") : "Wallet w",
       text: copied
         ? live
-          ? "The signer's address, the last public input: not the wallet this proof was made for, so its vector points elsewhere."
-          : "The signer, wallet B, is the last public input; the proof was made for wallet A, so this vector points elsewhere."
-        : "The last public input: the address of the transaction's signer, taken by the program itself; it scales the last vector.",
+          ? "The sender's address, the last public input. It is not the wallet this proof was made for, so its arrow points elsewhere."
+          : "The sender is wallet B, the last public input. The proof was made for wallet A, so this arrow points elsewhere."
+        : "The last public input: the address that signed the transaction. The program takes it itself, and it scales the last IC point.",
     },
     {
       id: "vkx",
       name: copied ? (live ? "vk_x from the signer" : "vk_x from wallet B") : "vk_x",
       text: copied
-        ? "The folded inputs land away from the proof's own vk_x, so the pairing check that follows fails; drawn, not computed."
-        : "The public inputs folded with the key into one point of G1, which goes into the pairing check; drawn, not computed.",
+        ? "The inputs add up to a different point than the proof was made for (drawn, not computed), so the pairing check that follows fails."
+        : "All the public inputs folded with the key into one point (drawn, not computed). It goes into the pairing check next.",
       links: ["ic0", "givens", "wallet-in"],
     },
     {
       id: "formula",
       name: "Folding the inputs",
-      text: "Start from IC₀ and add each public input times its own vector of the key: the sum is one point, vk_x.",
+      text: "Start at IC₀ and add each public input times its own IC point. The sum is one point, vk_x.",
       links: ["ic0", "givens", "wallet-in", "vkx"],
     },
   ];
@@ -427,7 +427,7 @@ export function vkxHints(ctx: Ctx): readonly HoodHint[] {
     hints.push({
       id: "ghost",
       name: live ? "The proof's vk_x" : "vk_x for wallet A",
-      text: "Where vk_x lands for the inputs the proof was made for, the only one it balances with; drawn, not computed.",
+      text: "Where vk_x would land for the wallet the proof was made for (drawn, not computed). Only that point balances the proof.",
       links: ["vkx"],
     });
   return hints;
@@ -440,43 +440,43 @@ export function pairingHints(ctx: Ctx, finished: boolean, fails: boolean): reado
     {
       id: "e-ab",
       name: "e(−A, B)",
-      text: "Pairs the proof's A, negated, with its B, so the whole check becomes one product equal to 1; drawn, not computed.",
+      text: "Pairs the proof's A, negated, with its B (drawn, not computed). Negating A lets the whole check be written as one product that must equal 1.",
       links: ["product"],
     },
     {
       id: "e-alpha-beta",
       name: "e(α, β)",
-      text: "Pairs two fixed points of the verifying key, the same for every proof of this circuit; drawn, not computed.",
+      text: "Pairs two fixed points of the verifying key (drawn, not computed). It is the same for every proof of this circuit.",
       links: ["product"],
     },
     {
       id: "e-vkx-gamma",
       name: "e(vk_x, γ)",
       text: copied
-        ? `Pairs ${ctx.mode === "live" ? "the program's" : "wallet B's"} vk_x with γ, not the vk_x the proof was made for, so this dial turns away; drawn, not computed.`
-        : "Pairs vk_x, the folded public inputs, with γ from the key, tying the proof to the givens and wallet; drawn, not computed.",
+        ? `Pairs ${ctx.mode === "live" ? "the program's" : "wallet B's"} vk_x with γ. It is not the vk_x the proof was made for, so this dial turns away (drawn, not computed).`
+        : "Pairs vk_x, the folded public inputs, with γ from the key (drawn, not computed). This ties the proof to the givens and the wallet.",
       links: ["product"],
     },
     {
       id: "e-c-delta",
       name: "e(C, δ)",
-      text: "Pairs the proof's C with δ from the key: C balances A and B only for a witness meeting every constraint; drawn, not computed.",
+      text: "Pairs the proof's C with δ from the key (drawn, not computed). C can balance A and B only if every constraint holds.",
       links: ["product"],
     },
     {
       id: "product",
       name: "Product in G_T",
       text: !finished
-        ? "The four pairings multiplied, drawn as angles that add: the check holds only if the needle returns to the top."
+        ? "The four pairings multiplied together, drawn as angles that add up. The check passes only if the needle returns to the top."
         : fails
-          ? "The needle misses the top: the product is not 1, so the check fails and the proof is rejected; drawn, not computed."
-          : "The four angles add back to the top, so the product is 1 and the check holds; drawn, not computed.",
+          ? "The needle misses the top. The product is not 1, so the check fails and the proof is rejected (drawn, not computed)."
+          : "The four angles add back to the top. The product is 1, so the check passes (drawn, not computed).",
       links: tiles,
     },
     {
       id: "equation",
       name: "The pairing check",
-      text: "The program has the runtime's BLS12-381 syscall compute the product of the four pairings, and accepts the proof only if it is 1.",
+      text: "The chain's built-in BLS12-381 routine multiplies the four pairings. The program accepts the proof only if the result is 1.",
       links: [...tiles, "product"],
     },
   ];

@@ -54,14 +54,14 @@ function finishHints(lab: boolean): HoodHint[] {
       id: "finish",
       name: "Final transaction",
       text: lab
-        ? "Sent once every verification step has passed, to read the buffer's result, record the winner and pay; drawn, not sent."
-        : "Sent once every verification step has passed, to read the buffer's result, record the winner and pay.",
+        ? "Sent once every verification step has passed, to read the buffer's result, record the winner and pay. Here it is drawn, not sent."
+        : "Sent once every verification step has passed. It reads the buffer's result, records the winner and pays.",
       links: ["winners", "solver"],
     },
     {
       id: "winners",
       name: "Winners",
-      text: "The bounty's record of its winners; this solver is added, so the same wallet cannot win twice.",
+      text: "The bounty's record of its winners. This solver is added, so the same wallet cannot win twice.",
       links: ["finish"],
     },
     {
@@ -320,8 +320,8 @@ export function VerdictDrawing(props: StarkDrawingProps) {
           id: "verdict",
           name: heading,
           text: good
-            ? "The verifier accepted the proof, so the program goes on to record the winner and pay."
-            : "Nothing is recorded and nothing is paid.",
+            ? "The verifier accepted the proof, so the program records the winner and pays."
+            : "Nothing is recorded and nobody is paid.",
         },
       ]
     : [];

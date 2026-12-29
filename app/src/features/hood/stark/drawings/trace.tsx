@@ -59,8 +59,8 @@ function traceHints(t: StarkTraceView | null, side: number, failed: boolean): Ho
       id: "board",
       name: "The board, as the trace",
       text: lab
-        ? "Trace row i holds cell i in reading order, so the solution's values run down column v."
-        : "One trace row per cell, in reading order; the stub builds no trace, so the rows are drawn, not computed.",
+        ? "Trace row i holds cell i, reading the board left to right and top to bottom. So the solution's values run down column v."
+        : "One trace row per cell, in reading order. The stub builds no trace, so the rows are drawn, not computed.",
       links: ["col-v"],
     },
     ...(lab && (t?.rows.length ?? 0) > 0 && failed
@@ -77,7 +77,7 @@ function traceHints(t: StarkTraceView | null, side: number, failed: boolean): Ho
           {
             id: "gamma",
             name: "γ and T",
-            text: "Each unit's product of (γ − v) must equal T, the product over 1 to 4; a real STARK draws γ from the transcript.",
+            text: "For each row, column and box, the product of (γ − v) over its cells must equal T, the product for the values 1 to 4. A real STARK draws γ from the transcript.",
             links: ["col-z"],
           },
         ]
@@ -85,67 +85,67 @@ function traceHints(t: StarkTraceView | null, side: number, failed: boolean): Ho
     {
       id: "col-v",
       name: "Column v",
-      text: "Each cell's value, one row per cell: the private solution written down the trace.",
+      text: "Each cell's value, one row per cell. This is the private solution written down the trace.",
       links: ["board"],
     },
     {
       id: "col-z",
       name: "Running products z",
       text: lab
-        ? "For the cell's row, column and box: the product of (γ − v) over the unit's earlier cells, starting at 1."
-        : "Running products for the cell's row, column and box, which show that each unit holds every value once.",
+        ? "For the cell's row, column and box: the product of (γ − v) over the cells that came before it, starting at 1."
+        : "Running products for the cell's row, column and box. They show that each of them holds every value once.",
       links: lab ? ["gamma"] : [],
     },
     {
       id: "marks",
       name: "Constraint marks",
-      text: "One dot for each rule that applies on the row; it fills once the prover has checked the rule holds there.",
+      text: "One dot for each rule that applies on the row. It fills in once the browser has checked that the rule holds there.",
     },
     group(
       "Range",
       "Value in range",
       lab
-        ? "Each value must be 1 to 4: (v−1)(v−2)(v−3)(v−4) is zero only at those values."
-        : `Each value must be 1 to ${side}: a product of (v − k) that is zero only at those values.`,
+        ? "Each value must be 1 to 4. The product (v−1)(v−2)(v−3)(v−4) is zero only for those values."
+        : `Each value must be 1 to ${side}. A product of (v − k) terms is zero only for those values.`,
     ),
     group(
       "Given",
       "Equals the given",
-      "v = given on the rows of the puzzle's filled cells, so the solution keeps every given.",
+      "On the rows of the puzzle's given cells, v must equal the given. So the solution keeps every given.",
     ),
     group(
       "Row",
       "Row products",
       lab
-        ? "The product starts at 1, takes one factor (γ − v) per cell to the right, and must reach T at the row's end."
-        : "A running product along each row that ends where only a full set of values leads.",
+        ? "The product starts at 1, takes one factor (γ − v) per cell going right, and must reach T at the end of the row."
+        : "A running product along each row. It ends at the right value only if the row holds every value once.",
     ),
     group(
       "Col",
       "Column products",
       lab
-        ? "The product starts at 1, steps down four trace rows at a time, and must reach T at the column's end."
-        : "A running product down each column that ends where only a full set of values leads.",
+        ? "The product starts at 1, steps down four trace rows at a time, and must reach T at the end of the column."
+        : "A running product down each column. It ends at the right value only if the column holds every value once.",
     ),
     group(
       "Box",
       "Box products",
       lab
-        ? "The product steps through the box's cells, right and then down a row, and must reach T at the box's end."
-        : "A running product through each box that ends where only a full set of values leads.",
+        ? "The product steps through the box's cells, right and then down a row, and must reach T at the end of the box."
+        : "A running product through each box. It ends at the right value only if the box holds every value once.",
     ),
     ...(fail && info
       ? [
           {
             id: "failure",
             name: `Stops at trace row ${fail.row}`,
-            text: `“${info.label}” fails: ${info.formula} gives ${fail.residual}, not 0, with toy parameters, so no valid trace or proof exists.`,
+            text: `The rule “${info.label}” fails here: ${info.formula} gives ${fail.residual}, not 0, with toy parameters. So no valid trace exists, and no proof.`,
             links: ["fail-row", "fail-mark", "fail-cells"],
           },
           {
             id: "unreached",
             name: "Rows not checked",
-            text: "The prover stops at the first broken constraint, so it never reaches these rows.",
+            text: "The browser stops at the first broken rule, so it never reaches these rows.",
           },
         ]
       : lab
@@ -153,7 +153,7 @@ function traceHints(t: StarkTraceView | null, side: number, failed: boolean): Ho
             {
               id: "checks",
               name: "Checks",
-              text: "Every rule on every row it applies to; once all hold, the trace is valid and the prover goes on.",
+              text: "Every rule, on every row it applies to. Once they all hold, the trace is valid and the browser goes on.",
               links: ["marks"],
             },
           ]
@@ -162,7 +162,7 @@ function traceHints(t: StarkTraceView | null, side: number, failed: boolean): Ho
               {
                 id: "failure",
                 name: "No valid trace",
-                text: "A wrong solution breaks some constraint, so no valid trace exists and no valid proof can be made.",
+                text: "A wrong solution breaks some rule, so no valid trace exists and no valid proof can be made.",
               },
             ]
           : []),

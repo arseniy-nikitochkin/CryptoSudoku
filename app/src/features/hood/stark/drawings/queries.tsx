@@ -80,8 +80,8 @@ function queriesHints(
       id: `query-${q}`,
       name: `Query q${SUB[q]}`,
       text: computed
-        ? "A position drawn from the transcript, computed with toy parameters; the prover opens every commitment there, with paths to the roots."
-        : "A position drawn from the transcript; the prover opens every commitment there, with paths to the roots.",
+        ? "A position drawn from the transcript, computed with toy parameters. The browser opens every commitment there, with the paths up to the roots."
+        : "A position drawn from the transcript. The browser opens every commitment there, with the paths up to the roots.",
       links: [`path-${q}`, `tx-q-${q}`],
     }),
   );
@@ -91,12 +91,12 @@ function queriesHints(
       name: `${tree.label} tree`,
       text:
         k === 0
-          ? "The trace commitment: each query opens one salted extended row, with the sibling hashes up to the root."
+          ? "The trace commitment. Each query opens one salted extended row, with the sibling hashes up to the root."
           : k === 1
-            ? "The quotient commitment: each query opens the chunks' salted row at the same position, with its path."
+            ? "The quotient commitment. Each query opens the parts' salted row at the same position, with its path."
             : k === 2
-              ? "FRI round 0's commitment: each query opens the pair (f(x), f(−x)) holding its point, with its path."
-              : `FRI round ${k - 2}'s commitment: each query opens the pair holding its point, with a path one level shorter than the round before.`,
+              ? "FRI round 0's commitment. Each query opens the pair (f(x), f(−x)) that holds its point, with its path."
+              : `FRI round ${k - 2}'s commitment. Each query opens the pair that holds its point, with a path one level shorter than in the round before.`,
       links: [`paths-${k}`],
     }),
   );
@@ -104,7 +104,7 @@ function queriesHints(
     {
       id: "strip",
       name: "Extended points",
-      text: "Every point of the coset, by index; the queries pick a few, and every commitment is opened there.",
+      text: "Every point of the coset, by index. The queries pick a few, and every commitment is opened there.",
     },
     ...queries,
     ...treeHints,
