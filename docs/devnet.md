@@ -7,7 +7,7 @@ What runs on devnet and the transactions that prove it, for milestone M8 (`docs/
 | | |
 | --- | --- |
 | Program id | `Eby5azNebEU1Cpx5vuDmHf54T81soAH5yQL3MMRod18a` |
-| Deploy transaction | [`5EhRcRxgtVkmxWrN7Si9qrxxZmjYWMPAHVBGqAx7n6xuAFcvFg77YHaBz3EnViiuXBoup7ZBdYXxwEu7Zt1HDVVS`](https://explorer.solana.com/tx/5EhRcRxgtVkmxWrN7Si9qrxxZmjYWMPAHVBGqAx7n6xuAFcvFg77YHaBz3EnViiuXBoup7ZBdYXxwEu7Zt1HDVVS?cluster=devnet), slot 538406230 |
+| Deploy transaction of the current code, an upgrade | [`5EhRcRxgtVkmxWrN7Si9qrxxZmjYWMPAHVBGqAx7n6xuAFcvFg77YHaBz3EnViiuXBoup7ZBdYXxwEu7Zt1HDVVS`](https://explorer.solana.com/tx/5EhRcRxgtVkmxWrN7Si9qrxxZmjYWMPAHVBGqAx7n6xuAFcvFg77YHaBz3EnViiuXBoup7ZBdYXxwEu7Zt1HDVVS?cluster=devnet), slot 538406230 |
 | Built from | commit `6d1113e`, with the toolchain of spec 4.2 |
 | SHA-256 of `sudoku_bounty.so` | `0971ced524f72f6647cc59957ea3227a50d07fdb2e6c9d0edd65828274555073` |
 
@@ -29,13 +29,13 @@ The code on devnet is the same, byte for byte, as a local build of that commit.
 
 `sudoku-bounty e2e` (spec 7.4) was run once for each kind of asset on 2026-12-29, with the CLI built from commit `eab5a66`. In each run a bounty with two winner places is created, two solvers commit, reveal and are paid, and the bounty is closed. Afterwards the bounty and both solver wallets no longer exist on the chain.
 
-| Asset | Bounty | Prize per solver | Spent by the creator |
+| Asset | Bounty | Prize per solver | Net cost to the creator |
 | --- | --- | --- | --- |
 | SOL | `3zKf6ubGBLJkPkTn9yu9KwMsfovjQM5sf7gf3e1opcMZ` | 0.001 SOL | 0.000050037 SOL |
-| SPL Token | `Gnb5tkqhnnLq9FnYoeoYuMXDCVxu6XdgNJvKBrcRCGbP` | 1,000,000 base units | 0.002864273 SOL |
-| Token-2022 | `GQYkjNwhoPU5RU7YJDPQYgbzDHQxkzm2sMmqDU6Pcq7Q` | 1,000,000 base units | 0.002902938 SOL |
+| SPL Token | `Gnb5tkqhnnLq9FnYoeoYuMXDCVxu6XdgNJvKBrcRCGbP` | 1 token (1,000,000 base units) | 0.002864273 SOL |
+| Token-2022 | `GQYkjNwhoPU5RU7YJDPQYgbzDHQxkzm2sMmqDU6Pcq7Q` | 1 token (1,000,000 base units) | 0.002902938 SOL |
 
-The creator pays the fees. In the token runs the creator also pays the rent of the test mint and of the token accounts of the creator and both solvers, which stay on the chain.
+The last column is the creator's net cost. The creator funds the solver wallets, which pay the fees of their own commits and reveals, and gets back the SOL left in them, SOL prizes included. In the token runs the net cost also holds the rent of the test mint and of the token accounts of the creator and both solvers, which stay on the chain.
 
 ### SOL
 
