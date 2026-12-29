@@ -144,6 +144,20 @@ function resultTime(tx: TxView | null, op: OperationView): number {
   return tx?.stages.processed?.at ?? op.finished?.at ?? op.lastAt;
 }
 
+/** Whether the program itself refused the transaction, or the run when no transaction is given. */
+function programRefused(tx: TxView | null | undefined, op: OperationView): boolean {
+  return (tx?.failure?.error ?? op.finished?.error)?.kind === "program";
+}
+
+/** What ended a run whose stages name no failing check, from the operation's error. */
+function endedBy(op: OperationView): "declined" | "cancelled" | "not-landed" | "other" {
+  const kind = op.finished?.error?.kind;
+  if (op.status === "cancelled" || kind === "cancelled") return "cancelled";
+  if (kind === "wallet-rejected") return "declined";
+  if (kind === "expired") return "not-landed";
+  return "other";
+}
+
 type Frame = { status: StageStatus; progress: number };
 
 /** The frame of each stage of a live run at `now`, in local milliseconds as the events' `at`. */
@@ -203,12 +217,15 @@ export function liveFrames<D>(
 
   // The first prover stage: loading the prover, then the witness.
   const first = proverIdx[0];
-  const witnessFailed = witness?.finished?.ok === false || load?.finished?.ok === false;
+  const proverStopped = witness?.finished?.ok === false || load?.finished?.ok === false;
+  /** The solution has no witness; a prover cancelled in the same steps says nothing about it. */
+  const witnessFailed = proverStopped && op.status !== "cancelled";
   if (first !== undefined && proverStarted) {
     const wL = num(load?.detail.placeholderMs) ?? stub?.loadProverMs ?? 1;
     const wW = num(witness?.detail.placeholderMs) ?? stub?.witnessMs ?? 1;
     const p = (smoothStep(load, now, wL) * wL + smoothStep(witness, now, wW) * wW) / (wL + wW);
     if (witnessFailed) fail(first, "wrong-solution");
+    else if (proverStopped) fail(first, "other", p);
     else if (witness?.finished?.ok) set(first, "done", 1);
     else set(first, "active", p);
   }
@@ -271,7 +288,9 @@ export function liveFrames<D>(
       const p =
         (openPart + (counts?.confirmed ?? 0) + 0.5 * (counts?.written ?? 0)) /
         Math.max(1, 1 + chunkTotal);
-      if ((counts?.failed ?? 0) > 0 || open?.status === "failed") fail(upload, "other", p);
+      // The upload comes before every verification step, so the program's refusal here does too.
+      if ((counts?.failed ?? 0) > 0 || open?.status === "failed")
+        fail(upload, programRefused(open, op) ? "refused" : "other", p);
       else if (chunkTotal > 0 && (counts?.confirmed ?? 0) >= chunkTotal) set(upload, "done", 1);
       else set(upload, "active", p);
     }
@@ -294,18 +313,20 @@ export function liveFrames<D>(
       if (i < 0) continue;
       let score = 0;
       let seen = false;
-      let failedStep = false;
+      let failedStep: CheckPlace | null = null;
       for (const j of list) {
         const s = verifySteps[j];
         if (!s) continue;
         seen = true;
-        if (s.stage === "failed") failedStep = true;
+        if (s.stage === "failed")
+          failedStep ??= failingCheck(txs.find((t) => t.id === s.txId) ?? null, op);
         score += s.stage === "confirmed" ? 1 : s.stage === "passed" ? 0.7 : 0.3;
       }
       const p = score / list.length;
       if (failedStep) {
-        rejected = true;
-        fail(i, "copied-proof", p);
+        // A step's transaction can also be lost or not signed, which says nothing about the proof.
+        rejected ||= failedStep === "verifier";
+        fail(i, failedStep === "verifier" ? "copied-proof" : "other", p);
       } else if (seen && p >= 1) set(i, "done", 1);
       else if (seen) set(i, "active", p);
     }
@@ -315,7 +336,10 @@ export function liveFrames<D>(
       else if (finish.status === "failed") {
         const atVerifier = failingCheck(finish, op) === "verifier";
         rejected ||= atVerifier;
-        fail(fin, atVerifier ? "copied-proof" : "refused");
+        fail(
+          fin,
+          atVerifier ? "copied-proof" : programRefused(finish, op) ? "refused-after" : "other",
+        );
       } else set(fin, "active", txProgress(finish, now));
     }
     facts.txBytes = finish?.sizeBytes ?? null;
@@ -370,11 +394,12 @@ export function liveFrames<D>(
       }
       const end = t0 + offset;
       if (known && refused) {
-        failure ??= "refused";
+        // Without a named check, the transaction may never have reached the program.
+        failure ??= place === "before" ? "refused" : "other";
         verdictFrom = resultTime(tx, op);
       } else if (known && now >= end) {
         verdictFrom = Math.max(end, resultTime(tx, op));
-        if (place === "after") failure ??= "other";
+        if (place === "after") failure ??= "refused-after";
       }
       if (!known || now < end) moving = true;
     } else if (!running) {
@@ -387,6 +412,7 @@ export function liveFrames<D>(
     verdictFrom = op.finished?.at ?? op.lastAt;
   const fails = op.status === "failed" || op.status === "cancelled" || failure !== null;
   if (fails) failure ??= "other";
+  if (failure === "other") failure = endedBy(op);
 
   // The verdict.
   if (verdictFrom !== null) {

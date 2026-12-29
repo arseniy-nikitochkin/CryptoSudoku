@@ -87,8 +87,22 @@ export interface LiveFacts {
 export interface HoodOutcome {
   /** The stage that failed, or null. */
   readonly failedStage: string | null;
-  /** The failure the lab plays, or the one a live run shows. */
-  readonly failure: HoodFailure | "refused" | "other" | null;
+  /**
+   * The failure the lab plays, or the one a live run shows. "refused": a check
+   * of the program made before the verifier. "refused-after": one made once
+   * the verifier had accepted the proof. "declined", "cancelled" and
+   * "not-landed": no check failed, but the wallet did not sign, the run was
+   * cancelled, or its transaction expired. "other": anything else.
+   */
+  readonly failure:
+    | HoodFailure
+    | "refused"
+    | "refused-after"
+    | "declined"
+    | "cancelled"
+    | "not-landed"
+    | "other"
+    | null;
   /** Why, in plain words, for the verdict. */
   readonly reason: string | null;
 }
