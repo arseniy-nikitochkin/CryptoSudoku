@@ -109,7 +109,7 @@ export function FinalTransactionDrawing(props: StarkDrawingProps) {
     140,
     28 +
       Math.max(
-        textWidth("finish", titleSize),
+        textWidth("Finish", titleSize),
         ...txLines.map((l) => textWidth(l, txSize)),
         textWidth(status, statusSize, { mono: true }),
       ),
@@ -137,7 +137,7 @@ export function FinalTransactionDrawing(props: StarkDrawingProps) {
             className={failed ? "fill-danger-soft stroke-danger" : `${STARK.soft} ${STARK.stroke}`}
           />
           <Label x={X0 + 14} y={tx[1] - 18} size={11.5} className="fill-ink" weight="medium">
-            finish
+            Finish
           </Label>
           {txLines.map((line, k) => (
             <Label

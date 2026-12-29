@@ -24,6 +24,7 @@ import {
   fakeFrames,
   honestyKinds,
   honestyTexts,
+  marksAcrossStages,
   measureBar,
   railButton,
   railStatuses,
@@ -412,7 +413,7 @@ describe("every stage of Groth16, in the order of the spec", () => {
         /solution stays in this browser/,
         /only the proof leaves/,
       ],
-      desc: [/private input/, /public inputs/, /stays here/],
+      desc: [/private input/, /public inputs/, /never leaves this browser/],
     },
     {
       id: "witness",
@@ -740,12 +741,12 @@ describe("what the lab says about its values", () => {
     expect(delivery.texts.find((t) => t.startsWith("Placeholder:"))).toContain("illustrative");
   });
 
-  it("the page states the same in a line of its own", async () => {
+  it("the stages state the toy parameters, what is drawn, and the spec estimates and placeholders, in their marks", async () => {
     await openTheatre();
-    const text = document.querySelector("main")?.textContent ?? "";
-    expect(text).toMatch(/toy parameters/);
-    expect(text).toMatch(/elliptic-curve points and pairings are drawn, not computed/);
-    expect(text).toMatch(/spec estimate, with its section, or a placeholder marked as such/);
+    const { kinds, texts } = marksAcrossStages(groth16Track.stages.map((s) => s.id));
+    for (const k of ["toy", "drawn", "estimate", "placeholder"]) expect(kinds.has(k), k).toBe(true);
+    expect(texts).toContain("Toy parameters");
+    expect(texts).toContain("Drawn, not computed");
   });
 
   it("the sample is stated as the puzzle's public side and the solution's private one", async () => {

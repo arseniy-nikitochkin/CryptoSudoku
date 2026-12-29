@@ -2172,11 +2172,6 @@ function proofHints(): HoodHint[] {
       name: "Compressed, 480 bytes",
       text: "Each point in 32 bytes, its x coordinate with one bit for y, and the values unchanged: 480 bytes.",
     },
-    {
-      id: "estimate",
-      name: "Spec estimate",
-      text: "Spec 15.4 estimates a PLONK proof at under 1 KB; the points in this drawing are drawn, not computed.",
-    },
   ];
 }
 
@@ -2369,18 +2364,6 @@ export function ProofDrawing({ ctx, frame }: P) {
           </Label>
         </Part>
       </g>
-      <Part hint="estimate" shown={span(p, 0.9, 1) > 0}>
-        <Label
-          x={456}
-          y={284}
-          size={10}
-          anchor="end"
-          className="fill-ink-faint"
-          opacity={span(p, 0.9, 1)}
-        >
-          Points drawn, not computed · spec 15.4: under 1 KB
-        </Label>
-      </Part>
     </g>
   );
   const flights = segments.map((s, i) => {

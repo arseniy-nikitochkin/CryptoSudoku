@@ -80,7 +80,7 @@ function statementHints(computed: boolean, ribbon: readonly RibbonItem[]): HoodH
     {
       id: "wallet",
       name: "Wallet, a public input",
-      text: "The solver's address, which the proof is made for, so the same proof sent from another wallet fails.",
+      text: "The solver's address, which the proof is bound to, so the same proof sent from another wallet fails.",
       links: ["absorb-wallet", "tx-wallet"],
     },
     {
@@ -139,12 +139,12 @@ export function StatementDrawing(props: StarkDrawingProps) {
     0.5,
   );
   const walletWire = drop([WALLET.x + WALLET.w - 24, WALLET.y + 24], [WALLET_CHIP, 244], 0.5);
-  // "Private, stays here" follows "Solution" at the size both render, or takes the
+  // "Private input" follows "Solution" at the size both render, or takes the
   // line under it when the card cannot hold both, and the card grows to hold it.
   const solutionSize = useText(11.5);
   const privateSize = useText(10.5);
   const besideX = X0 + 36 + textWidth("Solution", solutionSize) + 0.6 * solutionSize;
-  const beside = besideX + textWidth("Private, stays here", privateSize) <= X0 + 192 - 10;
+  const beside = besideX + textWidth("Private input", privateSize) <= X0 + 192 - 10;
   const privateX = beside ? besideX : X0 + 36;
   const privateY = beside ? 196 : 196 + privateSize * 1.3;
   const cardBottom = beside ? 208 : privateY + 12;
@@ -186,7 +186,7 @@ export function StatementDrawing(props: StarkDrawingProps) {
             Solution
           </Label>
           <Label x={privateX} y={privateY} size={10.5} className="fill-ink-faint">
-            Private, stays here
+            Private input
           </Label>
         </g>
       </Part>
@@ -272,10 +272,7 @@ export function StatementDrawing(props: StarkDrawingProps) {
             {b.wallet ? shortenAddress(b.wallet, 5) : "Solver's wallet"}
           </Chip>
           <Label x={WALLET.x} y={WALLET.y + 40} size={10} className="fill-ink-faint">
-            The proof is
-          </Label>
-          <Label x={WALLET.x} y={WALLET.y + 53} size={10} className="fill-ink-faint">
-            made for it
+            Bound to the proof
           </Label>
         </g>
       </Part>

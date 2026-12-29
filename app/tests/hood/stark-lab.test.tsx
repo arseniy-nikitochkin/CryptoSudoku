@@ -21,6 +21,7 @@ import {
   fakeFrames,
   honestyKinds,
   honestyTexts,
+  marksAcrossStages,
   railButton,
   railStatuses,
   setReducedMotion,
@@ -478,10 +479,13 @@ describe("what the lab says about its values", () => {
     }
   });
 
-  it("the page says the toy parameters, the fixed seed and that nothing it draws as a transaction is sent", async () => {
+  it("the stages say the toy parameters and the fixed seed, in their marks", async () => {
     await openStark();
-    const text = document.querySelector("main")?.textContent ?? "";
-    expect(text).toMatch(/toy parameters/);
+    const { kinds, texts } = marksAcrossStages(starkTrack.stages.map((s) => s.id));
+    expect(kinds.has("toy")).toBe(true);
+    expect(kinds.has("fixed-seed")).toBe(true);
+    expect(texts).toContain("Toy parameters");
+    expect(texts.some((t) => t.startsWith("Fixed seed: "))).toBe(true);
   });
 
   it("the lab uses the lab's two fixed sample wallets and no others", async () => {
