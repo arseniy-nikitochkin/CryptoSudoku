@@ -9,6 +9,8 @@ mod commit;
 mod env;
 #[path = "landing/extreme.rs"]
 mod extreme;
+#[path = "landing/failed_commit_shared_entry.rs"]
+mod failed_commit_shared_entry;
 #[path = "landing/fees.rs"]
 mod fees;
 #[path = "landing/landing_tx.rs"]
