@@ -60,12 +60,19 @@ export type ChainErrorDetail =
       readonly phaseOver?: boolean;
       readonly feePaid?: boolean;
     }
-  /** The transaction cannot be sent: too large, or the fee payer cannot pay the fee. */
+  /**
+   * The transaction was refused as a whole: too large, or the fee payer has too little SOL (spec 8
+   * "An account that cannot pay"). `landed` when it was refused after it landed, its fee paid.
+   */
   | {
       readonly kind: "transaction";
-      readonly error: "TransactionTooLarge" | "InsufficientFundsForFee";
+      readonly error:
+        | "TransactionTooLarge"
+        | "InsufficientFundsForFee"
+        | "InsufficientFundsForRent";
       readonly txId: string;
       readonly sizeBytes: number | null;
+      readonly landed?: boolean;
     }
   /** The wallet declined to sign. */
   | { readonly kind: "wallet-rejected"; readonly txId: string }

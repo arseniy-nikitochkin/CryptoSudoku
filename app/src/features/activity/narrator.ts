@@ -534,7 +534,9 @@ export function failureText(error: ChainErrorDetail): string {
     case "transaction":
       return error.error === "TransactionTooLarge"
         ? `The transaction is ${error.sizeBytes ?? "more than 1,232"} bytes, over the 1,232-byte limit.`
-        : "The fee payer cannot pay the transaction fee.";
+        : error.error === "InsufficientFundsForRent"
+          ? `The fee payer would be left with less SOL than an account must hold.${error.landed ? " The transaction landed, so the fee was paid, but nothing changed." : ""}`
+          : "The fee payer cannot pay the transaction fee.";
     case "wallet-rejected":
       return "The wallet declined to sign. Nothing changed on-chain.";
     case "solution-missing":

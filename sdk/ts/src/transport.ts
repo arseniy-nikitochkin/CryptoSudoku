@@ -229,7 +229,10 @@ export interface Transport {
   /** One account at `options.commitment`, or null when it does not exist. */
   getAccount(address: Address, options: ReadOptions): Promise<Read<AccountSnapshot | null>>;
 
-  /** Several accounts at one commitment, in the order asked; null for a missing one. */
+  /**
+   * Several accounts at one commitment, in the order asked; null for a missing one. The SDK
+   * never asks a transport for an empty list: it answers that itself (spec 7.2 "Old answers").
+   */
   getAccounts(
     addresses: readonly Address[],
     options: ReadOptions,

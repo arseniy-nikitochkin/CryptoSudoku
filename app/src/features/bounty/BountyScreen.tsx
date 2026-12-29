@@ -35,7 +35,7 @@ import { ErrorNotice } from "./ErrorNotice.tsx";
 import { useSolverStatus } from "./hooks.ts";
 import { PhaseTimeline } from "./PhaseTimeline.tsx";
 import { LiveProof, ProveAction } from "./ProveAction.tsx";
-import { amountText, keyDeadline, PhaseBadge, PreviewMark } from "./present.tsx";
+import { allPaid, amountText, keyDeadline, PhaseBadge, PreviewMark } from "./present.tsx";
 import { RepeatCommitWarning } from "./RepeatCommitWarning.tsx";
 import { SignerGate } from "./SignerGate.tsx";
 import { SolverAction, SolverActionSkeleton, SolverNotices, SolverResult } from "./SolverPanel.tsx";
@@ -58,6 +58,9 @@ export function BountyScreen({ view }: { view: BountyView }) {
   const signer = useSigner();
   const now = useChainNow(status.clock.unixTimestamp) ?? status.clock.unixTimestamp;
   const solver = useSolverStatus(account.address, signer?.address ?? null);
+  // A paid win of an earlier bounty at this address is not one of this bounty.
+  const ownPaidSeq =
+    solver.data?.paid && solver.data.createdSlot === account.createdSlot ? solver.data.seq : null;
   const actions = useSolverActions(account.address);
   const editor = useBoardEditor({
     boxSide: account.boxSide,
@@ -365,14 +368,18 @@ export function BountyScreen({ view }: { view: BountyView }) {
                 label={proof ? "Slots left" : "Commits"}
                 value={formatInteger(proof ? status.openSlots : status.commits)}
               />
-              <Stat label={key.label} value={<Countdown deadline={key.deadline} now={now} />} />
+              {allPaid(view) ? (
+                <Stat label="Prizes" value="All paid" />
+              ) : (
+                <Stat label={key.label} value={<Countdown deadline={key.deadline} now={now} />} />
+              )}
             </StatGrid>
             <div className="flex flex-col gap-3 border-line border-t pt-6">
               {!signer ? (
                 <SignerGate action="take part" />
               ) : solver.error && !solver.data ? (
                 <div className="flex flex-col items-start gap-3">
-                  <ErrorNotice error={solver.error} />
+                  <ErrorNotice error={solver.error} reading />
                   <Button variant="quiet" size="sm" onClick={solver.retry}>
                     Try again
                   </Button>
@@ -444,7 +451,7 @@ export function BountyScreen({ view }: { view: BountyView }) {
           ) : null}
 
           <Section title="Winners">
-            <WinnersList view={view} />
+            <WinnersList view={view} ownPaidSeq={ownPaidSeq} />
           </Section>
 
           {isCreator ? (

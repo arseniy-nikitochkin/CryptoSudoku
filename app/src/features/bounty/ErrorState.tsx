@@ -24,7 +24,7 @@ export function ErrorState({
 }) {
   const devnet = useSelectedNetwork() === "devnet";
   const stale = isStaleBuildError(error);
-  const plain = describeError(error);
+  const plain = describeError(error, { reading: true });
   return (
     <EmptyState
       figure="fault"

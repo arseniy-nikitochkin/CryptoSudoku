@@ -32,6 +32,8 @@ import {
   SOLANA_ERROR__RPC__TRANSPORT_HTTP_ERROR,
   SOLANA_ERROR__TRANSACTION_ERROR__ACCOUNT_NOT_FOUND,
   SOLANA_ERROR__TRANSACTION_ERROR__INSUFFICIENT_FUNDS_FOR_FEE,
+  SOLANA_ERROR__TRANSACTION_ERROR__INSUFFICIENT_FUNDS_FOR_RENT,
+  SOLANA_ERROR__TRANSACTION_ERROR__INVALID_ACCOUNT_FOR_FEE,
 } from "@solana/kit";
 import {
   BountyExistsError,
@@ -145,21 +147,49 @@ function rawOf(failure: TransactionFailure): string {
   }
 }
 
+/** The names a node has for a fee payer that is not there or cannot pay (spec 8 "An account that cannot pay"). */
+const CANNOT_PAY_FEE = [
+  "InsufficientFundsForFee",
+  "InvalidAccountForFee",
+  "AccountNotFound",
+] as const;
+
 /** A transaction error that is not an instruction's: the fee payer cannot pay. */
 function cannotPayFee(failure: TransactionFailure): boolean {
   if (failure.instructionIndex !== null) return false;
-  const names = ["InsufficientFundsForFee", "AccountNotFound"];
   const raw = failure.raw;
   if (isSolanaError(raw)) {
     return causes(raw).some(
       (e) =>
         isSolanaError(e, SOLANA_ERROR__TRANSACTION_ERROR__INSUFFICIENT_FUNDS_FOR_FEE) ||
+        isSolanaError(e, SOLANA_ERROR__TRANSACTION_ERROR__INVALID_ACCOUNT_FOR_FEE) ||
         isSolanaError(e, SOLANA_ERROR__TRANSACTION_ERROR__ACCOUNT_NOT_FOUND),
     );
   }
-  if (typeof raw === "string") return names.some((n) => raw.includes(n));
-  if (raw !== null && typeof raw === "object") return names.some((n) => n in raw);
+  // A name of its own, not part of another: `ProgramAccountNotFound` is about a program.
+  if (typeof raw === "string") return CANNOT_PAY_FEE.some((n) => n === raw);
+  if (raw !== null && typeof raw === "object") return CANNOT_PAY_FEE.some((n) => n in raw);
   return false;
+}
+
+/**
+ * A transaction refused because it would leave its fee payer, the first account, below the
+ * rent-exempt minimum. For another account the error stays raw: adding SOL here does not help.
+ */
+function feePayerBelowRent(failure: TransactionFailure): boolean {
+  if (failure.instructionIndex !== null) return false;
+  const raw = failure.raw;
+  if (isSolanaError(raw)) {
+    return causes(raw).some(
+      (e) =>
+        isSolanaError(e, SOLANA_ERROR__TRANSACTION_ERROR__INSUFFICIENT_FUNDS_FOR_RENT) &&
+        Number(e.context.accountIndex) === 0,
+    );
+  }
+  if (raw === null || typeof raw !== "object") return false;
+  const inner = (raw as { InsufficientFundsForRent?: { account_index?: unknown } })
+    .InsufficientFundsForRent;
+  return inner !== undefined && Number(inner.account_index) === 0;
 }
 
 /** The standard error an instruction failed with, by name, or null. */
@@ -251,6 +281,15 @@ export function failureDetail(
   if (failure === null) return unknown(null, null);
   if (cannotPayFee(failure)) {
     return { kind: "transaction", error: "InsufficientFundsForFee", txId, sizeBytes: null };
+  }
+  if (feePayerBelowRent(failure)) {
+    return {
+      kind: "transaction",
+      error: "InsufficientFundsForRent",
+      txId,
+      sizeBytes: null,
+      landed,
+    };
   }
   const index = failure.instructionIndex;
   if (index === null) return unknown(failure.customCode, null);

@@ -21,7 +21,8 @@ import { loadGateway, useGatewayState } from "../wallet/gateway.ts";
  * On devnet nothing is read until the endpoint is confirmed as devnet's (spec 8
  * "Genesis hash"): the key waits, so the screen keeps its skeleton, or says why.
  * A failed refresh keeps the data and sets the error beside it: screens show
- * both (spec 8 "Refreshing").
+ * both (spec 8 "Refreshing"). A failed read, first or not, runs again by itself:
+ * the gateway tells of changes only, and a chain that stands still has none.
  *
  * A query's key is scoped by the network of the gateway it reads, so one
  * network's data never shows on another: after a network change the old
@@ -34,6 +35,9 @@ const THROTTLE_MS = 700;
 
 /** No refresh for this long after an answer that limits the request rate and names no time. */
 const RATE_LIMIT_HOLD_MS = 10_000;
+
+/** A failed read runs again after this long, while the page is visible (spec 8 "Refreshing"). */
+const REREAD_MS = 20_000;
 
 const EMPTY_QUERY = { key: null, data: undefined, error: null } as const;
 
@@ -92,6 +96,9 @@ export function useChainQuery<T>(
     let seenUnix = 0;
     let seenFinal = 0;
     let boundaries: readonly number[] = [];
+    let rereadTimer: number | undefined;
+    // The time for reading a failed read again came while the page was hidden.
+    let overdue = false;
 
     const load = async () => {
       if (running) {
@@ -99,9 +106,13 @@ export function useChainQuery<T>(
         return;
       }
       running = true;
+      window.clearTimeout(rereadTimer);
+      overdue = false;
+      let failed = false;
       try {
         do {
           again = false;
+          failed = false;
           lastRun = Date.now();
           try {
             const clock = await gateway.getClock();
@@ -113,6 +124,7 @@ export function useChainQuery<T>(
             setState({ key: scoped, data, error: null });
           } catch (error) {
             if (!alive) return;
+            failed = true;
             if (
               error instanceof ChainError &&
               error.detail.kind === "network" &&
@@ -129,6 +141,7 @@ export function useChainQuery<T>(
       } finally {
         running = false;
       }
+      if (failed && alive) rereadTimer = window.setTimeout(reread, REREAD_MS);
     };
 
     const schedule = () => {
@@ -140,7 +153,16 @@ export function useChainQuery<T>(
       }, wait);
     };
 
+    const reread = () => {
+      overdue = document.visibilityState === "hidden";
+      if (!overdue) schedule();
+    };
+    const onVisibility = () => {
+      if (overdue) reread();
+    };
+
     void load();
+    document.addEventListener("visibilitychange", onVisibility);
     const offEvents = gateway.subscribe((event) => {
       if (event.type === "operation.finished" || event.type === "clock.moved") schedule();
     });
@@ -157,6 +179,8 @@ export function useChainQuery<T>(
     return () => {
       alive = false;
       window.clearTimeout(timer);
+      window.clearTimeout(rereadTimer);
+      document.removeEventListener("visibilitychange", onVisibility);
       offEvents();
       offClock();
       offChanges();

@@ -53,14 +53,17 @@ export function ErrorNotice({
   error,
   className,
   memoryOnly = false,
+  reading = false,
 }: {
   error: unknown;
   className?: string;
   /** The create's record was kept in this page's memory only. */
   memoryOnly?: boolean;
+  /** The error is of the screen's own read, not of an action. */
+  reading?: boolean;
 }) {
   if (error === null || error === undefined) return null;
-  const plain = describeError(error, { memoryOnly });
+  const plain = describeError(error, { memoryOnly, reading });
   if (plain.quiet) return null;
   const notice = plain.tone === "notice";
   return (
