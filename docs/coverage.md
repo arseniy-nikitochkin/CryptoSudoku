@@ -30,7 +30,7 @@ Method: 2026-12-21. Each item of `REVIEW.md` section 2 and each row of the threa
 | --- | --- |
 | 1 | `attacks.rs`: `attack_row_01_copy_a_solution_from_a_landed_reveal`, `attack_row_01_reveal_without_any_commit`; `instructions.rs`: `commit_is_open_up_to_the_commit_deadline_and_closed_from_it`, `reveal_opens_after_the_gap_and_closes_at_the_reveal_deadline` |
 | 2 | `attacks.rs`: `attack_row_02_front_run_a_reveal_that_is_still_in_flight` |
-| 3 | Not testable in the program: the clock check by the SDK is client-side (SDK tests) |
+| 3 | Not testable in the program: the clock check is the SDK's. `sdk/rust/tests/landing/reveal.rs`: `a_reveal_waits_for_the_finalized_clock_to_reach_the_opening_second`, `a_confirmed_clock_far_past_the_opening_does_not_open_the_gate`, `the_clock_that_opens_reveals_is_read_at_finalized_commitment`, `the_instruction_level_reveal_applies_the_same_gate`. `sdk/ts/tests/landing/reveal.test.ts`: "when called without waitForOpening it waits for the finalized clock, then sends" |
 | 4 | `attacks.rs`: `attack_row_04_reuse_another_solvers_commitment`; `instructions.rs`: `reveal_with_a_commitment_over_another_solver_fails` |
 | 5 | `attacks.rs`: `attack_row_05_reuse_a_commitment_on_another_bounty`; `instructions.rs`: `reveal_with_a_commitment_over_another_bounty_fails` |
 | 6 | `attacks.rs`: `attack_row_06_junk_commits_to_take_low_sequence_numbers`; `flows.rs`: `flow_junk_commits_take_low_numbers_but_the_honest_winner_is_paid` |
@@ -47,7 +47,7 @@ Method: 2026-12-21. Each item of `REVIEW.md` section 2 and each row of the threa
 | 17 | `token_attacks.rs`: `attack_row_17_mints_that_tax_hook_seize_or_block`, `attack_row_17_a_mint_that_turns_hostile_extensions_is_judged_by_presence`; `token_flows.rs`: `token_matrix_*`. The deposit-delta check (`DepositMismatch`) cannot be triggered by any accepted mint, so it has no test |
 | 18 | `attacks.rs`: `attack_row_18_overflow_the_total_the_counter_and_the_winners_list` |
 | 19 | `attacks.rs`: `attack_row_19_creator_withdraws_early_or_takes_back_won_prizes` |
-| 20 | Not testable in the test runtimes: the per-account compute cap is a property of the validator's block production. Covered by the compute measurements (`docs/compute.md`) and the SDK's compute limit |
+| 20 | Not testable in the test runtimes: the per-account compute cap is a property of the validator's block production. Covered by the compute measurements (`docs/compute.md`) and by the SDKs' limits, fees and resending. `sdk/rust/tests/landing/fees.rs`: `every_transaction_sets_its_compute_limit_and_price`, `the_price_doubles_with_each_new_signature`, `a_crowded_bounty_account_is_paid_up_to_the_cap_and_no_more_until_the_deadline`; `sdk/rust/tests/landing/landing_tx.rs`: `a_signed_transaction_is_resent_unchanged_and_only_its_first_send_is_simulated`, `a_reveal_is_signed_again_until_its_deadline_and_never_after`; `sdk/rust/tests/flows/limits.rs`. `sdk/ts/tests/landing/fees.test.ts`, `resend.test.ts` |
 | 21 | `token_attacks.rs`: `attack_row_21_redirect_a_prize_or_a_refund`; `token_instructions.rs`: `claim_token_to_an_account_of_someone_else_fails`, `close_token_to_an_account_not_owned_by_the_creator_fails`. The malicious front end itself is client-side |
 | 22 | `attacks.rs`: `attack_row_22_drain_a_sol_bounty_below_its_rent_deposit`; `flows.rs`: `flow_the_bounty_never_falls_below_its_rent_before_the_final_close` |
 | 23 | Not testable: the upgrade authority is a deployment property (spec 14.2) |

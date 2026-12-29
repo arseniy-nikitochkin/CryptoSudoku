@@ -1,0 +1,49 @@
+[package]
+name = "sudoku-bounty-sdk"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[features]
+# `sudoku_bounty_sdk::litesvm`: a transport and a scheduler over LiteSVM, for tests.
+litesvm = ["dep:litesvm"]
+
+# Exact pins, the versions the workspace already resolves to, except `ureq` (spec 4.2).
+[dependencies]
+sudoku-bounty-client = { path = "../../clients/rust" }
+sudoku-core.workspace = true
+base64 = "=0.22.1"
+getrandom = "=0.4.4"
+serde_json = "=1.0.157"
+# `FromPrimitive`: the program's error codes, as the generated client derives it.
+num-traits = "=0.2.19"
+thiserror = "=2.0.21"
+# The HTTP client of the RPC transport. Blocking, and it repeats nothing by itself (spec 7.2).
+ureq = { version = "=3.6.1", default-features = false, features = ["rustls"] }
+solana-address = { version = "=2.8.0", features = ["curve25519", "decode"] }
+solana-compute-budget-interface = "=3.1.0"
+# `decode`: blockhashes arrive as base58 text. `copy`: `LatestBlockhash` holds one and is `Copy`.
+solana-hash = { version = "=4.6.0", features = ["copy", "decode"] }
+solana-instruction = "=3.5.1"
+# `wincode`: `Message::serialize`, the bytes that are signed and sent.
+solana-message = { version = "=4.6.0", features = ["wincode"] }
+solana-sha256-hasher.workspace = true
+# `verify`: every signature is checked against the message before it is sent (spec 7.3).
+solana-signature = { version = "=3.6.0", features = ["verify"] }
+solana-signer = "=3.0.1"
+solana-transaction = "=4.3.0"
+# `serde` reads the errors a node reports as JSON.
+solana-transaction-error = { version = "=3.4.0", features = ["serde"] }
+litesvm = { workspace = true, optional = true }
+
+[dev-dependencies]
+# Turns the `litesvm` feature on for the tests of this crate.
+sudoku-bounty-sdk = { path = ".", features = ["litesvm"] }
+litesvm.workspace = true
+solana-account = "=4.7.0"
+solana-address = { version = "=2.8.0", features = ["atomic"] }
+solana-clock = "=3.2.1"
+solana-keypair = "=3.1.2"
+
+[lints]
+workspace = true
