@@ -1,7 +1,7 @@
 # Compute units and transaction size
 
 Measured 2026-12-29 with Mollusk 0.16.4 and its bencher, on `target/deploy/sudoku_bounty.so`
-(sha256 `fb761288...6c9a7358`, built with `cargo build-sbf --tools-version v1.57`, Agave 4.4.2).
+(sha256 `0971ced5...74555073`, built with `cargo build-sbf --tools-version v1.57`, Agave 4.4.2).
 Every row is one instruction run on a success-path fixture; the bench asserts that it
 succeeds. The token rows load the real SPL Token, Token-2022 and Associated Token
 Account programs. Reproduce with `cargo bench -p sudoku-bounty --bench compute`
@@ -24,8 +24,8 @@ scans, the stage breakdown, the search slopes and the LiteSVM cross-check) and
   allowed, each with a zero-filled value.
 - **Runtimes.** The same operations run in LiteSVM with the real programs give the same
   units: reveal 4,293 and 4,771, claim_sol 904 and 1,183, close_bounty_token
-  (refund and close) 3,587 for SPL Token. The Token-2022 closes are 127 lower there (6,867
-  and 9,408) because that fixture's creator token account has no `ImmutableOwner`; the
+  (refund and close) 3,573 for SPL Token. The Token-2022 closes are 127 lower there (6,850
+  and 9,391) because that fixture's creator token account has no `ImmutableOwner`; the
   Mollusk rows below are the higher figures.
 
 ## Summary: the worst case of each instruction
@@ -36,19 +36,19 @@ is its worst case plus the searches (section "Address searches") plus 10%.
 | Instruction | Worst case measured | Where |
 | --- | ---: | --- |
 | create_bounty_sol | 27,480 | 16x16 |
-| create_bounty_token | 53,541 | 16x16, Token-2022 with all extensions |
+| create_bounty_token | 53,549 | 16x16, Token-2022 with all extensions |
 | commit | 4,623 | first commit, lamports at the address below the rent |
 | reveal | 43,023 | 16x16, list of 32, the costliest position found |
 | claim_sol | 1,183 | last of 32 |
-| claim_token | 7,661 | last of 32, sent by another, Token-2022 with all extensions |
+| claim_token | 7,646 | last of 32, sent by another, Token-2022 with all extensions |
 | close_bounty_sol | 683 | refund and close |
-| close_bounty_token | 15,444 | refund, sweep a leftover and close, Token-2022 with all extensions |
+| close_bounty_token | 15,427 | refund, sweep a leftover and close, Token-2022 with all extensions |
 | close_submission | 1,027 | Verified, list of 32 |
 | ATA create idempotent | 19,436 | new, Token-2022 with all extensions |
 
 All of them are far below the 200,000 default limit. A whole transaction adds its parts:
-reveal (16x16, full list, 43,023), claim_token (7,661) and a new associated token account
-(19,436) for a Token-2022 mint with all extensions is 70,120, plus 300 for the
+reveal (16x16, full list, 43,023), claim_token (7,646) and a new associated token account
+(19,436) for a Token-2022 mint with all extensions is 70,105, plus 300 for the
 compute-budget pair.
 
 ## create_bounty_sol and create_bounty_token
@@ -58,12 +58,12 @@ Bounty address and vault at bump 255. The board size matters; the list is empty.
 | Instruction | 4x4 | 9x9 | 16x16 |
 | --- | ---: | ---: | ---: |
 | create_bounty_sol | 5,000 | 11,175 | 27,480 |
-| create_bounty_token, SPL Token | 20,481 | 26,656 | 42,961 |
-| create_bounty_token, Token-2022 | 25,280 | 31,455 | 47,760 |
-| create_bounty_token, Token-2022 with all extensions | 31,061 | 37,236 | 53,541 |
+| create_bounty_token, SPL Token | 20,490 | 26,665 | 42,970 |
+| create_bounty_token, Token-2022 | 25,288 | 31,463 | 47,768 |
+| create_bounty_token, Token-2022 with all extensions | 31,069 | 37,244 | 53,549 |
 
-The vault already at its address (4x4): SPL Token 11,393, Token-2022 13,383, Token-2022
-with all extensions 16,081. The program still derives the vault address, checks it and
+The vault already at its address (4x4): SPL Token 11,402, Token-2022 13,391, Token-2022
+with all extensions 16,089. The program still derives the vault address, checks it and
 calls the idempotent create instruction.
 
 ## commit and close_submission
@@ -139,9 +139,9 @@ account and the program derives it (a search, here at bump 255).
 
 | Mint | First, signs | First, other | Last, signs | Last, other |
 | --- | ---: | ---: | ---: | ---: |
-| SPL Token | 2,497 | 2,904 | 2,776 | 3,183 |
-| Token-2022 | 4,434 | 4,841 | 4,713 | 5,120 |
-| Token-2022 with all extensions | 6,975 | 7,382 | 7,254 | 7,661 |
+| SPL Token | 2,486 | 2,892 | 2,765 | 3,171 |
+| Token-2022 | 4,420 | 4,826 | 4,699 | 5,105 |
+| Token-2022 with all extensions | 6,961 | 7,367 | 7,240 | 7,646 |
 
 ## close_bounty_sol and close_bounty_token
 
@@ -154,10 +154,10 @@ a list of one: the instruction reads the length only.
 
 | Form | SOL | SPL Token | Token-2022 | Token-2022, all extensions |
 | --- | ---: | ---: | ---: | ---: |
-| refund and close | 683 | 3,587 | 6,994 | 9,535 |
-| refund, sweep a leftover and close | - | 5,019 | 10,362 | 15,444 |
-| refund only | 637 | 2,232 | 4,169 | 6,710 |
-| close only | 667 | 2,162 | 3,633 | 3,633 |
+| refund and close | 683 | 3,573 | 6,977 | 9,518 |
+| refund, sweep a leftover and close | - | 5,005 | 10,345 | 15,427 |
+| refund only | 637 | 2,219 | 4,153 | 6,694 |
+| close only | 667 | 2,148 | 3,616 | 3,616 |
 
 ## Associated token account, idempotent create
 
@@ -210,29 +210,29 @@ Their figures now:
 | Instruction | 4x4 | 9x9 | 16x16 | 2026-12-21 |
 | --- | ---: | ---: | ---: | --- |
 | create_bounty_sol | 5,000 | 11,175 | 27,480 | 4,980 / 11,155 / 27,460 |
-| create_bounty_token | 20,481 | 26,656 | 42,961 | 20,811 / 26,986 / 43,291 |
+| create_bounty_token | 20,490 | 26,665 | 42,970 | 20,811 / 26,986 / 43,291 |
 | commit | 2,348 | 2,348 | 2,348 | 2,722 |
 | reveal | 3,694 | 14,038 | 41,892 | 3,672 / 14,016 / 41,870 |
 | claim_sol | 903 | 903 | 903 | 869 |
-| claim_token (unsigned, solver's token account, bump 251) | 4,352 | 4,352 | 4,352 | 4,551 |
+| claim_token (unsigned, solver's token account, bump 251) | 4,340 | 4,340 | 4,340 | 4,551 |
 | close_bounty_sol | 683 | 683 | 683 | 640 |
-| close_bounty_token (refund, sweep and close) | 5,019 | 5,019 | 5,019 | 5,189 |
+| close_bounty_token (refund, sweep and close) | 5,005 | 5,005 | 5,005 | 5,189 |
 | close_submission | 448 | 448 | 448 | 416 |
 
-`create_bounty_token` is 330 lower and `commit` 374 lower than on 2026-12-21: the addresses
+`create_bounty_token` is 321 lower and `commit` 374 lower than on 2026-12-21: the addresses
 searched in those fixtures now have bump 255, where the earlier figures imply 254 (one
 candidate). The other differences come from the checked account handles (below).
 The bump of every searched address of a legacy row is listed in the analysis file. The
 old "close_bounty_token (refund and close)" row was a refund plus the sweep of a leftover
-prize, so it is the "sweep" row above; the plain refund and close is 3,587 for SPL Token.
+prize, so it is the "sweep" row above; the plain refund and close is 3,573 for SPL Token.
 
 New in this report: lists of 32 (reveal, claim_sol, claim_token, close_submission), the two
 Token-2022 kinds, every form of the closes, the first commit with lamports at the address and
 the replacement, the associated token account create, and the search slopes. Rows that
 earlier figures understated: reveal with a full list (up to 43,023 on 16x16, not 41,892),
 claim_sol at the end of the list (1,183, not 903), claim_token with Token-2022
-(5,120 and 7,661, not 4,352) and the refund and close with Token-2022 (6,994 and 9,535,
-not 5,019).
+(5,105 and 7,646, not 4,340) and the refund and close with Token-2022 (6,977 and 9,518,
+not 5,005).
 
 ## Change from the checked account handles
 
@@ -260,6 +260,28 @@ The program was refactored on 2026-12-29 so that accounts are read through check
 
 The token claims and closes are 170 to 200 units cheaper, the SOL instructions and `reveal`
 20 to 45 dearer. The worst case of every instruction stays far below 200,000.
+
+## Change from the token program handle
+
+`token::borrow_owned` and the `TokenMint` constructors take a checked `TokenProgram` handle
+instead of a raw account, and `TokenMint::for_closing_bounty` no longer compares the token
+program id a second time. Same fixtures, measured on the build of the section above
+(figures as in that section's "After" column) and on the build named at the top:
+
+| Row | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| create_bounty_token 4x4, SPL Token | 20,481 | 20,490 | +9 |
+| create_bounty_token 4x4, Token-2022 (and with all extensions) | 25,280 | 25,288 | +8 |
+| claim_token, SPL Token, first, sent by another | 2,904 | 2,892 | -12 |
+| claim_token, SPL Token, first, solver signs | 2,497 | 2,486 | -11 |
+| claim_token, Token-2022 (all four columns, both mints) | 4,434 / 6,975 | 4,420 / 6,961 | -14 (-15 sent by another) |
+| close_bounty_token, SPL Token, refund and close | 3,587 | 3,573 | -14 |
+| close_bounty_token, Token-2022, refund and close | 6,994 | 6,977 | -17 |
+| close_bounty_token, Token-2022 with all extensions, sweep | 15,444 | 15,427 | -17 |
+| create_bounty_sol, commit, reveal, claim_sol, close_bounty_sol, close_submission, associated token account create | | | 0 |
+
+Every row of the token claims and closes moved by 11 to 17 units down, every
+`create_bounty_token` row by 8 or 9 up. Nothing else moved. The transaction sizes are unchanged.
 
 ## Not measured
 

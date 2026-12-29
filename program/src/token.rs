@@ -6,8 +6,9 @@
 //! settlement routines do.
 //!
 //! Mints and token accounts are read through borrow-checked byte slices at the
-//! fixed offsets of the token programs' layouts, after their owner is checked.
-//! Nothing is cast. Errors:
+//! fixed offsets of the token programs' layouts, after their owner is checked
+//! against a [`TokenProgram`], which only its own check builds. Nothing is
+//! cast. Errors:
 //!
 //! - token program is neither SPL Token nor Token-2022: `UnsupportedTokenProgram`;
 //! - wrong Associated Token Account program id: `IncorrectProgramId`;
@@ -79,16 +80,43 @@ const ACCOUNT_TYPE_MINT: u8 = 1;
 const ACCOUNT_TYPE_ACCOUNT: u8 = 2;
 const TLV_START: usize = ACCOUNT_LEN + 1;
 
-/// The asset of the token program passed in: `SplToken` or `Token2022`.
-/// Fails with `UnsupportedTokenProgram` for any other account.
-pub fn token_program_asset(token_program: &AccountView) -> Result<Asset, ProgramError> {
-    let address = token_program.address();
-    if address == &TOKEN_PROGRAM_ID {
-        Ok(Asset::SplToken)
-    } else if address == &TOKEN_2022_PROGRAM_ID {
-        Ok(Asset::Token2022)
-    } else {
-        Err(SudokuBountyError::UnsupportedTokenProgram.into())
+/// The token program passed to a token instruction, checked to be SPL Token
+/// or Token-2022, with the asset it stands for. Only [`TokenProgram::check`]
+/// builds one, so every owner check against it compares with one of the two
+/// token programs, never with an arbitrary program named in the instruction.
+#[derive(Clone, Copy)]
+pub struct TokenProgram<'a> {
+    account: &'a AccountView,
+    asset: Asset,
+}
+
+impl<'a> TokenProgram<'a> {
+    /// The account must be SPL Token or Token-2022. Fails with
+    /// `UnsupportedTokenProgram` for any other account.
+    pub fn check(account: &'a AccountView) -> Result<Self, ProgramError> {
+        let asset = if account.address() == &TOKEN_PROGRAM_ID {
+            Asset::SplToken
+        } else if account.address() == &TOKEN_2022_PROGRAM_ID {
+            Asset::Token2022
+        } else {
+            return Err(SudokuBountyError::UnsupportedTokenProgram.into());
+        };
+        Ok(Self { account, asset })
+    }
+
+    /// The program account, for a call to it.
+    pub fn view(&self) -> &'a AccountView {
+        self.account
+    }
+
+    /// The program's address: SPL Token or Token-2022.
+    pub fn address(&self) -> &'a Address {
+        self.account.address()
+    }
+
+    /// `SplToken` or `Token2022`, never `Sol`.
+    pub fn asset(&self) -> Asset {
+        self.asset
     }
 }
 
@@ -123,18 +151,17 @@ pub fn find_associated_token_address(
 /// checks have run.
 #[derive(Clone, Copy)]
 pub struct TokenMint<'a> {
-    token_program: &'a AccountView,
+    token_program: TokenProgram<'a>,
     mint: &'a AccountView,
-    asset: Asset,
     /// Read from the mint when the value is built, or `None` until a transfer
     /// needs it ([`TokenMint::for_closing_bounty`]).
     decimals: Option<u8>,
 }
 
 impl<'a> TokenMint<'a> {
-    /// The token program, SPL Token or Token-2022, matching the asset.
+    /// The token program account, SPL Token or Token-2022, matching the asset.
     pub fn token_program(&self) -> &'a AccountView {
-        self.token_program
+        self.token_program.view()
     }
 
     /// The mint account. Its address is the bounty's mint.
@@ -144,7 +171,7 @@ impl<'a> TokenMint<'a> {
 
     /// The asset of the token program: `SplToken` or `Token2022`, never `Sol`.
     pub fn asset(&self) -> Asset {
-        self.asset
+        self.token_program.asset()
     }
 
     /// The mint's decimals, for `TransferChecked`. If the mint was not read
@@ -154,37 +181,35 @@ impl<'a> TokenMint<'a> {
     pub fn decimals(&self) -> Result<u8, ProgramError> {
         match self.decimals {
             Some(decimals) => Ok(decimals),
-            None => read_decimals(self.mint, self.token_program, self.asset),
+            None => read_decimals(self.mint, self.token_program),
         }
     }
 
     /// The mint of a new bounty (spec 5.3 `create_bounty_token`, 5.6): the
-    /// token program is SPL Token or Token-2022, it owns the mint, the account
-    /// is a mint, and every Token-2022 extension on it is on the allowlist.
+    /// checked token program owns the mint, the account is a mint, and every
+    /// Token-2022 extension on it is on the allowlist.
     pub fn for_new_bounty(
-        token_program: &'a AccountView,
+        token_program: TokenProgram<'a>,
         mint: &'a AccountView,
     ) -> Result<Self, ProgramError> {
-        let asset = token_program_asset(token_program)?;
         let data = borrow_owned(mint, token_program)?;
-        let (decimals, extensions) = read_mint(&data, asset)?;
+        let (decimals, extensions) = read_mint(&data, token_program.asset())?;
         check_mint_extensions(extensions)?;
         Ok(Self {
             token_program,
             mint,
-            asset,
             decimals: Some(decimals),
         })
     }
 
-    /// The mint of an existing bounty (spec 5.3, "Asset"): the token program
-    /// is SPL Token or Token-2022, the mint is `bounty.mint` and the vault is
-    /// `bounty.vault`, then the mint is owned by the token program and is a
-    /// mint. Its extensions were checked at creation, and none outside the
-    /// allowlist can be added to an initialized mint. The caller has checked
-    /// that the token program matches `bounty.asset`.
+    /// The mint of an existing bounty (spec 5.3, "Asset"): the mint is
+    /// `bounty.mint` and the vault is `bounty.vault`, then the mint is owned
+    /// by the checked token program and is a mint. Its extensions were checked
+    /// at creation, and none outside the allowlist can be added to an
+    /// initialized mint. The caller has checked that the token program matches
+    /// `bounty.asset`.
     pub fn for_bounty(
-        token_program: &'a AccountView,
+        token_program: TokenProgram<'a>,
         mint: &'a AccountView,
         vault: &AccountView,
         bounty: &Bounty,
@@ -203,12 +228,11 @@ impl<'a> TokenMint<'a> {
     /// authority can be closed once the vault is empty, and the final close
     /// must still succeed then.
     pub fn for_closing_bounty(
-        token_program: &'a AccountView,
+        token_program: TokenProgram<'a>,
         mint: &'a AccountView,
         vault: &AccountView,
         bounty: &Bounty,
     ) -> Result<Self, ProgramError> {
-        let asset = token_program_asset(token_program)?;
         if mint.address() != bounty.mint() {
             return Err(SudokuBountyError::MintMismatch.into());
         }
@@ -218,7 +242,6 @@ impl<'a> TokenMint<'a> {
         Ok(Self {
             token_program,
             mint,
-            asset,
             decimals: None,
         })
     }
@@ -237,7 +260,7 @@ impl<'a> TokenMint<'a> {
     pub fn check_fresh_vault(&self, vault: &AccountView) -> ProgramResult {
         let data = borrow_owned(vault, self.token_program)?;
         let fresh = data.len() == ACCOUNT_LEN
-            || (self.asset == Asset::Token2022
+            || (self.asset() == Asset::Token2022
                 && data.len() > ACCOUNT_LEN
                 && data.len() != MULTISIG_LEN
                 && data.get(ACCOUNT_TYPE_INDEX) == Some(&ACCOUNT_TYPE_ACCOUNT)
@@ -255,7 +278,7 @@ impl<'a> TokenMint<'a> {
     /// owner and layout are checked.
     pub fn balance(&self, account: &AccountView) -> Result<u64, ProgramError> {
         let data = borrow_owned(account, self.token_program)?;
-        let fields = read_token_account(&data, self.asset)?;
+        let fields = read_token_account(&data, self.asset())?;
         Ok(fields.amount)
     }
 
@@ -273,7 +296,7 @@ impl<'a> TokenMint<'a> {
             return Err(SudokuBountyError::DuplicateAccounts.into());
         }
         let data = borrow_owned(destination, self.token_program)?;
-        let fields = read_token_account(&data, self.asset)?;
+        let fields = read_token_account(&data, self.asset())?;
         if &fields.owner != payee {
             return Err(SudokuBountyError::DestinationNotOwned.into());
         }
@@ -301,14 +324,15 @@ impl<'a> TokenMint<'a> {
 }
 
 /// Borrows the data of a mint or token account after checking that the token
-/// program owns it. Fails with `InvalidAccountOwner`.
+/// program owns it. The program is a [`TokenProgram`], so the owner compared
+/// with is SPL Token or Token-2022. Fails with `InvalidAccountOwner`.
 #[allow(
     clippy::disallowed_methods,
-    reason = "reads a mint or token account only after checking that the token program owns it"
+    reason = "reads a mint or token account only after checking that SPL Token or Token-2022 owns it"
 )]
 fn borrow_owned<'b>(
     account: &'b AccountView,
-    token_program: &AccountView,
+    token_program: TokenProgram<'_>,
 ) -> Result<pinocchio::account::Ref<'b, [u8]>, ProgramError> {
     if !account.owned_by(token_program.address()) {
         return Err(ProgramError::InvalidAccountOwner);
@@ -316,15 +340,11 @@ fn borrow_owned<'b>(
     account.try_borrow()
 }
 
-/// Reads the decimals of a mint of `asset`'s program, after checking that the
-/// token program owns it and that it is a mint.
-fn read_decimals(
-    mint: &AccountView,
-    token_program: &AccountView,
-    asset: Asset,
-) -> Result<u8, ProgramError> {
+/// Reads the decimals of a mint of the token program, after checking that the
+/// program owns it and that it is a mint.
+fn read_decimals(mint: &AccountView, token_program: TokenProgram<'_>) -> Result<u8, ProgramError> {
     let data = borrow_owned(mint, token_program)?;
-    let (decimals, _) = read_mint(&data, asset)?;
+    let (decimals, _) = read_mint(&data, token_program.asset())?;
     Ok(decimals)
 }
 
