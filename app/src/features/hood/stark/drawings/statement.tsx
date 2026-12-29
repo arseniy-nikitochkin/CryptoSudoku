@@ -4,6 +4,7 @@
  */
 
 import { shortenAddress } from "../../../../lib/format.ts";
+import { type HoodHint, Part } from "../../draw/hints.tsx";
 import { STARK_TITLES } from "../titles.ts";
 import { Lock, MiniBoard } from "./board.tsx";
 import { bezierPath, drop, easeInOut, easeOut, n2, span, stagger } from "./geometry.ts";
@@ -11,12 +12,16 @@ import {
   Chip,
   DrawPath,
   Eyebrow,
+  eventHint,
   Label,
+  type RibbonItem,
   ribbonFor,
   STARK,
   StarkSvg,
+  TRANSCRIPT_HINT,
   TranscriptRibbon,
   textWidth,
+  transcriptHints,
   useText,
   X0,
   X1,
@@ -47,6 +52,52 @@ export function describeStatement(props: StarkDrawingProps): string {
   const given = b.givens ? b.givens.filter((g) => g !== 0).length : null;
   const wallet = b.wallet ? shortenAddress(b.wallet, 4) : "the solver's wallet";
   return `Left, inside this browser, the ${b.side} by ${b.side} solution: the private input, locked, which never leaves. Right, the public inputs: the givens${given === null ? "" : `, ${given} cells`}, and ${wallet}. Both are absorbed into the Fiat–Shamir transcript before anything else, so every challenge depends on them. Only the proof leaves the browser.`;
+}
+
+/**
+ * The statement's hints: the private solution, the public givens and wallet,
+ * the wires that absorb them, the transcript, and the proof that leaves.
+ */
+function statementHints(computed: boolean, ribbon: readonly RibbonItem[]): HoodHint[] {
+  const absorbed = {
+    "tx-givens": ["givens", "absorb-givens"],
+    "tx-wallet": ["wallet", "absorb-wallet"],
+  };
+  return [
+    {
+      id: "solution",
+      name: "Solution, the private input",
+      text: computed
+        ? "The filled board the proof is about; it stays in this browser, and the prover sends only the proof."
+        : "The filled board the proof is about, its values not shown; it stays in this browser, and only the proof is sent.",
+    },
+    {
+      id: "givens",
+      name: "Givens, a public input",
+      text: "The puzzle's filled cells, known to the verifier too; the proof shows the solution keeps every one of them.",
+      links: ["absorb-givens", "tx-givens"],
+    },
+    {
+      id: "wallet",
+      name: "Wallet, a public input",
+      text: "The solver's address, which the proof is made for, so the same proof sent from another wallet fails.",
+      links: ["absorb-wallet", "tx-wallet"],
+    },
+    {
+      id: "proof",
+      name: "Proof π",
+      text: "The only thing sent, bound to the public inputs; in the hiding mode it reveals nothing about the solution.",
+      links: ["givens", "wallet"],
+    },
+    ...(ribbon.length > 0
+      ? transcriptHints(ribbon, absorbed)
+      : [
+          TRANSCRIPT_HINT,
+          eventHint("tx-start"),
+          { ...eventHint("tx-givens"), links: absorbed["tx-givens"] },
+          { ...eventHint("tx-wallet"), links: absorbed["tx-wallet"] },
+        ]),
+  ];
 }
 
 /** The ribbon sits under the public side; its chips' centres. */
@@ -102,42 +153,46 @@ export function StatementDrawing(props: StarkDrawingProps) {
   const privateNode = (
     <g>
       {/* This browser: the private side. */}
-      <rect
-        x={X0}
-        y={36}
-        width={192}
-        height={n2(cardBottom - 36)}
-        rx={14}
-        strokeWidth={1}
-        strokeDasharray="4 4"
-        className="fill-sunken stroke-line-strong"
-      />
+      <Part tags={["solution"]}>
+        <rect
+          x={X0}
+          y={36}
+          width={192}
+          height={n2(cardBottom - 36)}
+          rx={14}
+          strokeWidth={1}
+          strokeDasharray="4 4"
+          className="fill-sunken stroke-line-strong"
+        />
+      </Part>
       <Eyebrow x={X0 + 16} y={56}>
         This browser
       </Eyebrow>
-      <MiniBoard
-        x={X0 + 40}
-        y={66}
-        size={112}
-        side={b.side}
-        cells={b.solution}
-        givens={b.givens}
-        valueClass={STARK.fill}
-        reveal={(i) => ((b.givens?.[i] ?? 0) ? revealGiven(i) : revealFree(i))}
-        dots={!b.solution}
-      />
-      <g opacity={n2(lock)}>
-        <Lock x={X0 + 16} y={184} className={STARK.stroke} />
-        <Label x={X0 + 36} y={196} size={11.5} className="fill-ink">
-          Solution
-        </Label>
-        <Label x={privateX} y={privateY} size={10.5} className="fill-ink-faint">
-          Private, stays here
-        </Label>
-      </g>
+      <Part hint="solution">
+        <MiniBoard
+          x={X0 + 40}
+          y={66}
+          size={112}
+          side={b.side}
+          cells={b.solution}
+          givens={b.givens}
+          valueClass={STARK.fill}
+          reveal={(i) => ((b.givens?.[i] ?? 0) ? revealGiven(i) : revealFree(i))}
+          dots={!b.solution}
+        />
+        <g opacity={n2(lock)}>
+          <Lock x={X0 + 16} y={184} className={STARK.stroke} />
+          <Label x={X0 + 36} y={196} size={11.5} className="fill-ink">
+            Solution
+          </Label>
+          <Label x={privateX} y={privateY} size={10.5} className="fill-ink-faint">
+            Private, stays here
+          </Label>
+        </g>
+      </Part>
       {/* Only the proof will leave. */}
       {travel > 0 ? (
-        <g>
+        <Part hint="proof">
           <path
             d={`M${X0 + 96} ${n2(cardBottom)}V${n2(piY)}`}
             strokeWidth={1}
@@ -158,18 +213,20 @@ export function StatementDrawing(props: StarkDrawingProps) {
               π
             </Label>
           </g>
-        </g>
+        </Part>
       ) : null}
-      <Label
-        x={X0 + 96}
-        y={286}
-        size={10.5}
-        anchor="middle"
-        className="fill-ink-muted"
-        opacity={span(p, 0.92, 1)}
-      >
-        Only the proof leaves
-      </Label>
+      <Part hint="proof" shown={span(p, 0.92, 1) > 0}>
+        <Label
+          x={X0 + 96}
+          y={286}
+          size={10.5}
+          anchor="middle"
+          className="fill-ink-muted"
+          opacity={span(p, 0.92, 1)}
+        >
+          Only the proof leaves
+        </Label>
+      </Part>
     </g>
   );
 
@@ -179,63 +236,71 @@ export function StatementDrawing(props: StarkDrawingProps) {
       <Eyebrow x={BOARD.x} y={56} opacity={span(p, 0, 0.08)}>
         Public inputs
       </Eyebrow>
-      <Label x={BOARD.x} y={78} size={11.5} className="fill-ink" opacity={span(p, 0.02, 0.12)}>
-        Givens
-      </Label>
-      <Label
-        x={BOARD.x}
-        y={BOARD.y + BOARD.size + 14}
-        size={9.5}
-        className="fill-ink-faint"
-        opacity={span(p, 0.08, 0.2)}
-      >
-        {b.givens ? `${givenIdx.length} cells` : `${b.side}×${b.side}`}
-      </Label>
-      <MiniBoard
-        x={BOARD.x}
-        y={BOARD.y}
-        size={BOARD.size}
-        side={b.side}
-        cells={b.givens}
-        givens={b.givens}
-        reveal={revealGiven}
-        lines={span(p, 0, 0.1)}
-      />
-      <g
-        opacity={wallet < 1 ? n2(wallet) : undefined}
-        transform={`translate(${n2((1 - wallet) * 10)} 0)`}
-      >
-        <Label x={WALLET.x} y={78} size={11.5} className="fill-ink">
-          Wallet
+      <Part hint="givens" shown={span(p, 0, 0.1) > 0}>
+        <Label x={BOARD.x} y={78} size={11.5} className="fill-ink" opacity={span(p, 0.02, 0.12)}>
+          Givens
         </Label>
-        <Chip x={WALLET.x} y={WALLET.y} w={WALLET.w} h={22} size={10}>
-          {b.wallet ? shortenAddress(b.wallet, 5) : "Solver's wallet"}
-        </Chip>
-        <Label x={WALLET.x} y={WALLET.y + 40} size={10} className="fill-ink-faint">
-          The proof is
+        <Label
+          x={BOARD.x}
+          y={BOARD.y + BOARD.size + 14}
+          size={9.5}
+          className="fill-ink-faint"
+          opacity={span(p, 0.08, 0.2)}
+        >
+          {b.givens ? `${givenIdx.length} cells` : `${b.side}×${b.side}`}
         </Label>
-        <Label x={WALLET.x} y={WALLET.y + 53} size={10} className="fill-ink-faint">
-          made for it
-        </Label>
-      </g>
+        <MiniBoard
+          x={BOARD.x}
+          y={BOARD.y}
+          size={BOARD.size}
+          side={b.side}
+          cells={b.givens}
+          givens={b.givens}
+          reveal={revealGiven}
+          lines={span(p, 0, 0.1)}
+        />
+      </Part>
+      <Part hint="wallet" shown={wallet > 0}>
+        <g
+          opacity={wallet < 1 ? n2(wallet) : undefined}
+          transform={`translate(${n2((1 - wallet) * 10)} 0)`}
+        >
+          <Label x={WALLET.x} y={78} size={11.5} className="fill-ink">
+            Wallet
+          </Label>
+          <Chip x={WALLET.x} y={WALLET.y} w={WALLET.w} h={22} size={10}>
+            {b.wallet ? shortenAddress(b.wallet, 5) : "Solver's wallet"}
+          </Chip>
+          <Label x={WALLET.x} y={WALLET.y + 40} size={10} className="fill-ink-faint">
+            The proof is
+          </Label>
+          <Label x={WALLET.x} y={WALLET.y + 53} size={10} className="fill-ink-faint">
+            made for it
+          </Label>
+        </g>
+      </Part>
     </g>
   );
 
   const wires = (
     <g>
       {/* Public inputs absorbed first. */}
-      <DrawPath
-        d={bezierPath(givensWire)}
-        t={absorb * 1.4}
-        strokeWidth={0.9}
-        className="stroke-line-strong"
-      />
-      <DrawPath
-        d={bezierPath(walletWire)}
-        t={absorb * 1.4 - 0.2}
-        strokeWidth={0.9}
-        className="stroke-line-strong"
-      />
+      <Part tags={["absorb-givens"]}>
+        <DrawPath
+          d={bezierPath(givensWire)}
+          t={absorb * 1.4}
+          strokeWidth={0.9}
+          className="stroke-line-strong"
+        />
+      </Part>
+      <Part tags={["absorb-wallet"]}>
+        <DrawPath
+          d={bezierPath(walletWire)}
+          t={absorb * 1.4 - 0.2}
+          strokeWidth={0.9}
+          className="stroke-line-strong"
+        />
+      </Part>
     </g>
   );
 
@@ -259,6 +324,7 @@ export function StatementDrawing(props: StarkDrawingProps) {
       title={STARK_TITLES.statement}
       desc={describeStatement(props)}
       mode={mode}
+      hints={statementHints(run !== null, ribbon)}
       panels={[
         { key: "private", box: [16, 30, 224, 294], node: privateNode },
         { key: "public", box: [248, 44, 464, 188], node: publicNode },
@@ -277,13 +343,19 @@ export function StatementDrawing(props: StarkDrawingProps) {
 function SchematicRibbon({ y, t }: { y: number; t: number }) {
   return (
     <g>
-      <path d={`M${CHIPS_X - 6} ${y}H${X1}`} strokeWidth={1} className="stroke-line-strong" />
-      <Label x={RIBBON_X} y={y + 3} size={9} className="fill-ink-faint">
-        Transcript
-      </Label>
+      <Part
+        hint="transcript"
+        hit={{ x: RIBBON_X, y: y - 6, width: CHIPS_X - RIBBON_X, height: 12 }}
+      >
+        <path d={`M${CHIPS_X - 6} ${y}H${X1}`} strokeWidth={1} className="stroke-line-strong" />
+        <Label x={RIBBON_X} y={y + 3} size={9} className="fill-ink-faint">
+          Transcript
+        </Label>
+      </Part>
       {["Start", "Givens", "Wallet"].map((w, k) => (
         <Chip
           key={w}
+          hint={`tx-${w.toLowerCase()}`}
           x={CHIPS_X + k * 68}
           y={y - 22}
           w={62}

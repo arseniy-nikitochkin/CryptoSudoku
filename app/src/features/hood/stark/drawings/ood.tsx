@@ -4,6 +4,7 @@
  * are read there. The constraint equation must hold at ζ.
  */
 
+import { type HoodHint, Part } from "../../draw/hints.tsx";
 import type { OutOfDomainCheck } from "../protocol.ts";
 import { STARK_TITLES } from "../titles.ts";
 import type { StarkOutOfDomainView } from "../types.ts";
@@ -16,11 +17,13 @@ import {
   Label,
   modeFor,
   Para,
+  type RibbonItem,
   ribbonFor,
   STARK,
   StarkSvg,
   textAt,
   textWidth,
+  transcriptHints,
   useNarrow,
   usePanelScale,
   wrapText,
@@ -47,6 +50,65 @@ export function describeOutOfDomain(props: StarkDrawingProps): string {
     .join(
       ", ",
     )}. The prover reads ${c.values.length} values there: ${c.values.map((v) => `${v.label} = ${v.value}`).join(", ")}. From the trace values, C(ζ) = ${c.composition}; from the quotient chunks, Q(ζ)·(ζ¹⁶ − 1) = ${c.quotient}·${c.vanishing} = ${c.expected}. ${c.holds ? "They agree." : "They differ."} The values are absorbed into the transcript.`;
+}
+
+/** The out-of-domain hints: the two domains, ζ and its shifts, the values read there and the check. */
+function outOfDomainHints(
+  o: StarkOutOfDomainView | null,
+  ribbon: readonly RibbonItem[],
+): HoodHint[] {
+  return [
+    {
+      id: "h",
+      name: "Trace domain H",
+      text: "The points the trace rows sit on, where the constraints make C zero.",
+    },
+    {
+      id: "coset",
+      name: "Extension coset",
+      text: "The points the polynomials were committed on; the queries will open values here.",
+    },
+    {
+      id: "zeta",
+      name: "Point ζ",
+      text: "Drawn after both commitments, outside H and the coset, so ζ¹⁶ − 1 is not zero and no queried point equals ζ.",
+      links: ["tx-zeta", "shifts"],
+    },
+    {
+      id: "shifts",
+      name: "Shifts of ζ",
+      text: "ζ times powers of ω: the constraints also read the next row and rows further on, so those values are opened too.",
+      links: ["zeta"],
+    },
+    ...(o
+      ? [
+          {
+            id: "trace-values",
+            name: "Trace openings",
+            text: "The trace columns' polynomials at ζ and its shifts: what the constraints need to compute C(ζ).",
+            links: ["check"],
+          },
+          {
+            id: "quotient-values",
+            name: "Quotient openings",
+            text: "Each quotient chunk at ζ; added as Q₀ + ζ¹⁶·Q₁ + ζ³²·Q₂ they give Q(ζ).",
+            links: ["check"],
+          },
+          {
+            id: "check",
+            name: "Check at ζ",
+            text: o.check.holds
+              ? `C(ζ) from the trace openings equals Q(ζ)·(ζ¹⁶ − 1) from the quotient's, ${o.check.composition} on both sides with toy parameters.`
+              : "C(ζ) from the trace openings differs from Q(ζ)·(ζ¹⁶ − 1) from the quotient's, with toy parameters.",
+            links: ["trace-values", "quotient-values"],
+          },
+        ]
+      : []),
+    ...transcriptHints(ribbon, {
+      "tx-zeta": ["zeta"],
+      "tx-ood": ["trace-values", "quotient-values"],
+    }),
+  ];
 }
 
 export function OutOfDomainDrawing(props: StarkDrawingProps) {
@@ -95,39 +157,59 @@ export function OutOfDomainDrawing(props: StarkDrawingProps) {
     <g>
       {/* The multiplicative group as a ring, by discrete log. */}
       <g opacity={n2(easeOut(ring))}>
-        <circle cx={CX} cy={CY} r={R} fill="none" strokeWidth={0.8} className="stroke-line" />
-        {Array.from({ length: 64 }, (_, j) => {
-          const [x, y] = onCircle(CX, CY, R, turnsOf(1 + 4 * j));
-          return (
-            <circle
-              // biome-ignore lint/suspicious/noArrayIndexKey: positional marks of a fixed drawing
-              key={`c${j}`}
-              cx={n2(x)}
-              cy={n2(y)}
-              r={1.7}
-              className={STARK.fill}
-              opacity={0.55}
-            />
-          );
-        })}
-        {Array.from({ length: 16 }, (_, i) => {
-          const [x, y] = onCircle(CX, CY, R, turnsOf(16 * i));
-          // biome-ignore lint/suspicious/noArrayIndexKey: positional marks of a fixed drawing
-          return <circle key={`h${i}`} cx={n2(x)} cy={n2(y)} r={2.8} className="fill-ink" />;
-        })}
+        <Part>
+          <circle cx={CX} cy={CY} r={R} fill="none" strokeWidth={0.8} className="stroke-line" />
+        </Part>
+        <Part hint="coset" shown={ring > 0}>
+          {/* An unpainted band along the ring, so the small coset points are easy to point at. */}
+          <circle cx={CX} cy={CY} r={R} fill="none" stroke="transparent" strokeWidth={8} />
+          {Array.from({ length: 64 }, (_, j) => {
+            const [x, y] = onCircle(CX, CY, R, turnsOf(1 + 4 * j));
+            return (
+              <circle
+                // biome-ignore lint/suspicious/noArrayIndexKey: positional marks of a fixed drawing
+                key={`c${j}`}
+                cx={n2(x)}
+                cy={n2(y)}
+                r={1.7}
+                className={STARK.fill}
+                opacity={0.55}
+              />
+            );
+          })}
+        </Part>
+        <Part hint="h" shown={ring > 0}>
+          {Array.from({ length: 16 }, (_, i) => {
+            const [x, y] = onCircle(CX, CY, R, turnsOf(16 * i));
+            // biome-ignore lint/suspicious/noArrayIndexKey: positional marks of a fixed drawing
+            return <circle key={`h${i}`} cx={n2(x)} cy={n2(y)} r={2.8} className="fill-ink" />;
+          })}
+        </Part>
       </g>
       <g opacity={n2(span(ring, 0.5, 1))}>
-        <circle cx={CX - 34} cy={CY - 6} r={2.8} className="fill-ink" />
-        <Label x={CX - 27} y={CY - 2.5} size={9.5} className="fill-ink-muted">
-          H, 16
-        </Label>
-        <circle cx={CX - 34} cy={CY + 10} r={1.7} className={STARK.fill} />
-        <Label x={CX - 27} y={CY + 13.5} size={9.5} className="fill-ink-muted">
-          Coset, 64
-        </Label>
+        <Part
+          hint="h"
+          shown={span(ring, 0.5, 1) > 0}
+          hit={{ x: CX - 40, y: CY - 13, width: 60, height: 14 }}
+        >
+          <circle cx={CX - 34} cy={CY - 6} r={2.8} className="fill-ink" />
+          <Label x={CX - 27} y={CY - 2.5} size={9.5} className="fill-ink-muted">
+            H, 16
+          </Label>
+        </Part>
+        <Part
+          hint="coset"
+          shown={span(ring, 0.5, 1) > 0}
+          hit={{ x: CX - 40, y: CY + 3, width: 70, height: 14 }}
+        >
+          <circle cx={CX - 34} cy={CY + 10} r={1.7} className={STARK.fill} />
+          <Label x={CX - 27} y={CY + 13.5} size={9.5} className="fill-ink-muted">
+            Coset, 64
+          </Label>
+        </Part>
       </g>
       {draw > 0 ? (
-        <g>
+        <Part hint="zeta">
           <circle cx={n2(marker[0])} cy={n2(marker[1])} r={5} className={STARK.fill} />
           <circle
             cx={n2(marker[0])}
@@ -138,7 +220,7 @@ export function OutOfDomainDrawing(props: StarkDrawingProps) {
             className={STARK.stroke}
           />
           {draw >= 1 ? <ZetaLabel d={zetaD} text={o ? `ζ = ${o.zeta}` : "ζ"} strong /> : null}
-        </g>
+        </Part>
       ) : null}
       {(
         o?.points ?? [
@@ -153,29 +235,33 @@ export function OutOfDomainDrawing(props: StarkDrawingProps) {
         const d = zetaD + 16 * pt.shift;
         const [x, y] = onCircle(CX, CY, R, turnsOf(d));
         return (
-          <g key={pt.label} opacity={t < 1 ? n2(t) : undefined}>
-            <circle
-              cx={n2(x)}
-              cy={n2(y)}
-              r={3.4}
-              fill="none"
-              strokeWidth={1.2}
-              className={STARK.stroke}
-            />
-            <ZetaLabel d={d} text={pt.label} />
-          </g>
+          <Part key={pt.label} hint="shifts">
+            <g opacity={t < 1 ? n2(t) : undefined}>
+              <circle
+                cx={n2(x)}
+                cy={n2(y)}
+                r={3.4}
+                fill="none"
+                strokeWidth={1.2}
+                className={STARK.stroke}
+              />
+              <ZetaLabel d={d} text={pt.label} />
+            </g>
+          </Part>
         );
       })}
-      <Label
-        x={CX}
-        y={CY + R + 44}
-        size={9.5}
-        anchor="middle"
-        className="fill-ink-faint"
-        opacity={span(p, 0.5, 0.6)}
-      >
-        ζ and its shifts: in neither domain
-      </Label>
+      <Part hint="shifts" shown={span(p, 0.5, 0.6) > 0}>
+        <Label
+          x={CX}
+          y={CY + R + 44}
+          size={9.5}
+          anchor="middle"
+          className="fill-ink-faint"
+          opacity={span(p, 0.5, 0.6)}
+        >
+          ζ and its shifts: in neither domain
+        </Label>
+      </Part>
     </g>
   );
 
@@ -184,9 +270,11 @@ export function OutOfDomainDrawing(props: StarkDrawingProps) {
     values && o ? (
       <OpenedValues layout={values} o={o} read={read} equation={equation} p={p} />
     ) : mode === "not-reached" ? null : (
-      <Para x={TRACE_X} y={120} width={X1 - TRACE_X}>
-        The stub draws no ζ: drawn, not computed.
-      </Para>
+      <Part>
+        <Para x={TRACE_X} y={120} width={X1 - TRACE_X}>
+          The stub draws no ζ: drawn, not computed.
+        </Para>
+      </Part>
     );
 
   const ribbonNode = <RibbonRow items={ribbon} t={p} at={[0.38, 0.88]} shift={ribbonDrop} />;
@@ -198,6 +286,7 @@ export function OutOfDomainDrawing(props: StarkDrawingProps) {
       title={STARK_TITLES["out-of-domain"]}
       desc={describeOutOfDomain(props)}
       mode={mode}
+      hints={outOfDomainHints(o, ribbon)}
       height={ribbonFrame.height}
       panels={[
         { key: "head", box: [16, 18, 320, 66], node: head },
@@ -343,82 +432,114 @@ function OpenedValues({
   const first = layout.equation[0]?.y ?? 0;
   return (
     <g>
-      <Label x={TRACE_X} y={66} size={9.5} className="fill-ink-faint" opacity={span(read, 0, 0.1)}>
-        Trace, opened
-      </Label>
-      {trace.map((v, k) => (
-        <ValueRow
-          key={v.label}
-          x={TRACE_X}
-          valueX={layout.traceValueX}
-          y={TOP + k * layout.pitch}
-          label={v.label}
-          value={v.value}
-          t={stagger(read, k, 11, 0, 1)}
-        />
-      ))}
-      <Label
-        x={QUOTIENT_X}
-        y={66}
-        size={9.5}
-        className="fill-ink-faint"
-        opacity={span(read, 0.6, 0.7)}
+      <Part
+        hint="trace-values"
+        shown={read > 0}
+        hit={{
+          x: TRACE_X - 2,
+          y: 56,
+          width: layout.traceValueX - TRACE_X + 4,
+          height: TOP + (trace.length - 1) * layout.pitch + 5 - 56,
+        }}
       >
-        Quotient chunks
-      </Label>
-      {quotient.map((v, k) => (
-        <ValueRow
-          key={v.label}
-          x={QUOTIENT_X}
-          valueX={layout.quotientValueX}
-          y={TOP + k * layout.pitch}
-          label={v.label}
-          value={v.value}
-          t={stagger(read, 8 + k, 11, 0, 1)}
-        />
-      ))}
-      <g opacity={n2(equation)}>
-        {layout.holds.map((line) => (
-          <Label key={line.text} x={QUOTIENT_X} y={line.y} size={9.5} className="fill-ink-faint">
-            {line.text}
-          </Label>
-        ))}
-        {layout.equation.map((line) => (
-          <Label key={line.text} x={QUOTIENT_X} y={line.y} size={10} className="fill-ink" mono>
-            {line.text}
-          </Label>
-        ))}
-        {/* The mark beside C(ζ), the equation's shortest line. */}
-        {o.check.holds ? (
-          <CheckMark
-            x={X1 - 8}
-            y={first - layout.value * 0.35}
-            s={12}
-            t={span(p, 0.84, 0.9)}
-            className="stroke-success"
-          />
-        ) : (
-          <CrossMark
-            x={X1 - 8}
-            y={first - layout.value * 0.35}
-            s={11}
-            t={span(p, 0.84, 0.9)}
-            className="stroke-danger"
-          />
-        )}
-      </g>
-      {layout.notes.map((line) => (
         <Label
-          key={line.text}
           x={TRACE_X}
-          y={line.y}
+          y={66}
           size={9.5}
           className="fill-ink-faint"
-          opacity={equation}
+          opacity={span(read, 0, 0.1)}
         >
-          {line.text}
+          Trace, opened
         </Label>
-      ))}
+        {trace.map((v, k) => (
+          <ValueRow
+            key={v.label}
+            x={TRACE_X}
+            valueX={layout.traceValueX}
+            y={TOP + k * layout.pitch}
+            label={v.label}
+            value={v.value}
+            t={stagger(read, k, 11, 0, 1)}
+          />
+        ))}
+      </Part>
+      <Part
+        hint="quotient-values"
+        shown={span(read, 0.6, 0.7) > 0}
+        hit={{
+          x: QUOTIENT_X - 2,
+          y: 56,
+          width: layout.quotientValueX - QUOTIENT_X + 4,
+          height: TOP + (quotient.length - 1) * layout.pitch + 5 - 56,
+        }}
+      >
+        <Label
+          x={QUOTIENT_X}
+          y={66}
+          size={9.5}
+          className="fill-ink-faint"
+          opacity={span(read, 0.6, 0.7)}
+        >
+          Quotient chunks
+        </Label>
+        {quotient.map((v, k) => (
+          <ValueRow
+            key={v.label}
+            x={QUOTIENT_X}
+            valueX={layout.quotientValueX}
+            y={TOP + k * layout.pitch}
+            label={v.label}
+            value={v.value}
+            t={stagger(read, 8 + k, 11, 0, 1)}
+          />
+        ))}
+      </Part>
+      <Part hint="check" shown={equation > 0}>
+        <g opacity={n2(equation)}>
+          {layout.holds.map((line) => (
+            <Label key={line.text} x={QUOTIENT_X} y={line.y} size={9.5} className="fill-ink-faint">
+              {line.text}
+            </Label>
+          ))}
+          {layout.equation.map((line) => (
+            <Label key={line.text} x={QUOTIENT_X} y={line.y} size={10} className="fill-ink" mono>
+              {line.text}
+            </Label>
+          ))}
+          {/* The mark beside C(ζ), the equation's shortest line. */}
+          {o.check.holds ? (
+            <CheckMark
+              x={X1 - 8}
+              y={first - layout.value * 0.35}
+              s={12}
+              t={span(p, 0.84, 0.9)}
+              className="stroke-success"
+            />
+          ) : (
+            <CrossMark
+              x={X1 - 8}
+              y={first - layout.value * 0.35}
+              s={11}
+              t={span(p, 0.84, 0.9)}
+              className="stroke-danger"
+            />
+          )}
+        </g>
+      </Part>
+      <Part tags={["check"]}>
+        {layout.notes.map((line) => (
+          <Label
+            key={line.text}
+            x={TRACE_X}
+            y={line.y}
+            size={9.5}
+            className="fill-ink-faint"
+            opacity={equation}
+          >
+            {line.text}
+          </Label>
+        ))}
+      </Part>
     </g>
   );
 }

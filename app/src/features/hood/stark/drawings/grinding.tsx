@@ -4,6 +4,7 @@
  * repeat for every forged attempt.
  */
 
+import { type HoodHint, Part } from "../../draw/hints.tsx";
 import { STARK_TITLES } from "../titles.ts";
 import type { GrindingAttempt } from "../types.ts";
 import { RibbonRow, useRibbonFrame } from "./commitment.tsx";
@@ -14,10 +15,12 @@ import {
   Eyebrow,
   Label,
   modeFor,
+  type RibbonItem,
   ribbonFor,
   STARK,
   StarkSvg,
   shortHex,
+  transcriptHints,
   X0,
   X1,
 } from "./kit.tsx";
@@ -62,6 +65,47 @@ export function describeGrinding(props: StarkDrawingProps): string {
   return `The prover hashes the transcript state ${shortHex(g.state)} with nonce 0, 1, 2 and on, until SHA-256 starts with ${g.bits} zero bits. Nonce ${g.nonce} is the first that does, after ${g.attempts} attempts, about 2 to the ${g.bits}, ${2 ** g.bits}, expected: its hash begins ${g.hash.slice(0, 8)}. The verifier checks it with one hash; a forger must redo the work for every attempt. The nonce is absorbed into the transcript before the query positions are drawn.`;
 }
 
+/** The grinding hints: the hash, the zero-bit target, the attempts, their count and the nonce found. */
+function grindingHints(computed: boolean, ribbon: readonly RibbonItem[]): HoodHint[] {
+  return [
+    {
+      id: "hash",
+      name: "Grinding hash",
+      text: "SHA-256 of the transcript state, a grinding tag and a nonce; the state ties the work to this proof.",
+    },
+    {
+      id: "target",
+      name: "Zero-bit target",
+      text: "The hash must start with this many zero bits; each extra bit doubles the cost of retrying for lucky queries.",
+      links: ["attempts"],
+    },
+    {
+      id: "attempts",
+      name: "Nonces tried",
+      text: computed
+        ? "Each row hashes one nonce, computed with toy parameters; the leading zero bits are coloured, and most rows miss the target."
+        : "Each row hashes one nonce, its leading zero bits coloured; drawn, not computed.",
+      links: ["target"],
+    },
+    ...(computed
+      ? [
+          {
+            id: "count",
+            name: "Attempts",
+            text: "How many nonces the prover hashed; on average about 2 to the power of the bits required.",
+          },
+          {
+            id: "nonce",
+            name: "Nonce found",
+            text: "The first nonce whose hash meets the target; the verifier checks it with one hash, then absorbs it.",
+            links: ["tx-grind", "tx-nonce"],
+          },
+        ]
+      : []),
+    ...transcriptHints(ribbon, { "tx-grind": ["nonce"], "tx-nonce": ["nonce"] }),
+  ];
+}
+
 export function GrindingDrawing(props: StarkDrawingProps) {
   const { run, frame } = props;
   const p = shownProgress(props);
@@ -85,9 +129,11 @@ export function GrindingDrawing(props: StarkDrawingProps) {
       <Eyebrow x={X0} y={30}>
         {`Grinding · ${bits} leading zero bits`}
       </Eyebrow>
-      <Label x={X0} y={48} size={9.5} className="fill-ink-muted" mono opacity={span(p, 0, 0.08)}>
-        {`SHA-256(state ‖ 0x02 ‖ nonce)${g ? ` · state ${shortHex(g.state, 4, 4)}` : ""}`}
-      </Label>
+      <Part hint="hash" shown={span(p, 0, 0.08) > 0}>
+        <Label x={X0} y={48} size={9.5} className="fill-ink-muted" mono opacity={span(p, 0, 0.08)}>
+          {`SHA-256(state ‖ 0x02 ‖ nonce)${g ? ` · state ${shortHex(g.state, 4, 4)}` : ""}`}
+        </Label>
+      </Part>
     </g>
   );
 
@@ -95,96 +141,114 @@ export function GrindingDrawing(props: StarkDrawingProps) {
     <g>
       {/* Column heads and the zero-bit target. */}
       <g opacity={n2(span(p, 0.02, 0.1))}>
-        <Label x={BITS_X - 14} y={70} size={9} anchor="end" className="fill-ink-faint">
-          Nonce
-        </Label>
-        <Label
-          x={BITS_X + bits * BIT + 4 + (BITS - bits) * BIT * 0.5}
-          y={70}
-          size={9}
-          anchor="middle"
-          className="fill-ink-faint"
+        <Part tags={["attempts"]}>
+          <Label x={BITS_X - 14} y={70} size={9} anchor="end" className="fill-ink-faint">
+            Nonce
+          </Label>
+          <Label
+            x={BITS_X + bits * BIT + 4 + (BITS - bits) * BIT * 0.5}
+            y={70}
+            size={9}
+            anchor="middle"
+            className="fill-ink-faint"
+          >
+            Any
+          </Label>
+        </Part>
+        <Part
+          hint="target"
+          shown={span(p, 0.02, 0.1) > 0}
+          hit={{ x: BITS_X - 3, y: 60, width: bits * BIT + 4, height: 13 }}
         >
-          Any
-        </Label>
-        <rect
-          x={BITS_X - 3}
-          y={74}
-          width={bits * BIT + 4}
-          height={ROWS * PITCH - 2}
-          rx={4}
-          fill="none"
-          strokeWidth={0.8}
-          strokeDasharray="2 3"
-          className={STARK.stroke}
-        />
-        <Label x={BITS_X + (bits * BIT) / 2} y={70} size={9} anchor="middle" className={STARK.fill}>
-          {`First ${bits} bits: 0`}
-        </Label>
-        <Label x={BITS_X + BITS * BIT + 12} y={70} size={9} className="fill-ink-faint">
-          Hash starts
-        </Label>
+          <rect
+            x={BITS_X - 3}
+            y={74}
+            width={bits * BIT + 4}
+            height={ROWS * PITCH - 2}
+            rx={4}
+            fill="none"
+            strokeWidth={0.8}
+            strokeDasharray="2 3"
+            className={STARK.stroke}
+          />
+          <Label
+            x={BITS_X + (bits * BIT) / 2}
+            y={70}
+            size={9}
+            anchor="middle"
+            className={STARK.fill}
+          >
+            {`First ${bits} bits: 0`}
+          </Label>
+        </Part>
+        <Part tags={["attempts"]}>
+          <Label x={BITS_X + BITS * BIT + 12} y={70} size={9} className="fill-ink-faint">
+            Hash starts
+          </Label>
+        </Part>
       </g>
-      {rows.map((a, k) => {
-        const y = ROW0 + (k + (ROWS - rows.length)) * PITCH;
-        const isCurrent = a.nonce === tried[current]?.nonce;
-        const winner = found && isCurrent;
-        const b = bitsOf(a.hashPrefix);
-        const zeros = b.indexOf(1);
-        const lead = zeros < 0 ? BITS : zeros;
-        return (
-          <g key={a.nonce} opacity={isCurrent ? undefined : n2(0.35 + (0.4 * (k + 1)) / ROWS)}>
-            {winner ? (
-              <rect
-                x={X0}
-                y={y - 11}
-                width={X1 - X0 - 120}
-                height={15}
-                rx={3}
-                className="fill-success-soft"
-                opacity={n2(win)}
-              />
-            ) : null}
-            <Label
-              x={BITS_X - 14}
-              y={y}
-              size={10}
-              anchor="end"
-              className={winner ? "fill-ink" : "fill-ink-muted"}
-              mono
-            >
-              {String(a.nonce)}
-            </Label>
-            {b.map((bit, j) => (
-              <rect
-                // biome-ignore lint/suspicious/noArrayIndexKey: bits are positional
-                key={j}
-                x={BITS_X + j * BIT}
-                y={y - 8}
-                width={BIT - 2}
-                height={9}
-                rx={1.5}
-                className={
-                  bit === 0 ? (j < lead && j < bits ? STARK.fill : "fill-line") : "fill-ink-faint"
-                }
-                opacity={bit === 0 && !(j < lead && j < bits) ? 0.9 : undefined}
-              />
-            ))}
-            <Label
-              x={BITS_X + BITS * BIT + 12}
-              y={y}
-              size={10}
-              className={winner ? "fill-ink" : "fill-ink-muted"}
-              mono
-            >
-              {a.hashPrefix}…
-            </Label>
-            <Label x={BITS_X + BITS * BIT + 82} y={y} size={9} className="fill-ink-faint" mono>
-              {`${Math.min(lead, a.zeroBits)} zero`}
-            </Label>
-          </g>
-        );
-      })}
+      <Part hint="attempts">
+        {rows.map((a, k) => {
+          const y = ROW0 + (k + (ROWS - rows.length)) * PITCH;
+          const isCurrent = a.nonce === tried[current]?.nonce;
+          const winner = found && isCurrent;
+          const b = bitsOf(a.hashPrefix);
+          const zeros = b.indexOf(1);
+          const lead = zeros < 0 ? BITS : zeros;
+          return (
+            <g key={a.nonce} opacity={isCurrent ? undefined : n2(0.35 + (0.4 * (k + 1)) / ROWS)}>
+              {winner ? (
+                <rect
+                  x={X0}
+                  y={y - 11}
+                  width={X1 - X0 - 120}
+                  height={15}
+                  rx={3}
+                  className="fill-success-soft"
+                  opacity={n2(win)}
+                />
+              ) : null}
+              <Label
+                x={BITS_X - 14}
+                y={y}
+                size={10}
+                anchor="end"
+                className={winner ? "fill-ink" : "fill-ink-muted"}
+                mono
+              >
+                {String(a.nonce)}
+              </Label>
+              {b.map((bit, j) => (
+                <rect
+                  // biome-ignore lint/suspicious/noArrayIndexKey: bits are positional
+                  key={j}
+                  x={BITS_X + j * BIT}
+                  y={y - 8}
+                  width={BIT - 2}
+                  height={9}
+                  rx={1.5}
+                  className={
+                    bit === 0 ? (j < lead && j < bits ? STARK.fill : "fill-line") : "fill-ink-faint"
+                  }
+                  opacity={bit === 0 && !(j < lead && j < bits) ? 0.9 : undefined}
+                />
+              ))}
+              <Label
+                x={BITS_X + BITS * BIT + 12}
+                y={y}
+                size={10}
+                className={winner ? "fill-ink" : "fill-ink-muted"}
+                mono
+              >
+                {a.hashPrefix}…
+              </Label>
+              <Label x={BITS_X + BITS * BIT + 82} y={y} size={9} className="fill-ink-faint" mono>
+                {`${Math.min(lead, a.zeroBits)} zero`}
+              </Label>
+            </g>
+          );
+        })}
+      </Part>
     </g>
   );
 
@@ -192,31 +256,35 @@ export function GrindingDrawing(props: StarkDrawingProps) {
     <g>
       {/* The count, and the nonce found. */}
       {g ? (
-        <g opacity={n2(span(p, 0.06, 0.14))}>
-          <Label x={X1} y={104} size={28} anchor="end" className="fill-ink" mono weight="light">
-            {String(current + 1)}
-          </Label>
-          <Label x={X1} y={122} size={9.5} anchor="end" className="fill-ink-faint">
-            {current === 0 ? "attempt" : "attempts"}
-          </Label>
-          <Label x={X1} y={138} size={9.5} anchor="end" className="fill-ink-faint">
-            {`About ${2 ** bits} expected`}
-          </Label>
-        </g>
+        <Part hint="count" shown={span(p, 0.06, 0.14) > 0}>
+          <g opacity={n2(span(p, 0.06, 0.14))}>
+            <Label x={X1} y={104} size={28} anchor="end" className="fill-ink" mono weight="light">
+              {String(current + 1)}
+            </Label>
+            <Label x={X1} y={122} size={9.5} anchor="end" className="fill-ink-faint">
+              {current === 0 ? "attempt" : "attempts"}
+            </Label>
+            <Label x={X1} y={138} size={9.5} anchor="end" className="fill-ink-faint">
+              {`About ${2 ** bits} expected`}
+            </Label>
+          </g>
+        </Part>
       ) : null}
       {win > 0 && g ? (
-        <g opacity={win < 1 ? n2(win) : undefined}>
-          <Chip x={X1 - 96} y={160} w={96} h={20} size={10} box={`${STARK.soft} ${STARK.stroke}`}>
-            {`Nonce ${g.nonce}`}
-          </Chip>
-          <CheckMark x={X1 - 108} y={170} s={10} t={win} className="stroke-success" />
-          <Label x={X1} y={198} size={9.5} anchor="end" className="fill-ink-faint">
-            The verifier checks it
-          </Label>
-          <Label x={X1} y={211} size={9.5} anchor="end" className="fill-ink-faint">
-            with one hash
-          </Label>
-        </g>
+        <Part hint="nonce">
+          <g opacity={win < 1 ? n2(win) : undefined}>
+            <Chip x={X1 - 96} y={160} w={96} h={20} size={10} box={`${STARK.soft} ${STARK.stroke}`}>
+              {`Nonce ${g.nonce}`}
+            </Chip>
+            <CheckMark x={X1 - 108} y={170} s={10} t={win} className="stroke-success" />
+            <Label x={X1} y={198} size={9.5} anchor="end" className="fill-ink-faint">
+              The verifier checks it
+            </Label>
+            <Label x={X1} y={211} size={9.5} anchor="end" className="fill-ink-faint">
+              with one hash
+            </Label>
+          </g>
+        </Part>
       ) : null}
     </g>
   );
@@ -237,6 +305,7 @@ export function GrindingDrawing(props: StarkDrawingProps) {
       title={STARK_TITLES.grinding}
       desc={describeGrinding(props)}
       mode={mode}
+      hints={grindingHints(g !== null, ribbon)}
       height={ribbonFrame.height}
       panels={[
         { key: "head", box: [16, 18, 320, 54], node: head },

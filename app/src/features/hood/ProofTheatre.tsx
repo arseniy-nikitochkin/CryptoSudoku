@@ -24,11 +24,13 @@ import { SegmentedControl } from "../../ui/SegmentedControl.tsx";
 import { Tooltip } from "../../ui/Tooltip.tsx";
 import { CLOCK_SPEEDS, type ClockSpeed } from "./clock.ts";
 import { useDesign } from "./design-compare.ts";
+import { HintLayer } from "./draw/hints.tsx";
 import { type HoodView, HoodViewProvider, NARROW_PX_PER_UNIT, TONE, VIEW_W } from "./draw/svg.tsx";
 import {
   type HonestyLabel,
   type HoodContext,
   type HoodStage,
+  type HoodSystem,
   type HoodTrack,
   SIDE_LABELS,
   SIDE_SHORT,
@@ -129,6 +131,8 @@ export function ProofTheatre<D>({
   const figureRef = useRef<HTMLElement>(null);
   const view = useFigureView(figureRef);
   const rootRef = useRef<HTMLElement>(null);
+  const barRef = useRef<HTMLDivElement>(null);
+  const pinned = usePinned(rootRef, barRef);
   const stageControl = !reducedMotion;
   useTheatreKeys(ctx.mode === "lab" ? "page" : "theatre", rootRef, controls ?? null, stageControl);
   if (!stage) return null;
@@ -152,7 +156,8 @@ export function ProofTheatre<D>({
       data-hood-mode={ctx.mode}
       className={cn("@container/hood flex scroll-mb-28 flex-col gap-6 outline-none", className)}
     >
-      <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+      {/* Where the bar holds the name beside its controls, it moves there (spec 8). */}
+      <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 @[26.5rem]/hood:hidden">
         <span className="flex min-w-0 items-center gap-2.5">
           <Badge tone={track.system} dot>
             {PROOF_SYSTEM_LABELS[track.system]}
@@ -172,22 +177,48 @@ export function ProofTheatre<D>({
         // reaches past the column on both sides, so its content keeps an inset where the band
         // shows against a tinted card, and still lines up with the stages below.
         <div
+          ref={barRef}
           data-hood-bar=""
+          data-pinned={pinned ? "" : undefined}
           className="@container/bar sticky top-(--header-h) z-10 -mx-3 flex min-h-14 items-center border-line border-b bg-canvas px-3 py-2"
         >
           {controls ? (
-            <Controls controls={controls} system={track.system} stageControl={stageControl} />
+            <Controls
+              controls={controls}
+              system={track.system}
+              stageControl={stageControl}
+              lead={
+                <BarName
+                  system={track.system}
+                  scheme={ctx.scheme?.label ?? null}
+                  badges={badges}
+                  pinned={pinned}
+                  numbers={counterText(controls.pos, controls.length)}
+                  title={stage.title}
+                />
+              }
+            />
           ) : (
-            <p className="flex items-center gap-2.5 text-ink-muted text-sm">
-              <span
-                aria-hidden="true"
-                className={cn(
-                  "size-1.5 shrink-0 rounded-full motion-safe:animate-pulse",
-                  TONE[track.system].bg,
-                )}
+            <div className="flex min-w-0 items-center gap-x-4">
+              <BarName
+                system={track.system}
+                scheme={ctx.scheme?.label ?? null}
+                badges={badges}
+                pinned={pinned}
+                numbers={counterText(current, n)}
+                title={stage.title}
               />
-              {status ?? "Following the run. Step through it once it ends."}
-            </p>
+              <p className="flex min-w-0 items-center gap-2.5 text-ink-muted text-sm">
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    "size-1.5 shrink-0 rounded-full motion-safe:animate-pulse",
+                    TONE[track.system].bg,
+                  )}
+                />
+                {status ?? "Following the run. Step through it once it ends."}
+              </p>
+            </div>
           )}
         </div>
       ) : null}
@@ -214,22 +245,24 @@ export function ProofTheatre<D>({
               className="relative grid min-w-0 overflow-hidden rounded-xl @[28rem]/hood:border @[28rem]/hood:border-line @[28rem]/hood:bg-surface @[28rem]/hood:p-5"
             >
               <HoodViewProvider value={view}>
-                {prevStage && prevFrame && previous !== current ? (
-                  <div
-                    aria-hidden="true"
-                    key={`out-${previous}`}
-                    className="hood-out pointer-events-none absolute inset-x-0 top-0 @[28rem]/hood:inset-x-5 @[28rem]/hood:top-5"
-                  >
-                    <prevStage.Drawing
-                      ctx={ctx}
-                      frame={reducedMotion ? { ...prevFrame, progress: 1 } : prevFrame}
-                      reducedMotion={reducedMotion}
-                    />
+                <HintLayer resetKey={current} progress={shownFrame.progress}>
+                  {prevStage && prevFrame && previous !== current ? (
+                    <div
+                      aria-hidden="true"
+                      key={`out-${previous}`}
+                      className="hood-out pointer-events-none absolute inset-x-0 top-0 @[28rem]/hood:inset-x-5 @[28rem]/hood:top-5"
+                    >
+                      <prevStage.Drawing
+                        ctx={ctx}
+                        frame={reducedMotion ? { ...prevFrame, progress: 1 } : prevFrame}
+                        reducedMotion={reducedMotion}
+                      />
+                    </div>
+                  ) : null}
+                  <div key={`in-${current}`} className="hood-in relative col-start-1 row-start-1">
+                    <stage.Drawing ctx={ctx} frame={shownFrame} reducedMotion={reducedMotion} />
                   </div>
-                ) : null}
-                <div key={`in-${current}`} className="hood-in relative col-start-1 row-start-1">
-                  <stage.Drawing ctx={ctx} frame={shownFrame} reducedMotion={reducedMotion} />
-                </div>
+                </HintLayer>
               </HoodViewProvider>
             </figure>
 
@@ -513,6 +546,108 @@ function Node({
   );
 }
 
+// ---------------------------------------------------------------- the bar's name
+
+/** "06 / 17": a stage's number and the number of stages. */
+function counterText(pos: number, length: number): string {
+  return `${String(pos + 1).padStart(2, "0")} / ${String(length).padStart(2, "0")}`;
+}
+
+/** The two names share one cell and slide past each other. */
+const NAME_LAYER =
+  "col-start-1 row-start-1 flex min-w-0 items-center gap-2.5 transition-[opacity,translate] duration-(--dur-gentle) ease-out motion-reduce:transition-none";
+
+/**
+ * The left of the bar (spec 8): the view's name while the stages' top is on
+ * screen, and the current stage, numbered, once the bar is pinned under the
+ * site's header and the stage's own heading has scrolled away. Below 28rem
+ * the bar has no room beside its controls, and the name stays in the row above.
+ */
+function BarName({
+  system,
+  scheme,
+  badges,
+  pinned,
+  numbers,
+  title,
+}: {
+  system: HoodSystem;
+  scheme: string | null;
+  badges: ReactNode;
+  pinned: boolean;
+  numbers: string;
+  title: string;
+}) {
+  return (
+    <div
+      data-hood-bar-name={pinned ? "stage" : "view"}
+      className="hidden min-w-0 @[28rem]/bar:grid"
+    >
+      {/* Read in both states: the stage's copy beside it is for the eye only. */}
+      <span className={cn(NAME_LAYER, pinned && "-translate-y-2 opacity-0")}>
+        <Badge tone={system} dot className="shrink-0">
+          {PROOF_SYSTEM_LABELS[system]}
+        </Badge>
+        <span className="hidden min-w-0 truncate text-ink text-sm @[44rem]/bar:inline">
+          Under the hood
+          {scheme ? <span className="text-ink-faint"> · {scheme}</span> : null}
+        </span>
+        {badges ? (
+          <span className="hidden shrink-0 items-center gap-1.5 @[60rem]/bar:flex">{badges}</span>
+        ) : null}
+      </span>
+      {/* A copy of the stage's heading and number, for the eye only. */}
+      <span
+        aria-hidden="true"
+        data-hood-bar-stage=""
+        className={cn(NAME_LAYER, !pinned && "translate-y-2 opacity-0")}
+      >
+        <span className="tabular shrink-0 font-mono text-ink-faint text-xs">{numbers}</span>
+        <span className="hidden min-w-0 truncate text-ink text-sm @[44rem]/bar:inline">
+          {title}
+        </span>
+      </span>
+    </div>
+  );
+}
+
+/**
+ * Whether the bar is pinned under the site's header: the theatre's top has
+ * scrolled under the header and the bar sits at its sticky offset, or above it
+ * as the theatre's end leaves. False where nothing has layout, as on the server.
+ */
+function usePinned(
+  rootRef: RefObject<HTMLElement | null>,
+  barRef: RefObject<HTMLElement | null>,
+): boolean {
+  const [pinned, setPinned] = useState(false);
+  useEffect(() => {
+    const root = rootRef.current;
+    const bar = barRef.current;
+    if (!root || !bar) return;
+    let frame = 0;
+    const measure = () => {
+      frame = 0;
+      const b = bar.getBoundingClientRect();
+      const top = Number.parseFloat(getComputedStyle(bar).top);
+      if (!(b.height > 0) || !Number.isFinite(top)) return setPinned(false);
+      setPinned(b.top <= top + 1 && root.getBoundingClientRect().top < top - 1);
+    };
+    const schedule = () => {
+      if (frame === 0) frame = requestAnimationFrame(measure);
+    };
+    measure();
+    window.addEventListener("scroll", schedule, { passive: true });
+    window.addEventListener("resize", schedule);
+    return () => {
+      window.removeEventListener("scroll", schedule);
+      window.removeEventListener("resize", schedule);
+      if (frame !== 0) cancelAnimationFrame(frame);
+    };
+  }, [rootRef, barRef]);
+  return pinned;
+}
+
 // ---------------------------------------------------------------- controls
 
 /** The theatre's keys (spec 8, "Proof lab"), by action. */
@@ -622,11 +757,14 @@ function Controls({
   controls: c,
   system,
   stageControl,
+  lead,
 }: {
   controls: TheatreControls;
   system: HoodTrack<unknown>["system"];
   /** Offered unless motion is reduced, when every stage already shows whole. */
   stageControl: boolean;
+  /** What the bar shows at its left: the view's name, or the current stage once pinned. */
+  lead: ReactNode;
 }) {
   const tone = TONE[system];
   const ref = useRef<HTMLFieldSetElement>(null);
@@ -663,8 +801,9 @@ function Controls({
             aria-keyshortcuts={KEYS.toggle.aria}
             onClick={c.onToggle}
             className={cn(
-              "mx-1 inline-grid size-10 cursor-pointer place-items-center rounded-full text-canvas transition-quiet hover:opacity-90 active:translate-y-px pointer-coarse:size-11",
+              "mx-1 inline-grid size-10 cursor-pointer place-items-center rounded-full text-canvas transition-quiet hover:brightness-110 hover:ring-4 active:translate-y-px pointer-coarse:size-11",
               tone.bg,
+              tone.ring,
             )}
           >
             {c.playing ? (
@@ -683,7 +822,7 @@ function Controls({
           onClick={c.onForward}
         />
       </div>
-      {stageControl ? (
+      {stageControl && placement !== "right-after-speed" ? (
         <>
           <span aria-hidden="true" className="h-6 w-px shrink-0 bg-line" />
           <StageButton controls={c} system={system} />
@@ -691,21 +830,13 @@ function Controls({
       ) : null}
     </div>
   );
-  const counter = (
-    <span
-      className="tabular hidden font-mono text-ink-faint text-xs @[23rem]/bar:inline"
-      aria-hidden="true"
-    >
-      {String(c.pos + 1).padStart(2, "0")} / {String(c.length).padStart(2, "0")}
-    </span>
-  );
   const speed = compact ? (
     <Tooltip side="bottom" content="Speed">
       <button
         type="button"
         aria-label={`Speed ${speedLabel(c.speed)}, change to ${speedLabel(nextSpeed)}`}
         onClick={() => c.onSpeed(nextSpeed)}
-        className="tabular inline-flex h-8 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-md border border-line px-2 font-mono text-ink-muted text-xs transition-quiet hover:bg-ink/[0.05] hover:text-ink pointer-coarse:h-11"
+        className="tabular inline-flex h-8 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-md border border-line px-2 font-mono text-ink-muted text-xs transition-quiet hover:bg-hover hover:text-ink pointer-coarse:h-11"
       >
         {speedLabel(c.speed)}
       </button>
@@ -730,7 +861,7 @@ function Controls({
         data-hood-controls={placement}
         className="m-0 grid w-full min-w-0 grid-cols-[1fr_auto_1fr] items-center gap-x-3 border-0 p-0"
       >
-        <div className="min-w-0 justify-self-start">{counter}</div>
+        <div className="min-w-0 justify-self-start">{lead}</div>
         {transport}
         <div className="flex min-w-0 justify-self-end">{speed}</div>
       </fieldset>
@@ -742,7 +873,7 @@ function Controls({
       data-hood-controls={placement}
       className="m-0 flex w-full min-w-0 items-center gap-x-3 border-0 p-0"
     >
-      <div className="mr-auto min-w-0">{counter}</div>
+      <div className="mr-auto min-w-0">{lead}</div>
       {placement === "right-before-speed" ? (
         <>
           {transport}
@@ -753,6 +884,13 @@ function Controls({
         <>
           {speed}
           {divider}
+          {/* After the speed, the stage control sits between it and the run's controls. */}
+          {stageControl ? (
+            <>
+              <StageButton controls={c} system={system} />
+              {divider}
+            </>
+          ) : null}
           {transport}
         </>
       )}
@@ -787,7 +925,7 @@ function StageButton({
         aria-keyshortcuts={KEYS.stage.aria}
         data-hood-stage-control={c.stageMoving ? "moving" : ended ? "ended" : "paused"}
         onClick={c.onStage}
-        className="relative inline-grid size-10 shrink-0 cursor-pointer place-items-center rounded-full text-ink-muted transition-quiet hover:bg-ink/[0.05] hover:text-ink pointer-coarse:size-11"
+        className="relative inline-grid size-10 shrink-0 cursor-pointer place-items-center rounded-full text-ink-muted transition-quiet hover:bg-hover hover:text-ink pointer-coarse:size-11"
       >
         <svg
           aria-hidden="true"

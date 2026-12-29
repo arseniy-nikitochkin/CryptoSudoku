@@ -22,6 +22,7 @@ import {
   stagger,
   wire,
 } from "../../draw/geometry.ts";
+import { Part } from "../../draw/hints.tsx";
 import { textWidth } from "../../draw/measure.ts";
 import {
   Board,
@@ -39,9 +40,34 @@ import {
 } from "../../draw/svg.tsx";
 import type { DrawingProps } from "../../model.ts";
 import { evaluate, type Groth16Data, hex, type WitnessGroup } from "./math.ts";
-import { describe } from "./words.ts";
+import {
+  constraintsHints,
+  describe,
+  pairingHints,
+  polynomialsHints,
+  proofHints,
+  vkxHints,
+  WITNESS_HINT,
+  witnessHints,
+} from "./words.ts";
 
 type G = DrawingProps<Groth16Data>;
+
+/** A box around an eyebrow's text, for pointing at it: its letters are small and thin. */
+function eyebrowHit(
+  x: number,
+  y: number,
+  text: string,
+  size: number,
+): { x: number; y: number; width: number; height: number } {
+  const width = text.length * 0.08 * size + textWidth(text.toUpperCase(), size);
+  return { x: x - 2, y: y - size - 2, width: width + 4, height: size + 6 };
+}
+
+/** A wide, unseen stroke along a thin line, so the line is easy to point at. */
+function HitLine({ d }: { d: string }) {
+  return <path d={d} fill="none" stroke="transparent" strokeWidth={10} strokeLinecap="round" />;
+}
 
 // ---------------------------------------------------------------- witness
 
@@ -120,6 +146,9 @@ export function WitnessDrawing({ ctx, frame }: G) {
   }
 
   const tick = 430 / total;
+  const legendSize = useTextSize(10.5);
+  const eyebrowSize = useTextSize(9.5);
+  const gridEyebrow = `Witness z · ${d.witness.length} values`;
   const wires = cellSlots.map((w, k) => {
     const i = w.cell ?? 0;
     const from: Pt = [
@@ -151,36 +180,50 @@ export function WitnessDrawing({ ctx, frame }: G) {
       </g>
     );
   });
+  const legend = span(p, 0.04, 0.2);
   const boardNode = (
     <g>
-      <Eyebrow x={boardX} y={28}>
-        Solution
-      </Eyebrow>
-      <Board
-        x={boardX}
-        y={boardY}
-        size={boardSize}
-        cells={solution}
-        givens={givens}
-        valueClass={tone.fill}
-        wash={wash}
-        ring={ring}
-      />
+      <Part hint="solution" hit={{ x: boardX, y: boardY, width: boardSize, height: boardSize }}>
+        <Eyebrow x={boardX} y={28}>
+          Solution
+        </Eyebrow>
+        <Board
+          x={boardX}
+          y={boardY}
+          size={boardSize}
+          cells={solution}
+          givens={givens}
+          valueClass={tone.fill}
+          wash={wash}
+          ring={ring}
+        />
+      </Part>
       {/* Legend. */}
-      <g opacity={n2(span(p, 0.04, 0.2))}>
+      <g opacity={n2(legend)}>
         {(
           [
-            ["fill-ink stroke-ink", "The constant 1"],
-            ["fill-surface stroke-ink-faint", "Public: givens, wallet"],
-            [`${tone.soft} ${tone.stroke}`, "Private: the cells"],
-            ["fill-sunken stroke-line-strong", "Computed from them"],
+            ["fill-ink stroke-ink", "The constant 1", "one"],
+            ["fill-surface stroke-ink-faint", "Public: givens, wallet", "public"],
+            [`${tone.soft} ${tone.stroke}`, "Private: the cells", "cell"],
+            ["fill-sunken stroke-line-strong", "Computed from them", "range"],
           ] as const
-        ).map(([cls, words], k) => (
+        ).map(([cls, words, group], k) => (
           <g key={words} transform={`translate(${boardX} ${194 + k * 16})`}>
-            <rect width={10} height={10} rx={2.5} strokeWidth={0.8} className={cls} />
-            <Label x={16} y={9} size={10.5}>
-              {words}
-            </Label>
+            <Part
+              hint={WITNESS_HINT[group]}
+              shown={legend > 0}
+              hit={{
+                x: -2,
+                y: -2,
+                width: 20 + textWidth(words, legendSize),
+                height: Math.max(14, legendSize + 3),
+              }}
+            >
+              <rect width={10} height={10} rx={2.5} strokeWidth={0.8} className={cls} />
+              <Label x={16} y={9} size={10.5}>
+                {words}
+              </Label>
+            </Part>
           </g>
         ))}
       </g>
@@ -188,9 +231,11 @@ export function WitnessDrawing({ ctx, frame }: G) {
   );
   const gridNode = (
     <g>
-      <Eyebrow x={GRID_X} y={24}>
-        {`Witness z · ${d.witness.length} values`}
-      </Eyebrow>
+      <Part hint="witness" hit={eyebrowHit(GRID_X, 24, gridEyebrow, eyebrowSize)}>
+        <Eyebrow x={GRID_X} y={24}>
+          {gridEyebrow}
+        </Eyebrow>
+      </Part>
       {d.witness.map((w) => {
         const [x, y] = slotXY(w.index);
         let shown = 0;
@@ -203,7 +248,7 @@ export function WitnessDrawing({ ctx, frame }: G) {
         const text = w.group === "cell" ? tone.fill : SLOT_TEXT[w.group];
         const hollow = shown <= 0;
         return (
-          <g key={w.index}>
+          <Part key={w.index} hint={WITNESS_HINT[w.group]} shown={!hollow || stopped}>
             <rect
               x={x + 0.5}
               y={y + 0.5}
@@ -230,7 +275,7 @@ export function WitnessDrawing({ ctx, frame }: G) {
                 {slotText(w.group, w.label, w.value)}
               </Label>
             ) : null}
-          </g>
+          </Part>
         );
       })}
     </g>
@@ -238,57 +283,75 @@ export function WitnessDrawing({ ctx, frame }: G) {
   const stripNode = (
     <g>
       {/* Constraints checked as the values are computed. */}
-      {d.rows.map((r) => {
-        const lit = r.index < done;
-        const bad = stopped && r.index === broken;
-        return (
-          <rect
-            key={r.index}
-            x={n2(25 + r.index * tick)}
-            y={bad ? 254 : 258}
-            width={n2(Math.max(1, tick - 0.9))}
-            height={bad ? 18 : 10}
-            rx={0.8}
-            className={bad ? "fill-danger" : lit ? tone.fill : "fill-line"}
-            opacity={lit || bad ? 1 : 0.9}
-          />
-        );
-      })}
-      {stopped && brokenRow ? (
-        narrow ? (
-          <>
-            <Label x={25} y={290} size={11} className="fill-danger">
-              {`Stops at constraint ${broken + 1} of ${total}, ${brokenRow.where}:`}
-            </Label>
-            <Label x={25} y={308} size={11} className="fill-danger" mono>
-              {`${brokenRow.numeric}, not ${brokenRow.c}`}
-            </Label>
-          </>
-        ) : (
-          <Label x={25} y={290} size={11} className="fill-danger">
-            {`Stops at constraint ${broken + 1} of ${total}, ${brokenRow.where}: ${brokenRow.numeric}, not ${brokenRow.c}`}
+      <Part hint="checks" hit={{ x: 22, y: 250, width: 436, height: 26 }}>
+        {d.rows.map((r) => {
+          const lit = r.index < done;
+          const bad = stopped && r.index === broken;
+          const x = 25 + r.index * tick;
+          const rect = (
+            <rect
+              key={r.index}
+              x={n2(x)}
+              y={bad ? 254 : 258}
+              width={n2(Math.max(1, tick - 0.9))}
+              height={bad ? 18 : 10}
+              rx={0.8}
+              className={bad ? "fill-danger" : lit ? tone.fill : "fill-line"}
+              opacity={lit || bad ? 1 : 0.9}
+            />
+          );
+          return bad ? (
+            <Part
+              key={r.index}
+              hint="broken"
+              hit={{ x: x + tick / 2 - 6, y: 250, width: 12, height: 26 }}
+            >
+              {rect}
+            </Part>
+          ) : (
+            rect
+          );
+        })}
+        {stopped && brokenRow ? null : (
+          <Label x={25} y={290} size={10.5} className="fill-ink-faint" opacity={span(p, 0.5, 0.6)}>
+            {narrow
+              ? `Each value checked · ${done} of ${total}`
+              : `Each computed value checked against its constraint · ${done} of ${total}`}
           </Label>
-        )
-      ) : (
-        <Label x={25} y={290} size={10.5} className="fill-ink-faint" opacity={span(p, 0.5, 0.6)}>
-          {narrow
-            ? `Each value checked · ${done} of ${total}`
-            : `Each computed value checked against its constraint · ${done} of ${total}`}
-        </Label>
-      )}
+        )}
+      </Part>
+      {stopped && brokenRow ? (
+        <Part hint="broken">
+          {narrow ? (
+            <>
+              <Label x={25} y={290} size={11} className="fill-danger">
+                {`Stops at constraint ${broken + 1} of ${total}, ${brokenRow.where}:`}
+              </Label>
+              <Label x={25} y={308} size={11} className="fill-danger" mono>
+                {`${brokenRow.numeric}, not ${brokenRow.c}`}
+              </Label>
+            </>
+          ) : (
+            <Label x={25} y={290} size={11} className="fill-danger">
+              {`Stops at constraint ${broken + 1} of ${total}, ${brokenRow.where}: ${brokenRow.numeric}, not ${brokenRow.c}`}
+            </Label>
+          )}
+        </Part>
+      ) : null}
     </g>
   );
   return (
     <HoodSvg
       title="Witness"
       desc={describe.witness(ctx)}
+      hints={witnessHints(ctx, stopped)}
       panels={[
         { key: "board", box: [12, 14, 214, 262], node: boardNode, maxScale: 1.25 },
         { key: "witness", box: [244, 10, 470, 244], node: gridNode, maxScale: 1.45 },
         { key: "strip", box: [16, 248, 464, stopped ? 314 : 296], node: stripNode },
       ]}
     >
-      {wires}
+      <Part tags={["cell"]}>{wires}</Part>
       {boardNode}
       {gridNode}
       {stripNode}
@@ -361,6 +424,9 @@ function layoutMarks(
   return out.map(({ key, tick: t, x, label }) => ({ key, tick: t, x, label }));
 }
 
+/** The narrowest box, in view-box units, a group of the constraint strip responds in. */
+const SECTION_HIT = 6;
+
 export function ConstraintsDrawing({ ctx, frame }: G) {
   const p = frame.progress;
   const markSize = useTextSize(10);
@@ -378,13 +444,21 @@ export function ConstraintsDrawing({ ctx, frame }: G) {
       ]
     : [];
   const recent = d.rows.slice(Math.max(0, done - 5), Math.max(0, done - 1));
+  const eyebrowSize = useTextSize(9.5);
+  const eyebrow = `Constraint ${Math.max(1, done)} of ${total}${current ? ` · ${current.where}` : ""}`;
   return (
-    <HoodSvg title="Rank-1 constraints" desc={describe.constraints(ctx)}>
-      <Eyebrow x={36} y={26}>
-        {`Constraint ${Math.max(1, done)} of ${total}${current ? ` · ${current.where}` : ""}`}
-      </Eyebrow>
+    <HoodSvg
+      title="Rank-1 constraints"
+      desc={describe.constraints(ctx)}
+      hints={constraintsHints(ctx)}
+    >
+      <Part hint="current" hit={eyebrowHit(36, 26, eyebrow, eyebrowSize)}>
+        <Eyebrow x={36} y={26}>
+          {eyebrow}
+        </Eyebrow>
+      </Part>
       {boxes.map((b, k) => (
-        <g key={b.label}>
+        <Part key={b.label} hint={b.label}>
           <rect
             x={b.x}
             y={38}
@@ -407,63 +481,89 @@ export function ConstraintsDrawing({ ctx, frame }: G) {
           >
             {valueText(b.value)}
           </text>
-        </g>
+        </Part>
       ))}
-      <Label x={168} y={70} size={18} anchor="middle" className="fill-ink-faint" mono>
-        ·
-      </Label>
-      <Label x={308} y={70} size={16} anchor="middle" className="fill-ink-faint" mono>
-        =
-      </Label>
+      <Part tags={["a", "b", "c"]}>
+        <Label x={168} y={70} size={18} anchor="middle" className="fill-ink-faint" mono>
+          ·
+        </Label>
+        <Label x={308} y={70} size={16} anchor="middle" className="fill-ink-faint" mono>
+          =
+        </Label>
+      </Part>
       {current ? (
         <>
-          <Label x={240} y={110} size={12} anchor="middle" className="fill-ink-muted" mono>
-            {clipText(current.symbolic, 52)}
-          </Label>
-          <CheckMark
-            x={452}
-            y={63}
-            s={14}
-            t={done > 0 ? 1 : 0}
-            className={current.ok ? "stroke-success" : "stroke-danger"}
-          />
+          <Part hint="current">
+            <Label x={240} y={110} size={12} anchor="middle" className="fill-ink-muted" mono>
+              {clipText(current.symbolic, 52)}
+            </Label>
+          </Part>
+          <Part hint="current" shown={done > 0} hit={{ x: 440, y: 51, width: 24, height: 24 }}>
+            <CheckMark
+              x={452}
+              y={63}
+              s={14}
+              t={done > 0 ? 1 : 0}
+              className={current.ok ? "stroke-success" : "stroke-danger"}
+            />
+          </Part>
         </>
       ) : null}
 
       {/* The last few constraints, as a ledger. */}
-      {recent.map((r, k) => {
-        const y = 140 + k * 19;
-        const age = recent.length - 1 - k;
-        return (
-          <g key={r.index} opacity={n2(1 - age * 0.2)}>
-            <Label x={36} y={y} size={10.5} className="fill-ink-faint" mono>
-              {String(r.index + 1).padStart(3, "0")}
-            </Label>
-            <Label x={70} y={y} size={10.5} className="fill-ink-faint">
-              {r.where}
-            </Label>
-            <Label x={150} y={y} size={11} className="fill-ink" mono>
-              {clipText(r.numeric, 36)}
-            </Label>
-            <CheckMark x={448} y={y - 4} s={9} t={1} className="stroke-success" />
-          </g>
-        );
-      })}
+      <Part
+        hint="ledger"
+        shown={recent.length > 0}
+        hit={{ x: 30, y: 127, width: 428, height: recent.length * 19 + 2 }}
+      >
+        {recent.map((r, k) => {
+          const y = 140 + k * 19;
+          const age = recent.length - 1 - k;
+          return (
+            <g key={r.index} opacity={n2(1 - age * 0.2)}>
+              <Label x={36} y={y} size={10.5} className="fill-ink-faint" mono>
+                {String(r.index + 1).padStart(3, "0")}
+              </Label>
+              <Label x={70} y={y} size={10.5} className="fill-ink-faint">
+                {r.where}
+              </Label>
+              <Label x={150} y={y} size={11} className="fill-ink" mono>
+                {clipText(r.numeric, 36)}
+              </Label>
+              <CheckMark x={448} y={y - 4} s={9} t={1} className="stroke-success" />
+            </g>
+          );
+        })}
+      </Part>
 
       {/* Every constraint, by group. */}
-      {d.rows.map((r) => (
-        <rect
-          key={r.index}
-          x={n2(25 + r.index * tick)}
-          y={r.index === done - 1 ? 228 : 232}
-          width={n2(Math.max(1, tick - 0.9))}
-          height={r.index === done - 1 ? 22 : 14}
-          rx={0.8}
-          className={r.index < done ? tone.fill : "fill-line"}
-        />
+      {d.sections.map((sec) => (
+        <Part
+          key={sec.group}
+          hint={sec.group}
+          hit={{
+            x: 25 + sec.start * tick,
+            y: 226,
+            width: Math.max(SECTION_HIT, sec.count * tick),
+            height: 26,
+          }}
+        >
+          {d.rows.slice(sec.start, sec.start + sec.count).map((r) => (
+            <rect
+              key={r.index}
+              x={n2(25 + r.index * tick)}
+              y={r.index === done - 1 ? 228 : 232}
+              width={n2(Math.max(1, tick - 0.9))}
+              height={r.index === done - 1 ? 22 : 14}
+              rx={0.8}
+              className={r.index < done ? tone.fill : "fill-line"}
+            />
+          ))}
+        </Part>
       ))}
       {sectionMarks(d.sections, tick, markSize).map((m) => (
-        <g key={m.key}>
+        // The givens' mark is also the wallet's: "Givens, wallet".
+        <Part key={m.key} hint={m.key} tags={m.key === "given" ? ["wallet"] : undefined}>
           <path
             d={`M${n2(m.tick)} 254V${262 + m.line * (markSize + 4)}`}
             strokeWidth={0.8}
@@ -472,19 +572,21 @@ export function ConstraintsDrawing({ ctx, frame }: G) {
           <Label x={m.x} y={274 + m.line * (markSize + 4)} size={10} className="fill-ink-faint">
             {m.label}
           </Label>
-        </g>
+        </Part>
       ))}
-      <Label
-        x={455}
-        y={292}
-        size={10}
-        anchor="end"
-        className="fill-ink-faint"
-        opacity={span(p, 0.9, 1)}
-        minor
-      >
-        {`${total} of ${total} hold`}
-      </Label>
+      <Part>
+        <Label
+          x={455}
+          y={292}
+          size={10}
+          anchor="end"
+          className="fill-ink-faint"
+          opacity={span(p, 0.9, 1)}
+          minor
+        >
+          {`${total} of ${total} hold`}
+        </Label>
+      </Part>
     </HoodSvg>
   );
 }
@@ -539,28 +641,53 @@ export function PolynomialsDrawing({ ctx, frame }: G) {
   const ht = span(p, 0.82, 0.97);
   const names = ["A", "B", "C"] as const;
   const values = [q.a, q.b, q.c];
+  const eyebrowSize = useTextSize(9.5);
+  const eyebrow = `${q.xs.length} constraints, one point each`;
+  const footSize = useTextSize(10);
+  const zPath = smoothPath(
+    Z.map(([x, v]) => [px(x), zy(v)] as Pt),
+    1,
+  );
+  const pPath = smoothPath(
+    P.map(([x, v]) => [px(x), by(v)] as Pt),
+    1,
+  );
+  const hPath = smoothPath(
+    hz.map(([x, v]) => [px(x), by(v)] as Pt),
+    1,
+  );
   return (
-    <HoodSvg title="Polynomials and the quotient h" desc={describe.polynomials(ctx)}>
-      <Eyebrow x={16} y={14}>
-        {`${q.xs.length} constraints, one point each`}
-      </Eyebrow>
-      {/* Each constraint's point, through every lane and down to the axis below. */}
-      {q.xs.map((x) => (
-        <path
-          key={`g${x}`}
-          d={`M${n2(px(x))} ${(laneY[0] ?? 0) - laneH - 4}V${mid}`}
-          strokeWidth={0.6}
-          strokeDasharray="1 3"
-          opacity={n2(dots)}
-          className="stroke-line-strong"
-        />
-      ))}
+    <HoodSvg
+      title="Polynomials and the quotient h"
+      desc={describe.polynomials(ctx)}
+      hints={polynomialsHints(ctx)}
+    >
+      <Part hint="guides" hit={eyebrowHit(16, 14, eyebrow, eyebrowSize)}>
+        <Eyebrow x={16} y={14}>
+          {eyebrow}
+        </Eyebrow>
+        {/* Each constraint's point, through every lane and down to the axis below. */}
+        {q.xs.map((x) => (
+          <path
+            key={`g${x}`}
+            d={`M${n2(px(x))} ${(laneY[0] ?? 0) - laneH - 4}V${mid}`}
+            strokeWidth={0.6}
+            strokeDasharray="1 3"
+            opacity={n2(dots)}
+            className="stroke-line-strong"
+          />
+        ))}
+      </Part>
       {curves.map((c, k) => {
         const ly = lanes[k] ?? ((v: number) => v);
         const y0 = laneY[k] ?? 0;
         const abc = stagger(p, k, 3, 0.14, 0.42, 0.5);
         return (
-          <g key={names[k]}>
+          <Part
+            key={names[k]}
+            hint={names[k]}
+            hit={{ x: 12, y: y0 - laneH - 4, width: 444, height: laneH * 2 + 8 }}
+          >
             <path d={`M64 ${y0}H452`} strokeWidth={0.8} className="stroke-line" />
             <Label x={16} y={y0 + 4} size={11} className="fill-ink-muted" mono>
               {`${names[k]}(x)`}
@@ -586,89 +713,92 @@ export function PolynomialsDrawing({ ctx, frame }: G) {
                 className={k === 0 ? tone.fill : "fill-ink-muted"}
               />
             ))}
-          </g>
+          </Part>
         );
       })}
 
       {/* A·B − C, zero at every constraint, and h·Z over it. */}
       <path d={`M64 ${mid}H452`} strokeWidth={0.8} className="stroke-line-strong" />
-      {q.xs.map((x) => (
-        <g key={x}>
+      <Part tags={["zeros", "guides"]}>
+        {q.xs.map((x) => (
+          <g key={x}>
+            <path
+              d={`M${n2(px(x))} ${mid - 3}V${mid + 3}`}
+              strokeWidth={0.8}
+              className="stroke-ink-faint"
+            />
+            <Label x={px(x)} y={mid + 16} size={10} anchor="middle" className="fill-ink-faint" mono>
+              {String(x)}
+            </Label>
+          </g>
+        ))}
+      </Part>
+      <Part hint="Z" shown={zt > 0}>
+        {zt > 0 ? <HitLine d={zPath} /> : null}
+        <DrawPath d={zPath} t={zt} strokeWidth={1} className="stroke-ink-faint" />
+        <Label x={zX} y={bottom.y0 - 6} size={11} className="fill-ink-faint" opacity={zt} mono>
+          Z(x)
+        </Label>
+      </Part>
+      <Part hint="P" shown={pt > 0}>
+        {pt > 0 ? <HitLine d={pPath} /> : null}
+        <DrawPath d={pPath} t={pt} strokeWidth={1.8} className={tone.stroke} />
+        <Label x={16} y={bottom.y0 - 6} size={11} className="fill-ink" opacity={pt} mono>
+          A·B − C
+        </Label>
+      </Part>
+      <Part hint="h" shown={ht > 0}>
+        <g opacity={n2(ht)}>
           <path
-            d={`M${n2(px(x))} ${mid - 3}V${mid + 3}`}
-            strokeWidth={0.8}
-            className="stroke-ink-faint"
+            d={hPath}
+            fill="none"
+            strokeWidth={1.2}
+            strokeDasharray="2 4"
+            className="stroke-ink"
           />
-          <Label x={px(x)} y={mid + 16} size={10} anchor="middle" className="fill-ink-faint" mono>
-            {String(x)}
+        </g>
+        <Label
+          x={452}
+          y={bottom.y0 - 6}
+          size={11}
+          anchor="end"
+          className="fill-ink"
+          opacity={ht}
+          mono
+        >
+          {`= h·Z, deg h = ${q.H.length - 1}`}
+        </Label>
+      </Part>
+      <Part hint="zeros" shown={span(p, 0.6, 0.7) > 0}>
+        {q.xs.map((x) => (
+          <g key={`z${x}`}>
+            {span(p, 0.6, 0.7) > 0 ? (
+              <circle cx={n2(px(x))} cy={mid} r={7} fill="transparent" />
+            ) : null}
+            <circle
+              cx={n2(px(x))}
+              cy={mid}
+              r={3}
+              opacity={n2(span(p, 0.6, 0.7))}
+              className={`${tone.fill} hood-pulse`}
+            />
+          </g>
+        ))}
+      </Part>
+      <Part
+        hint="note"
+        shown={span(p, 0.5, 0.6) > 0}
+        hit={{ x: 12, y: 297 - noteLine - footSize, width: 380, height: noteLine + footSize + 4 }}
+      >
+        <g opacity={n2(span(p, 0.5, 0.6))}>
+          <Label x={16} y={297 - noteLine} size={10} className="fill-ink-faint">
+            Drawn over the real numbers, height compressed.
+          </Label>
+          <Label x={16} y={297} size={10} className="fill-ink-faint">
+            A prover uses every constraint, over BLS12-381's scalar field.
           </Label>
         </g>
-      ))}
-      <DrawPath
-        d={smoothPath(
-          Z.map(([x, v]) => [px(x), zy(v)] as Pt),
-          1,
-        )}
-        t={zt}
-        strokeWidth={1}
-        className="stroke-ink-faint"
-      />
-      <DrawPath
-        d={smoothPath(
-          P.map(([x, v]) => [px(x), by(v)] as Pt),
-          1,
-        )}
-        t={pt}
-        strokeWidth={1.8}
-        className={tone.stroke}
-      />
-      <g opacity={n2(ht)}>
-        <path
-          d={smoothPath(
-            hz.map(([x, v]) => [px(x), by(v)] as Pt),
-            1,
-          )}
-          fill="none"
-          strokeWidth={1.2}
-          strokeDasharray="2 4"
-          className="stroke-ink"
-        />
-      </g>
-      {q.xs.map((x) => (
-        <circle
-          key={`z${x}`}
-          cx={n2(px(x))}
-          cy={mid}
-          r={3}
-          opacity={n2(span(p, 0.6, 0.7))}
-          className={`${tone.fill} hood-pulse`}
-        />
-      ))}
-      <Label x={16} y={bottom.y0 - 6} size={11} className="fill-ink" opacity={pt} mono>
-        A·B − C
-      </Label>
-      <Label x={zX} y={bottom.y0 - 6} size={11} className="fill-ink-faint" opacity={zt} mono>
-        Z(x)
-      </Label>
-      <Label
-        x={452}
-        y={bottom.y0 - 6}
-        size={11}
-        anchor="end"
-        className="fill-ink"
-        opacity={ht}
-        mono
-      >
-        {`= h·Z, deg h = ${q.H.length - 1}`}
-      </Label>
-      <g opacity={n2(span(p, 0.5, 0.6))}>
-        <Label x={16} y={297 - noteLine} size={10} className="fill-ink-faint">
-          Drawn over the real numbers, height compressed.
-        </Label>
-        <Label x={16} y={297} size={10} className="fill-ink-faint">
-          A prover uses every constraint, over BLS12-381's scalar field.
-        </Label>
-      </g>
+      </Part>
     </HoodSvg>
   );
 }
@@ -704,11 +834,11 @@ export function ProofDrawing({ ctx, frame }: G) {
   const yB = lerp(-2.4, 2.8, dr.bt);
   const travel = (from: number, to: number, a: number, b: number) =>
     lerp(from, to, easeInOut(span(p, a, b)));
-  const A = curvePoint(G1_BOX, 3, travel(gy, yA, 0.18, 0.44));
-  const Aplain = curvePoint(G1_BOX, 3, yA - 0.9);
+  const A = curvePoint(G1_BOX, 4, travel(gy, yA, 0.18, 0.44));
+  const Aplain = curvePoint(G1_BOX, 4, yA - 0.9);
   const B = curvePoint(G2_BOX, 1.4, travel(gy, yB, 0.24, 0.5), 0.12);
   const Bplain = curvePoint(G2_BOX, 1.4, yB - 0.8, 0.12);
-  const C = curvePoint(G1_BOX, 3, travel(gy, yC, 0.44, 0.6));
+  const C = curvePoint(G1_BOX, 4, travel(gy, yC, 0.44, 0.6));
   const blind = span(p, 0.32, 0.46);
   const pack = span(p, 0.62, 0.82);
   const strips = span(p, 0.6, 0.7);
@@ -740,95 +870,120 @@ export function ProofDrawing({ ctx, frame }: G) {
   });
   const point = (pt: Pt, label: string, shown: number, ghost?: Pt) =>
     shown > 0 ? (
-      <g opacity={n2(shown)}>
-        {ghost && blind > 0 ? (
-          <>
-            <circle
-              cx={n2(ghost[0])}
-              cy={n2(ghost[1])}
-              r={4}
-              strokeWidth={1}
-              strokeDasharray="2 2"
-              className="fill-none stroke-ink-faint"
-              opacity={n2(blind)}
-            />
-            <path
-              d={linePath([ghost, pt])}
-              strokeWidth={1}
-              strokeDasharray="2 3"
-              className="stroke-ink-faint"
-              opacity={n2(blind)}
-            />
-          </>
-        ) : null}
-        <circle cx={n2(pt[0])} cy={n2(pt[1])} r={5.5} className={tone.fill} />
-        <Label x={pt[0] + 9} y={pt[1] - 7} size={13} className="fill-ink font-medium" mono>
-          {label}
-        </Label>
-      </g>
+      <Part hint={label} hit={{ x: pt[0] - 10, y: pt[1] - 10, width: 20, height: 20 }}>
+        <g opacity={n2(shown)}>
+          {ghost && blind > 0 ? (
+            <>
+              <circle
+                cx={n2(ghost[0])}
+                cy={n2(ghost[1])}
+                r={4}
+                strokeWidth={1}
+                strokeDasharray="2 2"
+                className="fill-none stroke-ink-faint"
+                opacity={n2(blind)}
+              />
+              <path
+                d={linePath([ghost, pt])}
+                strokeWidth={1}
+                strokeDasharray="2 3"
+                className="stroke-ink-faint"
+                opacity={n2(blind)}
+              />
+            </>
+          ) : null}
+          <circle cx={n2(pt[0])} cy={n2(pt[1])} r={5.5} className={tone.fill} />
+          <Label x={pt[0] + 9} y={pt[1] - 7} size={13} className="fill-ink font-medium" mono>
+            {label}
+          </Label>
+        </g>
+      </Part>
     ) : null;
-  const G = curvePoint(G1_BOX, 3, gy);
+  const G = curvePoint(G1_BOX, 4, gy);
+  const eyebrowSize = useTextSize(9.5);
+  const g1Eyebrow = "G1 · y² = x³ + 4";
+  const g2Eyebrow = narrow ? "G2" : "G2 · over a field extension";
+  const g1Path = curvePath(G1_BOX, 4);
+  const g2Path = curvePath(G2_BOX, 1.4, 0.12);
   return (
-    <HoodSvg title="Three curve points" desc={describe.proof(ctx)}>
-      <Eyebrow x={G1_BOX.x0} y={28}>
-        G1 · y² = x³ + 3
-      </Eyebrow>
-      <Eyebrow x={G2_BOX.x0} y={28}>
-        {narrow ? "G2" : "G2 · over a field extension"}
-      </Eyebrow>
-      <path
-        d={curvePath(G1_BOX, 3)}
-        fill="none"
-        pathLength={1}
-        strokeDasharray="1 1"
-        strokeDashoffset={n2(1 - curves)}
-        strokeWidth={1.2}
-        className="stroke-line-strong"
-      />
-      <path
-        d={curvePath(G2_BOX, 1.4, 0.12)}
-        fill="none"
-        pathLength={1}
-        strokeDasharray="1 1"
-        strokeDashoffset={n2(1 - curves)}
-        strokeWidth={1.2}
-        className="stroke-line-strong"
-      />
-      <g opacity={n2(span(p, 0.12, 0.2))}>
-        <circle cx={n2(G[0])} cy={n2(G[1])} r={3} className="fill-ink-faint" />
-        <Label x={G[0] + 7} y={G[1] + 4} size={10.5} className="fill-ink-faint" mono>
-          G
-        </Label>
-      </g>
+    <HoodSvg title="Three curve points" desc={describe.proof(ctx)} hints={proofHints()}>
+      <Part hint="g1" shown={curves > 0} hit={eyebrowHit(G1_BOX.x0, 28, g1Eyebrow, eyebrowSize)}>
+        <Eyebrow x={G1_BOX.x0} y={28}>
+          {g1Eyebrow}
+        </Eyebrow>
+        {curves > 0 ? <HitLine d={g1Path} /> : null}
+        <path
+          d={g1Path}
+          fill="none"
+          pathLength={1}
+          strokeDasharray="1 1"
+          strokeDashoffset={n2(1 - curves)}
+          strokeWidth={1.2}
+          className="stroke-line-strong"
+        />
+      </Part>
+      <Part hint="g2" shown={curves > 0} hit={eyebrowHit(G2_BOX.x0, 28, g2Eyebrow, eyebrowSize)}>
+        <Eyebrow x={G2_BOX.x0} y={28}>
+          {g2Eyebrow}
+        </Eyebrow>
+        {curves > 0 ? <HitLine d={g2Path} /> : null}
+        <path
+          d={g2Path}
+          fill="none"
+          pathLength={1}
+          strokeDasharray="1 1"
+          strokeDashoffset={n2(1 - curves)}
+          strokeWidth={1.2}
+          className="stroke-line-strong"
+        />
+      </Part>
+      <Part
+        hint="gen"
+        shown={span(p, 0.12, 0.2) > 0}
+        hit={{ x: G[0] - 8, y: G[1] - 8, width: 28, height: 16 }}
+      >
+        <g opacity={n2(span(p, 0.12, 0.2))}>
+          <circle cx={n2(G[0])} cy={n2(G[1])} r={3} className="fill-ink-faint" />
+          <Label x={G[0] + 7} y={G[1] + 4} size={10.5} className="fill-ink-faint" mono>
+            G
+          </Label>
+        </g>
+      </Part>
       {point(A, "A", span(p, 0.18, 0.22), Aplain)}
       {point(B, "B", span(p, 0.24, 0.28), Bplain)}
       {point(C, "C", span(p, 0.44, 0.48))}
       <g opacity={n2(blind)}>
-        <Chip
-          x={G1_BOX.x0}
-          y={196}
-          w={118}
-          h={20}
-          fontSize={10}
-          box="fill-surface stroke-line-strong"
-          text="fill-ink-muted"
-        >
-          {`r = 0x${dr.r}…`}
-        </Chip>
-        <Chip
-          x={G1_BOX.x0 + (narrow ? 160 : 128)}
-          y={196}
-          w={118}
-          h={20}
-          fontSize={10}
-          box="fill-surface stroke-line-strong"
-          text="fill-ink-muted"
-        >
-          {`s = 0x${dr.s}…`}
-        </Chip>
-        <Label x={G1_BOX.x0 + 258} y={210} size={10} className="fill-ink-faint" minor>
-          Blinding, fresh for every proof
-        </Label>
+        <Part hint="r" shown={blind > 0}>
+          <Chip
+            x={G1_BOX.x0}
+            y={196}
+            w={118}
+            h={20}
+            fontSize={10}
+            box="fill-surface stroke-line-strong"
+            text="fill-ink-muted"
+          >
+            {`r = 0x${dr.r}…`}
+          </Chip>
+        </Part>
+        <Part hint="s" shown={blind > 0}>
+          <Chip
+            x={G1_BOX.x0 + (narrow ? 160 : 128)}
+            y={196}
+            w={118}
+            h={20}
+            fontSize={10}
+            box="fill-surface stroke-line-strong"
+            text="fill-ink-muted"
+          >
+            {`s = 0x${dr.s}…`}
+          </Chip>
+        </Part>
+        <Part tags={["r", "s"]}>
+          <Label x={G1_BOX.x0 + 258} y={210} size={10} className="fill-ink-faint" minor>
+            Blinding, fresh for every proof
+          </Label>
+        </Part>
       </g>
 
       {/* The proof's bytes, uncompressed and compressed. */}
@@ -836,7 +991,7 @@ export function ProofDrawing({ ctx, frame }: G) {
         {parts.map((s, i) => {
           const x = big[i] ?? sx;
           return (
-            <g key={s.name}>
+            <Part key={s.name} hint="full" tags={[s.name]} shown={strips > 0}>
               <rect
                 x={x + 0.5}
                 y={234}
@@ -862,41 +1017,52 @@ export function ProofDrawing({ ctx, frame }: G) {
               >
                 {`${s.name} · ${s.big} B`}
               </Label>
-            </g>
+            </Part>
           );
         })}
-        <Label x={sx + PROOF_BYTES * k + 8} y={248} size={11} className="fill-ink" mono>
-          {`${PROOF_BYTES} B`}
-        </Label>
+        <Part hint="full" shown={strips > 0}>
+          <Label x={sx + PROOF_BYTES * k + 8} y={248} size={11} className="fill-ink" mono>
+            {`${PROOF_BYTES} B`}
+          </Label>
+        </Part>
         {parts.map((s, i) => {
           const x = small[i] ?? sx;
           return (
-            <g key={`c${s.name}`} opacity={n2(span(p, 0.82, 0.95))}>
-              <rect
-                x={x + 0.5}
-                y={262}
-                width={s.small * k - 1}
-                height={16}
-                rx={3}
-                strokeWidth={1}
-                className={`fill-none ${tone.stroke}`}
-              />
-              <Label x={x + 5} y={274} size={9.5} className="fill-ink-muted" mono>
-                {`${s.small} B`}
-              </Label>
-            </g>
+            <Part
+              key={`c${s.name}`}
+              hint="compressed"
+              tags={[s.name]}
+              shown={span(p, 0.82, 0.95) > 0}
+            >
+              <g opacity={n2(span(p, 0.82, 0.95))}>
+                <rect
+                  x={x + 0.5}
+                  y={262}
+                  width={s.small * k - 1}
+                  height={16}
+                  rx={3}
+                  strokeWidth={1}
+                  className={`fill-none ${tone.stroke}`}
+                />
+                <Label x={x + 5} y={274} size={9.5} className="fill-ink-muted" mono>
+                  {`${s.small} B`}
+                </Label>
+              </g>
+            </Part>
           );
         })}
-        <Label
-          x={sx + (PROOF_BYTES / 2) * k + 8}
-          y={274}
-          size={11}
-          className="fill-ink-muted"
-          opacity={span(p, 0.82, 0.95)}
-          mono
-        >
-          {`${PROOF_BYTES / 2} B compressed`}
-        </Label>
+        <Part hint="compressed" shown={span(p, 0.82, 0.95) > 0}>
+          <Label
+            x={sx + (PROOF_BYTES / 2) * k + 8}
+            y={274}
+            size={11}
+            className="fill-ink-muted"
+            opacity={span(p, 0.82, 0.95)}
+            mono
+          >
+            {`${PROOF_BYTES / 2} B compressed`}
+          </Label>
+        </Part>
       </g>
       {parts.map((s, i) => {
         const t = stagger(pack, i, 3, 0, 1, 0.4);
@@ -907,19 +1073,23 @@ export function ProofDrawing({ ctx, frame }: G) {
           lerp(s.from[1], target[1], easeInOut(t)),
         ];
         return (
-          <circle key={`f${s.name}`} cx={n2(at[0])} cy={n2(at[1])} r={4} className={tone.fill} />
+          <Part key={`f${s.name}`} tags={[s.name]}>
+            <circle cx={n2(at[0])} cy={n2(at[1])} r={4} className={tone.fill} />
+          </Part>
         );
       })}
-      <Label
-        x={456}
-        y={296}
-        size={10}
-        anchor="end"
-        className="fill-ink-faint"
-        opacity={span(p, 0.9, 1)}
-      >
-        Drawn, not computed
-      </Label>
+      <Part>
+        <Label
+          x={456}
+          y={296}
+          size={10}
+          anchor="end"
+          className="fill-ink-faint"
+          opacity={span(p, 0.9, 1)}
+        >
+          Drawn, not computed
+        </Label>
+      </Part>
     </HoodSvg>
   );
 }
@@ -1041,12 +1211,18 @@ export function VkxDrawing({ ctx, frame }: G) {
         ? [PLANE.x0, 292]
         : null;
   const checkedNote = (x: number, y: number) => (
-    <g opacity={n2(cardOut)}>
-      <CheckMark x={x + 5} y={y - 3.5} s={9} t={cardOut} className="stroke-success" />
-      <Label x={x + 14} y={y} size={10} className="fill-ink-muted">
-        {CHECKED_NOTE}
-      </Label>
-    </g>
+    <Part
+      hint="card"
+      shown={cardOut > 0}
+      hit={{ x, y: y - noteSize - 1, width: noteW + 2, height: noteSize + 5 }}
+    >
+      <g opacity={n2(cardOut)}>
+        <CheckMark x={x + 5} y={y - 3.5} s={9} t={cardOut} className="stroke-success" />
+        <Label x={x + 14} y={y} size={10} className="fill-ink-muted">
+          {CHECKED_NOTE}
+        </Label>
+      </g>
+    </Part>
   );
   // Narrow, the inputs sit in rows above the plane instead of a column beside it.
   const chipAt = (i: number): Pt =>
@@ -1070,93 +1246,108 @@ export function VkxDrawing({ ctx, frame }: G) {
           : String(c.value);
         const active = t > 0 && t < 1;
         const [x, y] = chipAt(i);
+        // No hit box here: a chip's own box is the part, and its tests read the rectangles beside its text.
         return (
-          <Chip
-            key={c.label}
-            x={x}
-            y={y}
-            w={wallet ? 120 : 92}
-            h={22}
-            fontSize={10.5}
-            box={
-              wallet && copied
-                ? "fill-danger-soft stroke-danger"
-                : active
-                  ? `${tone.soft} ${tone.stroke}`
-                  : t >= 1
-                    ? "fill-surface stroke-line-strong"
-                    : "fill-surface stroke-line"
-            }
-            text={t > 0 ? "fill-ink" : "fill-ink-muted"}
-          >
-            {`${c.label} = ${value}`}
-          </Chip>
+          <Part key={c.label} hint={wallet ? "wallet-in" : "givens"}>
+            <Chip
+              x={x}
+              y={y}
+              w={wallet ? 120 : 92}
+              h={22}
+              fontSize={10.5}
+              box={
+                wallet && copied
+                  ? "fill-danger-soft stroke-danger"
+                  : active
+                    ? `${tone.soft} ${tone.stroke}`
+                    : t >= 1
+                      ? "fill-surface stroke-line-strong"
+                      : "fill-surface stroke-line"
+              }
+              text={t > 0 ? "fill-ink" : "fill-ink-muted"}
+            >
+              {`${c.label} = ${value}`}
+            </Chip>
+          </Part>
         );
       })}
       {copied ? (
-        <Label
-          x={18}
-          y={narrow ? 50 + chipRows * 30 + 10 : chipY(chips.length) + 10}
-          size={10.5}
-          className="fill-danger"
-          opacity={span(p, 0.6, 0.8)}
-        >
-          {ctx.mode === "live" ? "Not the inputs the proof was made for" : "The signer is wallet B"}
-        </Label>
+        <Part hint="wallet-in" shown={span(p, 0.6, 0.8) > 0}>
+          <Label
+            x={18}
+            y={narrow ? 50 + chipRows * 30 + 10 : chipY(chips.length) + 10}
+            size={10.5}
+            className="fill-danger"
+            opacity={span(p, 0.6, 0.8)}
+          >
+            {ctx.mode === "live"
+              ? "Not the inputs the proof was made for"
+              : "The signer is wallet B"}
+          </Label>
+        </Part>
       ) : null}
       {noteInInputs ? checkedNote(18, noteY) : null}
     </g>
   );
   const planeNode = (
     <g>
-      <Eyebrow x={PLANE.x0} y={34}>
-        {EYEBROW}
-      </Eyebrow>
-      {/* A faint dot grid for the plane. */}
-      {Array.from({ length: 8 }, (_, r) =>
-        Array.from({ length: 12 }, (_, c) => (
-          <circle
-            // A grid dot is its position.
-            // biome-ignore lint/suspicious/noArrayIndexKey: positional grid
-            key={`${r}-${c}`}
-            cx={PLANE.x0 + 10 + c * 26}
-            cy={PLANE.y0 + 14 + r * 30}
-            r={0.9}
-            className="fill-line-strong"
-          />
-        )),
-      )}
+      <Part hint="key" hit={eyebrowHit(PLANE.x0, 34, EYEBROW, eyebrowSize)}>
+        <Eyebrow x={PLANE.x0} y={34}>
+          {EYEBROW}
+        </Eyebrow>
+        {/* A faint dot grid for the plane. */}
+        {Array.from({ length: 8 }, (_, r) =>
+          Array.from({ length: 12 }, (_, c) => (
+            <circle
+              // A grid dot is its position.
+              // biome-ignore lint/suspicious/noArrayIndexKey: positional grid
+              key={`${r}-${c}`}
+              cx={PLANE.x0 + 10 + c * 26}
+              cy={PLANE.y0 + 14 + r * 30}
+              r={0.9}
+              className="fill-line-strong"
+            />
+          )),
+        )}
+      </Part>
 
       {/* The proof's own vk_x, for wallet A, as a ghost. */}
       {copied ? (
-        <g opacity={n2(settled * 0.9)}>
-          <path
-            d={linePath(ghost)}
-            fill="none"
-            strokeWidth={1}
-            strokeDasharray="2 4"
-            className="stroke-ink-faint"
-          />
-          <circle
-            cx={n2(ghostEnd[0])}
-            cy={n2(ghostEnd[1])}
-            r={8}
-            fill="none"
-            strokeWidth={1.2}
-            strokeDasharray="2 2"
-            className="stroke-ink-muted"
-          />
-          <Label
-            x={ghostLabel.x}
-            y={ghostEnd[1] + 4}
-            anchor={ghostLabel.anchor}
-            size={10.5}
-            className="fill-ink-muted"
-            mono
-          >
-            {ctx.mode === "live" ? "The proof's vk_x" : "vk_x for wallet A"}
-          </Label>
-        </g>
+        <Part
+          hint="ghost"
+          shown={settled > 0}
+          hit={{ x: ghostEnd[0] - 11, y: ghostEnd[1] - 11, width: 22, height: 22 }}
+        >
+          {settled > 0 ? <HitLine d={linePath(ghost)} /> : null}
+          <g opacity={n2(settled * 0.9)}>
+            <path
+              d={linePath(ghost)}
+              fill="none"
+              strokeWidth={1}
+              strokeDasharray="2 4"
+              className="stroke-ink-faint"
+            />
+            <circle
+              cx={n2(ghostEnd[0])}
+              cy={n2(ghostEnd[1])}
+              r={8}
+              fill="none"
+              strokeWidth={1.2}
+              strokeDasharray="2 2"
+              className="stroke-ink-muted"
+            />
+            <Label
+              x={ghostLabel.x}
+              y={ghostEnd[1] + 4}
+              anchor={ghostLabel.anchor}
+              size={10.5}
+              className="fill-ink-muted"
+              mono
+            >
+              {ctx.mode === "live" ? "The proof's vk_x" : "vk_x for wallet A"}
+            </Label>
+          </g>
+        </Part>
       ) : null}
 
       {used.slice(1).map((to, i) => {
@@ -1177,7 +1368,8 @@ export function VkxDrawing({ ctx, frame }: G) {
         return (
           // A term is its input's position in the sum.
           // biome-ignore lint/suspicious/noArrayIndexKey: positional terms
-          <g key={`t${i}`}>
+          <Part key={`t${i}`} hint={i === 0 ? "ic0" : isWallet ? "wallet-in" : "givens"}>
+            <HitLine d={linePath([from, tip])} />
             <path
               d={linePath([from, tip])}
               strokeWidth={1.4}
@@ -1203,107 +1395,133 @@ export function VkxDrawing({ ctx, frame }: G) {
                 IC₀
               </Label>
             ) : null}
-          </g>
+          </Part>
         );
       })}
-      <circle
-        cx={n2(used[0]?.[0] ?? 0)}
-        cy={n2(used[0]?.[1] ?? 0)}
-        r={2.5}
-        className="fill-ink-faint"
-      />
-      <g opacity={n2(settled)}>
+      <Part tags={["ic0"]}>
         <circle
-          cx={n2(end[0])}
-          cy={n2(end[1])}
-          r={8}
-          fill="none"
-          strokeWidth={1.6}
-          className={copied ? "stroke-danger" : tone.stroke}
+          cx={n2(used[0]?.[0] ?? 0)}
+          cy={n2(used[0]?.[1] ?? 0)}
+          r={2.5}
+          className="fill-ink-faint"
         />
-        <circle
-          cx={n2(end[0])}
-          cy={n2(end[1])}
-          r={3}
-          className={copied ? "fill-danger" : tone.fill}
-        />
+      </Part>
+      <Part
+        hint="vkx"
+        shown={settled > 0}
+        hit={{ x: end[0] - 11, y: end[1] - 11, width: 22, height: 22 }}
+      >
+        <g opacity={n2(settled)}>
+          <circle
+            cx={n2(end[0])}
+            cy={n2(end[1])}
+            r={8}
+            fill="none"
+            strokeWidth={1.6}
+            className={copied ? "stroke-danger" : tone.stroke}
+          />
+          <circle
+            cx={n2(end[0])}
+            cy={n2(end[1])}
+            r={3}
+            className={copied ? "fill-danger" : tone.fill}
+          />
+          <Label
+            x={endLabel.x}
+            y={end[1] + (copied ? 4 : -8)}
+            anchor={endLabel.anchor}
+            size={12}
+            className="fill-ink font-medium"
+            mono
+          >
+            {copied
+              ? ctx.mode === "live"
+                ? "vk_x from the signer"
+                : "vk_x from wallet B"
+              : "vk_x"}
+          </Label>
+        </g>
+      </Part>
+      {/* No hit box: its text starts like a chip's, "vk_x = …", which the tests read beside rectangles. */}
+      <Part hint="formula" shown={span(p, 0.88, 1) > 0}>
         <Label
-          x={endLabel.x}
-          y={end[1] + (copied ? 4 : -8)}
-          anchor={endLabel.anchor}
-          size={12}
-          className="fill-ink font-medium"
+          x={456}
+          y={292}
+          size={11}
+          anchor="end"
+          className="fill-ink-muted"
+          opacity={span(p, 0.88, 1)}
           mono
         >
-          {copied ? (ctx.mode === "live" ? "vk_x from the signer" : "vk_x from wallet B") : "vk_x"}
+          {FORMULA}
         </Label>
-      </g>
-      <Label
-        x={456}
-        y={292}
-        size={11}
-        anchor="end"
-        className="fill-ink-muted"
-        opacity={span(p, 0.88, 1)}
-        mono
-      >
-        {FORMULA}
-      </Label>
+      </Part>
 
       {/* The note that the points passed, once the card has gone. */}
       {noteAt ? checkedNote(noteAt[0], noteAt[1]) : null}
 
       {/* The point checks, on a card over the plane, before anything is folded. */}
       {cardOut < 1 ? (
-        <g opacity={n2(1 - cardOut)} data-hood-point-checks="">
-          <rect
-            x={cardX0}
-            y={56}
-            width={cardX1 - cardX0}
-            height={142}
-            rx={6}
-            strokeWidth={1}
-            className="fill-surface stroke-line-strong"
-          />
-          <Label x={cardX0 + 14} y={80} size={11} className="fill-ink font-medium">
-            {title}
-          </Label>
-          {POINT_ROWS.map((row, i) => {
-            const y = 112 + i * 30;
-            return (
-              <g key={row.name}>
-                <Label x={cardX0 + 14} y={y} size={10.5} className="fill-ink" mono>
-                  {`${row.name} · ${row.group}`}
-                </Label>
-                {labels.map((label, c) => {
-                  const t = markT(i * 2 + c);
-                  const x = c === 0 ? cols.c1 : cols.c2;
-                  return (
-                    <g key={label}>
-                      <circle
-                        cx={n2(x)}
-                        cy={n2(y - 3.5)}
-                        r={6}
-                        fill="none"
-                        strokeWidth={1}
-                        className={t >= 1 ? "stroke-success" : "stroke-line-strong"}
-                      />
-                      <CheckMark x={x} y={y - 3.5} s={7.5} t={t} className="stroke-success" />
-                      <Label
-                        x={x + 12}
-                        y={y}
-                        size={10.5}
-                        className={t >= 1 ? "fill-ink" : "fill-ink-muted"}
+        <Part hint="card">
+          <g opacity={n2(1 - cardOut)} data-hood-point-checks="">
+            <rect
+              x={cardX0}
+              y={56}
+              width={cardX1 - cardX0}
+              height={142}
+              rx={6}
+              strokeWidth={1}
+              className="fill-surface stroke-line-strong"
+            />
+            <Label x={cardX0 + 14} y={80} size={11} className="fill-ink font-medium">
+              {title}
+            </Label>
+            {POINT_ROWS.map((row, i) => {
+              const y = 112 + i * 30;
+              return (
+                <g key={row.name}>
+                  <Label x={cardX0 + 14} y={y} size={10.5} className="fill-ink" mono>
+                    {`${row.name} · ${row.group}`}
+                  </Label>
+                  {labels.map((label, c) => {
+                    const t = markT(i * 2 + c);
+                    const x = c === 0 ? cols.c1 : cols.c2;
+                    return (
+                      <Part
+                        key={label}
+                        hint={c === 0 ? "on-curve" : "subgroup"}
+                        hit={{
+                          x: x - 8,
+                          y: y - 12,
+                          width: 22 + textWidth(label, rowSize),
+                          height: 17,
+                        }}
                       >
-                        {label}
-                      </Label>
-                    </g>
-                  );
-                })}
-              </g>
-            );
-          })}
-        </g>
+                        <circle
+                          cx={n2(x)}
+                          cy={n2(y - 3.5)}
+                          r={6}
+                          fill="none"
+                          strokeWidth={1}
+                          className={t >= 1 ? "stroke-success" : "stroke-line-strong"}
+                        />
+                        <CheckMark x={x} y={y - 3.5} s={7.5} t={t} className="stroke-success" />
+                        <Label
+                          x={x + 12}
+                          y={y}
+                          size={10.5}
+                          className={t >= 1 ? "fill-ink" : "fill-ink-muted"}
+                        >
+                          {label}
+                        </Label>
+                      </Part>
+                    );
+                  })}
+                </g>
+              );
+            })}
+          </g>
+        </Part>
       ) : null}
     </g>
   );
@@ -1311,6 +1529,7 @@ export function VkxDrawing({ ctx, frame }: G) {
     <HoodSvg
       title="Point checks and vk_x"
       desc={describe.vkx(ctx)}
+      hints={vkxHints(ctx)}
       panels={[
         {
           key: "inputs",
@@ -1330,11 +1549,13 @@ export function VkxDrawing({ ctx, frame }: G) {
 // ---------------------------------------------------------------- pairing
 
 const TILES = [
-  { pair: "e(−A, B)", from: "The proof", short: "Proof" },
-  { pair: "e(α, β)", from: "The key", short: "Key" },
-  { pair: "e(vk_x, γ)", from: "Inputs and key", short: "Inputs, key" },
-  { pair: "e(C, δ)", from: "Proof and key", short: "Proof, key" },
+  { pair: "e(−A, B)", from: "The proof", short: "Proof", hint: "e-ab" },
+  { pair: "e(α, β)", from: "The key", short: "Key", hint: "e-alpha-beta" },
+  { pair: "e(vk_x, γ)", from: "Inputs and key", short: "Inputs, key", hint: "e-vkx-gamma" },
+  { pair: "e(C, δ)", from: "Proof and key", short: "Proof, key", hint: "e-c-delta" },
 ] as const;
+
+const EQUATION = "e(−A, B) · e(α, β) · e(vk_x, γ) · e(C, δ) = 1 ?";
 
 function Needle({
   cx,
@@ -1380,8 +1601,14 @@ export function PairingDrawing({ ctx, frame }: G) {
   const productAngle = finished ? sum : acc;
   const pcx = 240;
   const pcy = 222;
+  const eqSize = useTextSize(10.5);
+  const eqW = textWidth(EQUATION, eqSize, { mono: true });
   return (
-    <HoodSvg title="Pairing check" desc={describe.pairing(ctx)}>
+    <HoodSvg
+      title="Pairing check"
+      desc={describe.pairing(ctx)}
+      hints={pairingHints(ctx, finished, fails)}
+    >
       {TILES.map((tile, i) => {
         const x = 22 + i * 112;
         const shown = easeOut(stagger(p, i, 4, 0, 0.42, 0.35));
@@ -1398,133 +1625,147 @@ export function PairingDrawing({ ctx, frame }: G) {
           easeInOut(added),
         );
         return (
-          <g key={tile.pair} opacity={n2(Math.max(0.001, shown))}>
-            <rect
-              x={x}
-              y={36}
-              width={100}
-              height={118}
-              rx={12}
-              strokeWidth={1}
-              className={
-                bad
-                  ? "fill-danger-soft stroke-danger"
-                  : added >= 1
-                    ? `fill-surface ${tone.stroke}`
-                    : "fill-surface stroke-line-strong"
-              }
-            />
-            <Label x={cx} y={56} size={11.5} anchor="middle" className="fill-ink" mono>
-              {tile.pair}
-            </Label>
-            <circle
-              cx={cx}
-              cy={cy}
-              r={24}
-              fill="none"
-              strokeWidth={1}
-              className="stroke-line-strong"
-            />
-            <circle cx={cx} cy={cy - 24} r={1.5} className="fill-ink-faint" />
-            <Needle
-              cx={cx}
-              cy={cy}
-              r={20}
-              angle={(angles[i] ?? 0) * shown}
-              className={bad ? "stroke-danger" : tone.stroke}
-            />
-            <circle cx={cx} cy={cy} r={2.4} className={bad ? "fill-danger" : tone.fill} />
-            <Label
-              x={cx}
-              y={144}
-              size={10}
-              anchor="middle"
-              className={bad ? "fill-danger" : "fill-ink-faint"}
-            >
-              {bad
-                ? ctx.mode === "live"
-                  ? "Other inputs"
-                  : narrow
-                    ? "Wallet B"
-                    : "Wallet B's inputs"
-                : narrow
-                  ? tile.short
-                  : tile.from}
-            </Label>
-            {flow ? (
-              <circle
-                cx={n2(dot[0])}
-                cy={n2(dot[1])}
-                r={3.5}
-                className={bad ? "fill-danger" : tone.fill}
+          <Part key={tile.pair} hint={tile.hint} shown={shown > 0}>
+            <g opacity={n2(Math.max(0.001, shown))}>
+              <rect
+                x={x}
+                y={36}
+                width={100}
+                height={118}
+                rx={12}
+                strokeWidth={1}
+                className={
+                  bad
+                    ? "fill-danger-soft stroke-danger"
+                    : added >= 1
+                      ? `fill-surface ${tone.stroke}`
+                      : "fill-surface stroke-line-strong"
+                }
               />
-            ) : null}
-          </g>
+              <Label x={cx} y={56} size={11.5} anchor="middle" className="fill-ink" mono>
+                {tile.pair}
+              </Label>
+              <circle
+                cx={cx}
+                cy={cy}
+                r={24}
+                fill="none"
+                strokeWidth={1}
+                className="stroke-line-strong"
+              />
+              <circle cx={cx} cy={cy - 24} r={1.5} className="fill-ink-faint" />
+              <Needle
+                cx={cx}
+                cy={cy}
+                r={20}
+                angle={(angles[i] ?? 0) * shown}
+                className={bad ? "stroke-danger" : tone.stroke}
+              />
+              <circle cx={cx} cy={cy} r={2.4} className={bad ? "fill-danger" : tone.fill} />
+              <Label
+                x={cx}
+                y={144}
+                size={10}
+                anchor="middle"
+                className={bad ? "fill-danger" : "fill-ink-faint"}
+              >
+                {bad
+                  ? ctx.mode === "live"
+                    ? "Other inputs"
+                    : narrow
+                      ? "Wallet B"
+                      : "Wallet B's inputs"
+                  : narrow
+                    ? tile.short
+                    : tile.from}
+              </Label>
+              {flow ? (
+                <circle
+                  cx={n2(dot[0])}
+                  cy={n2(dot[1])}
+                  r={3.5}
+                  className={bad ? "fill-danger" : tone.fill}
+                />
+              ) : null}
+            </g>
+          </Part>
         );
       })}
 
       {/* The product of the four, in G_T. */}
-      <g opacity={n2(span(p, 0.4, 0.5))}>
-        <circle
-          cx={pcx}
-          cy={pcy}
-          r={46}
-          className={finished ? (fails ? "fill-danger-soft" : "fill-success-soft") : "fill-sunken"}
-        />
-        <circle
-          cx={pcx}
-          cy={pcy}
-          r={34}
-          fill="none"
-          strokeWidth={1.2}
-          className={finished ? (fails ? "stroke-danger" : "stroke-success") : "stroke-line-strong"}
-        />
-        <path
-          d={`M${pcx} ${pcy - 40}V${pcy - 30}`}
-          strokeWidth={1.4}
-          className="stroke-ink-faint"
-        />
-        <Needle
-          cx={pcx}
-          cy={pcy}
-          r={28}
-          angle={productAngle}
-          width={2}
-          className={finished ? (fails ? "stroke-danger" : "stroke-success") : "stroke-ink"}
-        />
-        <circle
-          cx={pcx}
-          cy={pcy}
-          r={3}
-          className={finished ? (fails ? "fill-danger" : "fill-success") : "fill-ink"}
-        />
+      <Part hint="product" shown={span(p, 0.4, 0.5) > 0}>
+        <g opacity={n2(span(p, 0.4, 0.5))}>
+          <circle
+            cx={pcx}
+            cy={pcy}
+            r={46}
+            className={
+              finished ? (fails ? "fill-danger-soft" : "fill-success-soft") : "fill-sunken"
+            }
+          />
+          <circle
+            cx={pcx}
+            cy={pcy}
+            r={34}
+            fill="none"
+            strokeWidth={1.2}
+            className={
+              finished ? (fails ? "stroke-danger" : "stroke-success") : "stroke-line-strong"
+            }
+          />
+          <path
+            d={`M${pcx} ${pcy - 40}V${pcy - 30}`}
+            strokeWidth={1.4}
+            className="stroke-ink-faint"
+          />
+          <Needle
+            cx={pcx}
+            cy={pcy}
+            r={28}
+            angle={productAngle}
+            width={2}
+            className={finished ? (fails ? "stroke-danger" : "stroke-success") : "stroke-ink"}
+          />
+          <circle
+            cx={pcx}
+            cy={pcy}
+            r={3}
+            className={finished ? (fails ? "fill-danger" : "fill-success") : "fill-ink"}
+          />
+          <Label
+            x={pcx + 58}
+            y={pcy + 6}
+            size={20}
+            className={finished ? (fails ? "fill-danger" : "fill-success") : "fill-ink-faint"}
+            mono
+          >
+            {finished ? (fails ? "≠ 1" : "= 1") : p >= 0.9 ? "…" : ""}
+          </Label>
+          <Label x={pcx - 58} y={pcy - 4} size={10} anchor="end" className="fill-ink-faint">
+            The product in G_T,
+          </Label>
+          <Label x={pcx - 58} y={pcy + 10} size={10} anchor="end" className="fill-ink-faint">
+            drawn as angles that add
+          </Label>
+        </g>
+      </Part>
+      <Part
+        hint="equation"
+        shown={span(p, 0.3, 0.45) > 0}
+        hit={{ x: 240 - eqW / 2 - 4, y: 292 - eqSize - 1, width: eqW + 8, height: eqSize + 5 }}
+      >
         <Label
-          x={pcx + 58}
-          y={pcy + 6}
-          size={20}
-          className={finished ? (fails ? "fill-danger" : "fill-success") : "fill-ink-faint"}
+          x={240}
+          y={292}
+          size={10.5}
+          anchor="middle"
+          className="fill-ink-muted"
+          opacity={span(p, 0.3, 0.45)}
           mono
         >
-          {finished ? (fails ? "≠ 1" : "= 1") : p >= 0.9 ? "…" : ""}
+          {EQUATION}
         </Label>
-        <Label x={pcx - 58} y={pcy - 4} size={10} anchor="end" className="fill-ink-faint">
-          The product in G_T,
-        </Label>
-        <Label x={pcx - 58} y={pcy + 10} size={10} anchor="end" className="fill-ink-faint">
-          drawn as angles that add
-        </Label>
-      </g>
-      <Label
-        x={240}
-        y={292}
-        size={10.5}
-        anchor="middle"
-        className="fill-ink-muted"
-        opacity={span(p, 0.3, 0.45)}
-        mono
-      >
-        e(−A, B) · e(α, β) · e(vk_x, γ) · e(C, δ) = 1 ?
-      </Label>
+      </Part>
     </HoodSvg>
   );
 }

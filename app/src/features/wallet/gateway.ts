@@ -1,6 +1,10 @@
 import { useEffect, useSyncExternalStore } from "react";
+import { ChainError } from "../../chain/errors.ts";
 import type { ChainGateway, NetworkName } from "../../chain/index.ts";
 import { type Preload, preloadable } from "../../lib/preload.ts";
+// endpoint.ts imports this module's network functions too. The cycle is safe: neither module
+// uses the other while it loads, only inside functions called later.
+import { checkDevnetEndpoint, endpointProblem } from "../devnet/endpoint.ts";
 
 /*
  * The app's access to the chain gateway (spec 8). The gateway keeps its world
@@ -138,14 +142,12 @@ export function useNetwork(): NetworkName {
 /**
  * On devnet, resolves once the endpoint's genesis hash is confirmed as devnet's, and rejects when
  * it is another cluster's or cannot be read: no devnet gateway is created before (spec 8 "Genesis
- * hash"). Light: the check's module and the error class are imported on demand.
+ * hash").
  */
 async function confirmedFor(selected: NetworkName): Promise<void> {
   if (selected !== "devnet") return;
-  const { checkDevnetEndpoint, endpointProblem } = await import("../devnet/endpoint.ts");
   const endpoint = await checkDevnetEndpoint();
   if (endpoint.status === "devnet") return;
-  const { ChainError } = await import("../../chain/errors.ts");
   throw new ChainError({
     kind: "client-check",
     check: "endpoint-not-devnet",

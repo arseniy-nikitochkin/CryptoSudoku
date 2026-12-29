@@ -4,6 +4,7 @@
  */
 
 import { easeOut, n2, polar, span } from "../draw/geometry.ts";
+import { type HoodHint, Part } from "../draw/hints.tsx";
 import { CheckMark, CrossMark, HoodSvg, Label, StatusList } from "../draw/svg.tsx";
 import type { DrawingProps, HoodContext, HoodStage } from "../model.ts";
 
@@ -48,92 +49,94 @@ function VerdictDrawing({ ctx, frame }: DrawingProps<unknown>) {
   const ok = kind === "accepted";
   const stroke = waiting ? "stroke-line-strong" : ok ? "stroke-success" : "stroke-danger";
   return (
-    <HoodSvg title="The verdict" desc={verdictDescribe(ctx, kind)}>
-      <circle
-        cx={cx}
-        cy={cy}
-        r={r + 14}
-        className={ok ? "fill-success-soft" : waiting ? "fill-sunken" : "fill-danger-soft"}
-        opacity={n2(ring)}
-      />
-      {waiting ? (
-        <g className="hood-spin-slow">
+    <HoodSvg title="The verdict" desc={verdictDescribe(ctx, kind)} hints={verdictHints(kind)}>
+      <Part hint="verdict" shown={waiting || ring > 0}>
+        <circle
+          cx={cx}
+          cy={cy}
+          r={r + 14}
+          className={ok ? "fill-success-soft" : waiting ? "fill-sunken" : "fill-danger-soft"}
+          opacity={n2(ring)}
+        />
+        {waiting ? (
+          <g className="hood-spin-slow">
+            <circle
+              cx={cx}
+              cy={cy}
+              r={r}
+              fill="none"
+              strokeWidth={1.5}
+              strokeDasharray="4 7"
+              className="stroke-line-strong"
+            />
+          </g>
+        ) : (
           <circle
             cx={cx}
             cy={cy}
             r={r}
             fill="none"
-            strokeWidth={1.5}
-            strokeDasharray="4 7"
-            className="stroke-line-strong"
+            strokeWidth={1.6}
+            pathLength={1}
+            strokeDasharray="1 1"
+            strokeDashoffset={n2(1 - ring)}
+            transform={`rotate(-90 ${cx} ${cy})`}
+            className={stroke}
           />
-        </g>
-      ) : (
-        <circle
-          cx={cx}
-          cy={cy}
-          r={r}
-          fill="none"
-          strokeWidth={1.6}
-          pathLength={1}
-          strokeDasharray="1 1"
-          strokeDashoffset={n2(1 - ring)}
-          transform={`rotate(-90 ${cx} ${cy})`}
-          className={stroke}
-        />
-      )}
-      {waiting ? (
-        <g>
-          {[0, 1, 2].map((i) => {
-            const [x, y] = polar(cx, cy, 0, 0);
-            return (
-              <circle
-                key={i}
-                cx={x - 14 + i * 14}
-                cy={y}
-                r={3}
-                className={`fill-ink-faint hood-blink hood-blink-${i}`}
-              />
-            );
-          })}
-        </g>
-      ) : ok ? (
-        <CheckMark x={cx} y={cy} s={44} t={mark} className="stroke-success" />
-      ) : (
-        <CrossMark x={cx} y={cy} s={34} t={mark} className="stroke-danger" />
-      )}
-      <Label
-        x={cx}
-        y={214}
-        size={20}
-        anchor="middle"
-        className="fill-ink"
-        opacity={waiting ? 1 : words}
-      >
-        {HEADLINE[kind]}
-      </Label>
+        )}
+        {waiting ? (
+          <g>
+            {[0, 1, 2].map((i) => {
+              const [x, y] = polar(cx, cy, 0, 0);
+              return (
+                <circle
+                  key={i}
+                  cx={x - 14 + i * 14}
+                  cy={y}
+                  r={3}
+                  className={`fill-ink-faint hood-blink hood-blink-${i}`}
+                />
+              );
+            })}
+          </g>
+        ) : ok ? (
+          <CheckMark x={cx} y={cy} s={44} t={mark} className="stroke-success" />
+        ) : (
+          <CrossMark x={cx} y={cy} s={34} t={mark} className="stroke-danger" />
+        )}
+        <Label
+          x={cx}
+          y={214}
+          size={20}
+          anchor="middle"
+          className="fill-ink"
+          opacity={waiting ? 1 : words}
+        >
+          {HEADLINE[kind]}
+        </Label>
+      </Part>
       {ok ? (
         <StatusList
           x={cx}
-          y={244}
+          y={250}
           anchor="middle"
-          size={12}
+          size={15}
           t={span(p, 0.7, 1)}
           opacity={span(p, 0.65, 0.95)}
           items={[
-            { mark: "done", text: "Winner record created" },
-            { mark: "done", text: "One prize paid" },
+            { mark: "done", text: "Winner record created", hint: "winner" },
+            { mark: "done", text: "One prize paid", hint: "prize" },
           ]}
         />
       ) : waiting ? (
-        <Label x={cx} y={246} size={12} anchor="middle" className="fill-ink-muted">
+        <Label x={cx} y={250} size={14} anchor="middle" className="fill-ink-muted">
           The verdict follows the transaction's result.
         </Label>
       ) : (
         <Label
           x={cx}
-          y={246}
-          size={12}
+          y={250}
+          size={14}
           anchor="middle"
           className="fill-ink-muted"
           opacity={span(p, 0.6, 0.9)}
@@ -147,6 +150,33 @@ function VerdictDrawing({ ctx, frame }: DrawingProps<unknown>) {
       )}
     </HoodSvg>
   );
+}
+
+function verdictHints(kind: Kind): readonly HoodHint[] {
+  const verdict: HoodHint = {
+    id: "verdict",
+    name: HEADLINE[kind],
+    text:
+      kind === "waiting"
+        ? "The verdict follows the transaction's result."
+        : kind === "accepted"
+          ? "The verifier accepted the proof, so the program goes on to record and pay."
+          : "Nothing is recorded and nothing is paid.",
+  };
+  if (kind !== "accepted") return [verdict];
+  return [
+    { ...verdict, links: ["winner", "prize"] },
+    {
+      id: "winner",
+      name: "Winner record",
+      text: "An account that marks this solver as one of the bounty's winners, so the same wallet cannot win twice.",
+    },
+    {
+      id: "prize",
+      name: "One prize",
+      text: "One winner's share of the pool, paid in the same transaction through the settlement routine.",
+    },
+  ];
 }
 
 function verdictDescribe(ctx: HoodContext<unknown>, kind: Kind): string {

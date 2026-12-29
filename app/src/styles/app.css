@@ -101,6 +101,8 @@
   --color-ink-faint: light-dark(oklch(0.55 0.01 262), oklch(0.62 0.008 260));
   --color-line: light-dark(oklch(0.915 0.004 260), oklch(0.275 0.007 260));
   --color-line-strong: light-dark(oklch(0.83 0.006 260), oklch(0.37 0.008 260));
+  /* Under a hovered control: darker than any light surface, lighter than any dark one. */
+  --color-hover: light-dark(oklch(0.94 0.004 260), oklch(0.265 0.008 260));
   --color-scrim: light-dark(oklch(0.2 0.01 262 / 0.28), oklch(0.08 0.005 260 / 0.6));
   --color-skeleton: light-dark(oklch(0.945 0.004 260), oklch(0.232 0.007 260));
   --color-skeleton-sheen: light-dark(oklch(0.975 0.003 260), oklch(0.275 0.008 260));
@@ -504,6 +506,34 @@
 @keyframes hood-out {
   to {
     opacity: 0;
+  }
+}
+
+/*
+ * Hints (spec 8): while a part's hint shows, the parts that are neither on,
+ * inside one that is on, nor holding one that is on fade. Only the outermost
+ * such part fades, so a part nested in a faded one does not fade twice. A
+ * part's own <g> never carries an opacity attribute, so this never overrides
+ * the drawing's.
+ */
+[data-part] {
+  transition: opacity var(--dur-base) var(--ease-out);
+}
+
+[data-hint] {
+  cursor: help;
+}
+
+[data-hint-active]
+  [data-part]:not([data-on], [data-on] [data-part]):not(:has([data-on])):not(
+    [data-part]:not([data-on], [data-on] [data-part]):not(:has([data-on])) [data-part]
+  ) {
+  opacity: 0.22;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-part] {
+    transition: none;
   }
 }
 

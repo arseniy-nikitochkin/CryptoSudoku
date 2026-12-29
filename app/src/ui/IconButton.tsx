@@ -51,7 +51,7 @@ export function IconButton({
         variant === "quiet" ? "border border-line bg-surface" : "",
         disabled
           ? "cursor-not-allowed text-ink-faint"
-          : "cursor-pointer hover:bg-sunken hover:text-ink active:translate-y-px",
+          : "cursor-pointer hover:bg-hover hover:text-ink active:translate-y-px",
         className,
       )}
       {...rest}

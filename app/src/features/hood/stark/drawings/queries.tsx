@@ -4,6 +4,7 @@
  * round, each with the authentication path that climbs to its root.
  */
 
+import { type HoodHint, Part } from "../../draw/hints.tsx";
 import { LDE_SIZE, QUERY_COUNT } from "../params.ts";
 import { STARK_TITLES } from "../titles.ts";
 import { RibbonRow, useRibbonFrame } from "./commitment.tsx";
@@ -14,9 +15,11 @@ import {
   Eyebrow,
   Label,
   modeFor,
+  type RibbonItem,
   ribbonFor,
   STARK,
   StarkSvg,
+  transcriptHints,
   useNarrow,
   X0,
   X1,
@@ -65,6 +68,55 @@ export function describeQueries(props: StarkDrawingProps): string {
   return `After the grinding nonce, the transcript gives ${q.length} query positions among the ${LDE_SIZE} extended points: ${q.map((x) => x.position).join(", ")}. At each, the prover opens the extended trace row and the quotient row, ${q[0]?.trace.path.siblings.length} siblings each, and in every FRI round the pair holding the point, with a path one level shorter per round. Every path climbs to its tree's root, which the verifier already has from the transcript.`;
 }
 
+/** The queries' hints: the extended points, each query and its paths, and each tree. */
+function queriesHints(
+  computed: boolean,
+  trees: readonly TreeSpec[],
+  ribbon: readonly RibbonItem[],
+): HoodHint[] {
+  const queries = Array.from(
+    { length: QUERY_COUNT },
+    (_, q): HoodHint => ({
+      id: `query-${q}`,
+      name: `Query q${SUB[q]}`,
+      text: computed
+        ? "A position drawn from the transcript, computed with toy parameters; the prover opens every commitment there, with paths to the roots."
+        : "A position drawn from the transcript; the prover opens every commitment there, with paths to the roots.",
+      links: [`path-${q}`, `tx-q-${q}`],
+    }),
+  );
+  const treeHints = trees.map(
+    (tree, k): HoodHint => ({
+      id: `tree-${k}`,
+      name: `${tree.label} tree`,
+      text:
+        k === 0
+          ? "The trace commitment: each query opens one salted extended row, with the sibling hashes up to the root."
+          : k === 1
+            ? "The quotient commitment: each query opens the chunks' salted row at the same position, with its path."
+            : k === 2
+              ? "FRI round 0's commitment: each query opens the pair (f(x), f(−x)) holding its point, with its path."
+              : `FRI round ${k - 2}'s commitment: each query opens the pair holding its point, with a path one level shorter than the round before.`,
+      links: [`paths-${k}`],
+    }),
+  );
+  return [
+    {
+      id: "strip",
+      name: "Extended points",
+      text: "Every point of the coset, by index; the queries pick a few, and every commitment is opened there.",
+    },
+    ...queries,
+    ...treeHints,
+    ...transcriptHints(
+      ribbon,
+      Object.fromEntries(
+        Array.from({ length: QUERY_COUNT }, (_, q) => [`tx-q-${q}`, [`query-${q}`, `path-${q}`]]),
+      ),
+    ),
+  ];
+}
+
 export function QueriesDrawing(props: StarkDrawingProps) {
   const { run, frame } = props;
   const p = shownProgress(props);
@@ -111,58 +163,64 @@ export function QueriesDrawing(props: StarkDrawingProps) {
   const strip = (
     <g>
       {/* The 64 extended points, and the four drawn. */}
-      <g opacity={n2(span(p, 0, 0.06))}>
-        {Array.from({ length: LDE_SIZE }, (_, i) => (
-          <path
-            // biome-ignore lint/suspicious/noArrayIndexKey: positional marks of a fixed drawing
-            key={i}
-            d={`M${n2(stripX(i))} ${STRIP_Y}v6`}
-            strokeWidth={0.8}
-            className={positions.includes(i) && drop > 0 ? STARK.stroke : "stroke-line-strong"}
-          />
-        ))}
-        <Label x={X0} y={STRIP_Y + 18} size={9} className="fill-ink-faint">
-          0
-        </Label>
-        <Label x={X1} y={STRIP_Y + 18} size={9} anchor="end" className="fill-ink-faint">
-          63
-        </Label>
-      </g>
+      <Part
+        hint="strip"
+        shown={span(p, 0, 0.06) > 0}
+        hit={{ x: X0, y: STRIP_Y - 2, width: X1 - X0, height: 22 }}
+      >
+        <g opacity={n2(span(p, 0, 0.06))}>
+          {Array.from({ length: LDE_SIZE }, (_, i) => (
+            <path
+              // biome-ignore lint/suspicious/noArrayIndexKey: positional marks of a fixed drawing
+              key={i}
+              d={`M${n2(stripX(i))} ${STRIP_Y}v6`}
+              strokeWidth={0.8}
+              className={positions.includes(i) && drop > 0 ? STARK.stroke : "stroke-line-strong"}
+            />
+          ))}
+          <Label x={X0} y={STRIP_Y + 18} size={9} className="fill-ink-faint">
+            0
+          </Label>
+          <Label x={X1} y={STRIP_Y + 18} size={9} anchor="end" className="fill-ink-faint">
+            63
+          </Label>
+        </g>
+      </Part>
       {positions.map((pos, q) => {
         const t = easeOut(stagger(drop, q, QUERY_COUNT, 0, 1));
         if (t <= 0) return null;
         const x = stripX(pos);
         const lift = (levels[q] ?? 0) * 18;
         return (
-          <g
-            // biome-ignore lint/suspicious/noArrayIndexKey: positional marks of a fixed drawing
-            key={`q${q}`}
-            opacity={t < 1 ? n2(t) : undefined}
-            transform={`translate(0 ${n2((1 - t) * -10)})`}
-          >
-            <Chip
-              x={x - 21}
-              y={STRIP_Y - 26 - lift}
-              w={42}
-              h={15}
-              size={9}
-              box={`${STARK.fill} ${STARK.stroke}`}
-              text="fill-canvas"
-            >
-              {pr && !narrow ? `q${SUB[q]}=${pos}` : `q${SUB[q]}`}
-            </Chip>
-            <path
-              d={`M${n2(x)} ${STRIP_Y - 11 - lift}V${STRIP_Y - 1}`}
-              strokeWidth={1}
-              className={STARK.stroke}
-            />
-          </g>
+          // biome-ignore lint/suspicious/noArrayIndexKey: positional marks of a fixed drawing
+          <Part key={`q${q}`} hint={`query-${q}`}>
+            <g opacity={t < 1 ? n2(t) : undefined} transform={`translate(0 ${n2((1 - t) * -10)})`}>
+              <Chip
+                x={x - 21}
+                y={STRIP_Y - 26 - lift}
+                w={42}
+                h={15}
+                size={9}
+                box={`${STARK.fill} ${STARK.stroke}`}
+                text="fill-canvas"
+              >
+                {pr && !narrow ? `q${SUB[q]}=${pos}` : `q${SUB[q]}`}
+              </Chip>
+              <path
+                d={`M${n2(x)} ${STRIP_Y - 11 - lift}V${STRIP_Y - 1}`}
+                strokeWidth={1}
+                className={STARK.stroke}
+              />
+            </g>
+          </Part>
         );
       })}
       {narrow && pr ? (
-        <Label x={X0} y={STRIP_Y + 36} size={9.5} className="fill-ink-muted" mono opacity={drop}>
-          {positions.map((pos, q) => `q${SUB[q]} = ${pos}`).join(" · ")}
-        </Label>
+        <Part tags={positions.map((_, q) => `query-${q}`)}>
+          <Label x={X0} y={STRIP_Y + 36} size={9.5} className="fill-ink-muted" mono opacity={drop}>
+            {positions.map((pos, q) => `q${SUB[q]} = ${pos}`).join(" · ")}
+          </Label>
+        </Part>
       ) : null}
     </g>
   );
@@ -175,14 +233,17 @@ export function QueriesDrawing(props: StarkDrawingProps) {
     const t = span(climb, k * 0.1, k * 0.1 + 0.5);
     const nodeX = (level: number, i: number) =>
       x0 + ((i + 0.5) * TREE_W * 2 ** level) / tree.leaves;
+    const shown = span(p, 0.2, 0.34) > 0;
     return (
       <g key={tree.label}>
-        <path
-          d={`M${n2(x0)} ${TREE_BASE}L${n2(apex[0])} ${n2(apex[1])}L${n2(x0 + TREE_W)} ${TREE_BASE}Z`}
-          strokeWidth={0.8}
-          className={pr ? `${STARK.softStroke} fill-sunken` : "stroke-line fill-sunken"}
-          opacity={n2(span(p, 0.2, 0.34))}
-        />
+        <Part hint={`tree-${k}`} shown={shown}>
+          <path
+            d={`M${n2(x0)} ${TREE_BASE}L${n2(apex[0])} ${n2(apex[1])}L${n2(x0 + TREE_W)} ${TREE_BASE}Z`}
+            strokeWidth={0.8}
+            className={pr ? `${STARK.softStroke} fill-sunken` : "stroke-line fill-sunken"}
+            opacity={n2(span(p, 0.2, 0.34))}
+          />
+        </Part>
         {positions.map((_, q) => {
           const leaf = tree.leafOf(q);
           const points: Pt[] = [];
@@ -196,7 +257,7 @@ export function QueriesDrawing(props: StarkDrawingProps) {
           const reached = Math.floor(qt * depth + 1e-9);
           return (
             // biome-ignore lint/suspicious/noArrayIndexKey: positional marks of a fixed drawing
-            <g key={`p${q}`}>
+            <Part key={`p${q}`} hint={`query-${q}`} tags={[`path-${q}`, `paths-${k}`]}>
               <DrawPath
                 d={linePath(points)}
                 t={qt}
@@ -225,50 +286,52 @@ export function QueriesDrawing(props: StarkDrawingProps) {
                   className={pr ? STARK.fill : "fill-ink-faint"}
                 />
               ) : null}
-            </g>
+            </Part>
           );
         })}
-        <circle
-          cx={n2(apex[0])}
-          cy={n2(apex[1])}
-          r={3}
-          className={t >= 1 ? STARK.fill : "fill-line-strong"}
-          opacity={n2(span(p, 0.2, 0.34))}
-        />
-        {tree.root ? (
+        <Part hint={`tree-${k}`} shown={shown}>
+          <circle
+            cx={n2(apex[0])}
+            cy={n2(apex[1])}
+            r={3}
+            className={t >= 1 ? STARK.fill : "fill-line-strong"}
+            opacity={n2(span(p, 0.2, 0.34))}
+          />
+          {tree.root ? (
+            <Label
+              x={apex[0]}
+              y={apex[1] - 8}
+              size={8.5}
+              anchor="middle"
+              className="fill-ink-faint"
+              mono
+              opacity={span(p, 0.25, 0.34)}
+            >
+              {tree.root.slice(0, 4)}
+            </Label>
+          ) : null}
           <Label
-            x={apex[0]}
-            y={apex[1] - 8}
+            x={x0 + TREE_W / 2}
+            y={TREE_BASE + 14}
+            size={9.5}
+            anchor="middle"
+            className="fill-ink-muted"
+            opacity={span(p, 0.2, 0.34)}
+          >
+            {tree.label}
+          </Label>
+          <Label
+            x={x0 + TREE_W / 2}
+            y={TREE_BASE + 26}
             size={8.5}
             anchor="middle"
             className="fill-ink-faint"
             mono
-            opacity={span(p, 0.25, 0.34)}
+            opacity={span(p, 0.2, 0.34)}
           >
-            {tree.root.slice(0, 4)}
+            {`${tree.leaves} leaves`}
           </Label>
-        ) : null}
-        <Label
-          x={x0 + TREE_W / 2}
-          y={TREE_BASE + 14}
-          size={9.5}
-          anchor="middle"
-          className="fill-ink-muted"
-          opacity={span(p, 0.2, 0.34)}
-        >
-          {tree.label}
-        </Label>
-        <Label
-          x={x0 + TREE_W / 2}
-          y={TREE_BASE + 26}
-          size={8.5}
-          anchor="middle"
-          className="fill-ink-faint"
-          mono
-          opacity={span(p, 0.2, 0.34)}
-        >
-          {`${tree.leaves} leaves`}
-        </Label>
+        </Part>
       </g>
     );
   });
@@ -283,6 +346,7 @@ export function QueriesDrawing(props: StarkDrawingProps) {
       title={STARK_TITLES.queries}
       desc={describeQueries(props)}
       mode={mode}
+      hints={queriesHints(pr !== null, trees, ribbon)}
       height={ribbonFrame.height}
       panels={[
         { key: "head", box: [16, 18, 330, 36], node: head },

@@ -6,6 +6,7 @@
  */
 
 import { formatInteger } from "../../../../lib/format.ts";
+import { type HoodHint, Part } from "../../draw/hints.tsx";
 import { type ProofSegment, proofAnatomy, uploadChunks } from "../proof.ts";
 import { STARK_TITLES } from "../titles.ts";
 import { anatomyFor, segmentClass } from "./anatomy.tsx";
@@ -196,6 +197,42 @@ function bufferCaption(bytes: string, fr: Frame): string {
     : "Buffer account";
 }
 
+/** The upload's hints: the proof's bytes, each chunk's transaction (or all of a live run's), and the buffer. */
+function uploadHints(lab: boolean, chunks: readonly ChunkView[]): HoodHint[] {
+  return [
+    {
+      id: "proof-bar",
+      name: lab ? "The proof" : "The stub's proof",
+      text: lab
+        ? "The toy proof's bytes in order, coloured by part, cut into chunks that each fit in one transaction."
+        : "The stub's placeholder bytes, coloured with the toy proof's parts scaled to that size, cut into chunks.",
+      links: ["cuts"],
+    },
+    ...(lab
+      ? chunks.map(
+          (c): HoodHint => ({
+            id: `chunk-${c.index}`,
+            name: `Chunk ${c.index + 1}`,
+            text: "One transaction writes these bytes at their offset in the buffer; the card lists the parts of the proof they carry.",
+            links: [`written-${c.index}`],
+          }),
+        )
+      : [
+          {
+            id: "chunks",
+            name: "Chunk transactions",
+            text: "One box per upload transaction of the stub's bytes: dashed while queued, filled once written, red if it failed.",
+            links: ["buffer"],
+          },
+        ]),
+    {
+      id: "buffer",
+      name: "Buffer account",
+      text: "An account bound to the signer that collects the chunks; the verification steps then read the proof from it.",
+    },
+  ];
+}
+
 export function UploadDrawing(props: StarkDrawingProps) {
   const { run, frame, live } = props;
   const p = shownProgress(props);
@@ -244,38 +281,42 @@ export function UploadDrawing(props: StarkDrawingProps) {
       </Eyebrow>
       {chunks.length > 0 ? (
         <g>
-          <Para x={X0} y={BAR_Y - 6} width={fr.w} size={9.5}>
-            {`${caption}, cut every ${formatInteger(chunkBytes)} B`}
-          </Para>
-          <g opacity={bar < 1 ? n2(bar) : undefined}>
-            <rect x={X0} y={BAR_Y} width={fr.w} height={BAR_H} rx={2} className="fill-sunken" />
-            {a.segments.map((s) => {
-              const look = segmentClass(s);
+          <Part hint="proof-bar">
+            <Para x={X0} y={BAR_Y - 6} width={fr.w} size={9.5}>
+              {`${caption}, cut every ${formatInteger(chunkBytes)} B`}
+            </Para>
+            <g opacity={bar < 1 ? n2(bar) : undefined}>
+              <rect x={X0} y={BAR_Y} width={fr.w} height={BAR_H} rx={2} className="fill-sunken" />
+              {a.segments.map((s) => {
+                const look = segmentClass(s);
+                return (
+                  <rect
+                    key={s.key}
+                    x={n2(xOf(s.offset))}
+                    y={BAR_Y}
+                    width={n2(Math.max(0.4, xOf(s.offset + s.length) - xOf(s.offset)))}
+                    height={BAR_H}
+                    opacity={look.opacity}
+                    className={look.className}
+                  />
+                );
+              })}
+            </g>
+          </Part>
+          <Part tags={["cuts"]}>
+            {chunks.slice(1).map((c) => {
+              const t = span(cut, (c.index - 1) / chunks.length, c.index / chunks.length);
+              if (t <= 0) return null;
               return (
-                <rect
-                  key={s.key}
-                  x={n2(xOf(s.offset))}
-                  y={BAR_Y}
-                  width={n2(Math.max(0.4, xOf(s.offset + s.length) - xOf(s.offset)))}
-                  height={BAR_H}
-                  opacity={look.opacity}
-                  className={look.className}
+                <path
+                  key={`cut${c.index}`}
+                  d={`M${n2(xOf(c.offset))} ${BAR_Y - 4}V${n2(BAR_Y + BAR_H + (lab ? 4 + t * 14 : 3))}`}
+                  strokeWidth={lab ? 1 : 0.7}
+                  className="stroke-ink"
                 />
               );
             })}
-          </g>
-          {chunks.slice(1).map((c) => {
-            const t = span(cut, (c.index - 1) / chunks.length, c.index / chunks.length);
-            if (t <= 0) return null;
-            return (
-              <path
-                key={`cut${c.index}`}
-                d={`M${n2(xOf(c.offset))} ${BAR_Y - 4}V${n2(BAR_Y + BAR_H + (lab ? 4 + t * 14 : 3))}`}
-                strokeWidth={lab ? 1 : 0.7}
-                className="stroke-ink"
-              />
-            );
-          })}
+          </Part>
           {lab ? (
             <LabChunks
               chunks={chunks}
@@ -289,16 +330,20 @@ export function UploadDrawing(props: StarkDrawingProps) {
           ) : (
             <LiveChunks chunks={live?.chunks ?? []} xOf={xOf} p={p} fr={fr} />
           )}
-          {notes.placed.map((n) => (
-            <Para key={n.text} x={X0} y={n.y} width={fr.w} size={9.5}>
-              {n.text}
-            </Para>
-          ))}
+          <Part>
+            {notes.placed.map((n) => (
+              <Para key={n.text} x={X0} y={n.y} width={fr.w} size={9.5}>
+                {n.text}
+              </Para>
+            ))}
+          </Part>
         </g>
       ) : (
-        <Label x={X0} y={120} size={10.5} className="fill-ink-muted">
-          The stub's proof does not exist yet.
-        </Label>
+        <Part>
+          <Label x={X0} y={120} size={10.5} className="fill-ink-muted">
+            The stub's proof does not exist yet.
+          </Label>
+        </Part>
       )}
     </g>
   );
@@ -310,6 +355,7 @@ export function UploadDrawing(props: StarkDrawingProps) {
       title={STARK_TITLES.upload}
       desc={describeUpload(props)}
       mode={mode}
+      hints={uploadHints(lab, chunks)}
       tag={tag}
       reason="Not reached: there is no proof to upload."
       height={height}
@@ -366,114 +412,127 @@ function LabChunks({
         const [range = "", ...carried] = cardLines(segments, c);
         const local = (o: number) => x0 + PAD + ((o - c.offset) / c.length) * (w - 2 * PAD);
         return (
-          <g key={c.index} opacity={appear < 1 ? n2(appear) : undefined}>
-            <rect
-              x={n2(x0)}
-              y={cardY}
-              width={n2(w)}
-              height={n2(cardH)}
-              rx={8}
-              strokeWidth={1}
-              className={done ? `fill-surface ${STARK.stroke}` : "fill-surface stroke-line-strong"}
-            />
-            <Label
-              x={x0 + PAD}
-              y={cardY + cards.titleY}
-              size={10.5}
-              className="fill-ink"
-              weight="medium"
-            >
-              {`Chunk ${c.index + 1}`}
-            </Label>
-            {done ? (
-              <CheckMark
-                x={x1 - 12}
-                y={cardY + cards.titleY - 0.35 * fr.title}
-                s={9}
-                t={span(send, 0.85, 1) * 1.2}
-                className="stroke-success"
+          <Part key={c.index} hint={`chunk-${c.index}`}>
+            <g opacity={appear < 1 ? n2(appear) : undefined}>
+              <rect
+                x={n2(x0)}
+                y={cardY}
+                width={n2(w)}
+                height={n2(cardH)}
+                rx={8}
+                strokeWidth={1}
+                className={
+                  done ? `fill-surface ${STARK.stroke}` : "fill-surface stroke-line-strong"
+                }
               />
-            ) : null}
-            <Label x={x0 + PAD} y={cardY + cards.rangeY} size={8.5} className="fill-ink-faint" mono>
-              {range}
-            </Label>
-            {segments
-              .filter((s) => s.offset < c.offset + c.length && s.offset + s.length > c.offset)
-              .map((s) => {
-                const look = segmentClass(s);
-                const a = local(Math.max(s.offset, c.offset));
-                const b = local(Math.min(s.offset + s.length, c.offset + c.length));
-                return (
-                  <rect
-                    key={s.key}
-                    x={n2(a)}
-                    y={n2(cardY + cards.stripY)}
-                    width={n2(Math.max(0.4, b - a))}
-                    height={7}
-                    opacity={look.opacity}
-                    className={look.className}
-                  />
-                );
-              })}
-            {carried.map((line, k) => (
               <Label
-                key={line}
                 x={x0 + PAD}
-                y={cardY + cards.firstLineY + k * cards.linePitch}
+                y={cardY + cards.titleY}
+                size={10.5}
+                className="fill-ink"
+                weight="medium"
+              >
+                {`Chunk ${c.index + 1}`}
+              </Label>
+              {done ? (
+                <CheckMark
+                  x={x1 - 12}
+                  y={cardY + cards.titleY - 0.35 * fr.title}
+                  s={9}
+                  t={span(send, 0.85, 1) * 1.2}
+                  className="stroke-success"
+                />
+              ) : null}
+              <Label
+                x={x0 + PAD}
+                y={cardY + cards.rangeY}
                 size={8.5}
-                className="fill-ink-muted"
+                className="fill-ink-faint"
                 mono
               >
-                {line}
+                {range}
               </Label>
-            ))}
-            {send > 0 && !done ? (
-              <rect
-                x={n2(x0 + w / 2 - 14)}
-                y={n2(cardY + cardH + 2 + travel * (bufY - cardY - cardH - 10))}
-                width={28}
-                height={8}
-                rx={2}
-                className={STARK.fill}
-                opacity={n2(1 - span(send, 0.7, 1))}
-              />
-            ) : null}
-          </g>
+              {segments
+                .filter((s) => s.offset < c.offset + c.length && s.offset + s.length > c.offset)
+                .map((s) => {
+                  const look = segmentClass(s);
+                  const a = local(Math.max(s.offset, c.offset));
+                  const b = local(Math.min(s.offset + s.length, c.offset + c.length));
+                  return (
+                    <rect
+                      key={s.key}
+                      x={n2(a)}
+                      y={n2(cardY + cards.stripY)}
+                      width={n2(Math.max(0.4, b - a))}
+                      height={7}
+                      opacity={look.opacity}
+                      className={look.className}
+                    />
+                  );
+                })}
+              {carried.map((line, k) => (
+                <Label
+                  key={line}
+                  x={x0 + PAD}
+                  y={cardY + cards.firstLineY + k * cards.linePitch}
+                  size={8.5}
+                  className="fill-ink-muted"
+                  mono
+                >
+                  {line}
+                </Label>
+              ))}
+              {send > 0 && !done ? (
+                <rect
+                  x={n2(x0 + w / 2 - 14)}
+                  y={n2(cardY + cardH + 2 + travel * (bufY - cardY - cardH - 10))}
+                  width={28}
+                  height={8}
+                  rx={2}
+                  className={STARK.fill}
+                  opacity={n2(1 - span(send, 0.7, 1))}
+                />
+              ) : null}
+            </g>
+          </Part>
         );
       })}
-      <Label x={X0} y={bufY + BUFFER_H + 14} size={9.5} className="fill-ink-muted">
-        {bufferCaption(count, fr)}
-      </Label>
-      <Label
-        x={fr.right}
-        y={bufY + BUFFER_H + 14}
-        size={9.5}
-        anchor="end"
-        className="fill-ink-muted"
-        mono
-      >
-        {count}
-      </Label>
-      <rect
-        x={X0}
-        y={bufY}
-        width={fr.w}
-        height={BUFFER_H}
-        rx={4}
-        strokeWidth={1}
-        className="fill-sunken stroke-line-strong"
-      />
-      {written.map((c) => (
+      <Part hint="buffer">
+        <Label x={X0} y={bufY + BUFFER_H + 14} size={9.5} className="fill-ink-muted">
+          {bufferCaption(count, fr)}
+        </Label>
+        <Label
+          x={fr.right}
+          y={bufY + BUFFER_H + 14}
+          size={9.5}
+          anchor="end"
+          className="fill-ink-muted"
+          mono
+        >
+          {count}
+        </Label>
         <rect
-          key={`w${c.index}`}
-          x={n2(xOf(c.offset) + 1)}
-          y={bufY + 3}
-          width={n2(xOf(c.offset + c.length) - xOf(c.offset) - 2)}
-          height={BUFFER_H - 6}
-          rx={2}
-          className={STARK.fill}
-          opacity={0.85}
+          x={X0}
+          y={bufY}
+          width={fr.w}
+          height={BUFFER_H}
+          rx={4}
+          strokeWidth={1}
+          className="fill-sunken stroke-line-strong"
         />
+      </Part>
+      {written.map((c) => (
+        <Part key={`w${c.index}`} hint="buffer" tags={[`written-${c.index}`]}>
+          <rect
+            x={n2(xOf(c.offset) + 1)}
+            y={bufY + 3}
+            width={n2(xOf(c.offset + c.length) - xOf(c.offset) - 2)}
+            height={BUFFER_H - 6}
+            rx={2}
+            className={STARK.fill}
+            opacity={0.85}
+          />
+        </Part>
       ))}
     </g>
   );
@@ -518,74 +577,78 @@ function LiveChunks({
   const bytes = `${formatInteger(landedBytes)} of ${formatInteger(totalBytes)} B`;
   return (
     <g>
-      <Label x={X0} y={CARD_Y - 4} size={9.5} className="fill-ink-faint">
-        One transaction per chunk
-      </Label>
-      {chunks.map((c) => {
-        if (c.index >= shown) return null;
-        const x0 = xOf(c.offset) + 1;
-        const x1 = xOf(c.offset + c.bytes) - 1;
-        return (
-          <rect
-            key={c.index}
-            x={n2(x0)}
-            y={CARD_Y + 4}
-            width={n2(Math.max(1, x1 - x0))}
-            height={28}
-            rx={3}
-            strokeWidth={1}
-            strokeDasharray={c.stage === "queued" ? "2 2" : undefined}
-            opacity={c.stage === "written" ? 0.6 : undefined}
-            className={STAGE_CLASS[c.stage]}
-          />
-        );
-      })}
-      <Label x={X0} y={CARD_Y + 50} size={10} className="fill-ink" mono>
-        {confirmed}
-      </Label>
-      <Label
-        x={beside ? othersX : X0}
-        y={CARD_Y + (beside ? 50 : 50 + 1.5 * counts)}
-        size={10}
-        className="fill-ink-muted"
-        mono
-      >
-        {others}
-      </Label>
-      <Label x={X0} y={BUFFER_Y + BUFFER_H + 14} size={9.5} className="fill-ink-muted">
-        {bufferCaption(bytes, fr)}
-      </Label>
-      <Label
-        x={fr.right}
-        y={BUFFER_Y + BUFFER_H + 14}
-        size={9.5}
-        anchor="end"
-        className="fill-ink-muted"
-        mono
-      >
-        {bytes}
-      </Label>
-      <rect
-        x={X0}
-        y={BUFFER_Y}
-        width={fr.w}
-        height={BUFFER_H}
-        rx={4}
-        strokeWidth={1}
-        className="fill-sunken stroke-line-strong"
-      />
-      {landed.map((c) => (
+      <Part hint="chunks">
+        <Label x={X0} y={CARD_Y - 4} size={9.5} className="fill-ink-faint">
+          One transaction per chunk
+        </Label>
+        {chunks.map((c) => {
+          if (c.index >= shown) return null;
+          const x0 = xOf(c.offset) + 1;
+          const x1 = xOf(c.offset + c.bytes) - 1;
+          return (
+            <rect
+              key={c.index}
+              x={n2(x0)}
+              y={CARD_Y + 4}
+              width={n2(Math.max(1, x1 - x0))}
+              height={28}
+              rx={3}
+              strokeWidth={1}
+              strokeDasharray={c.stage === "queued" ? "2 2" : undefined}
+              opacity={c.stage === "written" ? 0.6 : undefined}
+              className={STAGE_CLASS[c.stage]}
+            />
+          );
+        })}
+        <Label x={X0} y={CARD_Y + 50} size={10} className="fill-ink" mono>
+          {confirmed}
+        </Label>
+        <Label
+          x={beside ? othersX : X0}
+          y={CARD_Y + (beside ? 50 : 50 + 1.5 * counts)}
+          size={10}
+          className="fill-ink-muted"
+          mono
+        >
+          {others}
+        </Label>
+      </Part>
+      <Part hint="buffer">
+        <Label x={X0} y={BUFFER_Y + BUFFER_H + 14} size={9.5} className="fill-ink-muted">
+          {bufferCaption(bytes, fr)}
+        </Label>
+        <Label
+          x={fr.right}
+          y={BUFFER_Y + BUFFER_H + 14}
+          size={9.5}
+          anchor="end"
+          className="fill-ink-muted"
+          mono
+        >
+          {bytes}
+        </Label>
         <rect
-          key={`w${c.index}`}
-          x={n2(xOf(c.offset) + 1)}
-          y={BUFFER_Y + 3}
-          width={n2(Math.max(1, xOf(c.offset + c.bytes) - xOf(c.offset) - 2))}
-          height={BUFFER_H - 6}
-          rx={2}
-          className={STARK.fill}
-          opacity={c.stage === "written" ? 0.55 : 0.85}
+          x={X0}
+          y={BUFFER_Y}
+          width={fr.w}
+          height={BUFFER_H}
+          rx={4}
+          strokeWidth={1}
+          className="fill-sunken stroke-line-strong"
         />
-      ))}
+        {landed.map((c) => (
+          <rect
+            key={`w${c.index}`}
+            x={n2(xOf(c.offset) + 1)}
+            y={BUFFER_Y + 3}
+            width={n2(Math.max(1, xOf(c.offset + c.bytes) - xOf(c.offset) - 2))}
+            height={BUFFER_H - 6}
+            rx={2}
+            className={STARK.fill}
+            opacity={c.stage === "written" ? 0.55 : 0.85}
+          />
+        ))}
+      </Part>
     </g>
   );
 }

@@ -4,6 +4,7 @@
  * eleven are combined with powers of λ into one polynomial D of degree below 16.
  */
 
+import { type HoodHint, Part } from "../../draw/hints.tsx";
 import { STARK_TITLES } from "../titles.ts";
 import { RibbonRow, useRibbonFrame } from "./commitment.tsx";
 import { bezierPath, easeOut, n2, span, stagger, wire } from "./geometry.ts";
@@ -15,12 +16,14 @@ import {
   modeFor,
   Para,
   paraBottom,
+  type RibbonItem,
   ribbonFor,
   STARK,
   StarkSvg,
   share,
   textAt,
   textWidth,
+  transcriptHints,
   useNarrow,
   usePanelScale,
   X0,
@@ -89,6 +92,45 @@ export function describeDeep(props: StarkDrawingProps): string {
   return `FRI starts by combining. With λ = ${deep.lambda} from the transcript, ${deep.formula}, over the ${deep.terms.length} openings: ${deep.terms.map((t) => `${t.label} = ${t.opened} with weight ${t.coefficient}`).join("; ")}. Each quotient is a polynomial only if the opened value is right, so D has degree ${deep.polynomial.degree}, below ${deep.polynomial.degreeBound}, and FRI tests that degree on its ${deep.polynomial.onLde.length} values.`;
 }
 
+/** The DEEP hints: the formula, the opened values, their weights, the sum and D. */
+function deepHints(computed: boolean, ribbon: readonly RibbonItem[]): HoodHint[] {
+  return [
+    {
+      id: "formula",
+      name: "DEEP combination",
+      text: "Each opened value f(z) gives a quotient (f(x) − f(z)) / (x − z); the quotients are summed with powers of λ.",
+      links: ["openings", "weights", "d"],
+    },
+    {
+      id: "openings",
+      name: "Opened values",
+      text: computed
+        ? "The values at ζ and its shifts, computed with toy parameters; each is tied back to its committed polynomial by a quotient."
+        : "The values at ζ and its shifts, drawn, not computed; each is tied back to its committed polynomial by a quotient.",
+      links: ["weights"],
+    },
+    {
+      id: "weights",
+      name: "Powers of λ",
+      text: "Each quotient gets its own power of λ, so that one wrong value cannot be cancelled by another in the sum.",
+      links: ["tx-lambda", "sum"],
+    },
+    {
+      id: "sum",
+      name: "Sum",
+      text: "The weighted quotients added into one polynomial, D.",
+      links: ["weights", "d"],
+    },
+    {
+      id: "d",
+      name: "Polynomial D",
+      text: "Of degree below the trace length only if every opened value is right; FRI then tests this one polynomial.",
+      links: ["sum"],
+    },
+    ...transcriptHints(ribbon, { "tx-lambda": ["weights"] }),
+  ];
+}
+
 export function DeepDrawing(props: StarkDrawingProps) {
   const { run, frame } = props;
   const p = shownProgress(props);
@@ -120,9 +162,11 @@ export function DeepDrawing(props: StarkDrawingProps) {
       <Eyebrow x={X0} y={30}>
         FRI, first step · combine the openings
       </Eyebrow>
-      <Label x={X0} y={48} size={9.5} className="fill-ink-muted" mono opacity={span(p, 0, 0.08)}>
-        {`D(x) = Σₖ λᵏ · (fₖ(x) − fₖ(zₖ)) / (x − zₖ)${deep ? `, λ = ${deep.lambda}` : ""}`}
-      </Label>
+      <Part hint="formula" shown={span(p, 0, 0.08) > 0}>
+        <Label x={X0} y={48} size={9.5} className="fill-ink-muted" mono opacity={span(p, 0, 0.08)}>
+          {`D(x) = Σₖ λᵏ · (fₖ(x) − fₖ(zₖ)) / (x − zₖ)${deep ? `, λ = ${deep.lambda}` : ""}`}
+        </Label>
+      </Part>
     </g>
   );
 
@@ -143,60 +187,78 @@ export function DeepDrawing(props: StarkDrawingProps) {
               opacity={c}
               box="fill-surface stroke-line"
               text="fill-ink"
+              hint="openings"
             >
               {deep ? `${t.label} = ${t.opened}` : t.label}
             </Chip>
-            <Label
-              x={CHIP_X + rows.chipW + 6}
-              y={y + 3}
-              size={9}
-              className="fill-ink-faint"
-              mono
-              opacity={span(w, 0, 0.3)}
+            <Part
+              hint="weights"
+              shown={span(w, 0, 0.3) > 0}
+              hit={{
+                x: CHIP_X + rows.chipW + 4,
+                y: y - 7,
+                width: rows.wireX - CHIP_X - rows.chipW - 4,
+                height: 14,
+              }}
             >
-              {`λ${SUPER[k] ?? ""}`}
-            </Label>
-            <DrawPath
-              d={bezierPath(wire([rows.wireX, y], [SUM[0] - 13, SUM[1]], 0.6))}
-              t={w}
-              strokeWidth={0.8}
-              className={deep ? STARK.stroke : "stroke-line-strong"}
-            />
+              <Label
+                x={CHIP_X + rows.chipW + 6}
+                y={y + 3}
+                size={9}
+                className="fill-ink-faint"
+                mono
+                opacity={span(w, 0, 0.3)}
+              >
+                {`λ${SUPER[k] ?? ""}`}
+              </Label>
+            </Part>
+            <Part tags={["weights"]}>
+              <DrawPath
+                d={bezierPath(wire([rows.wireX, y], [SUM[0] - 13, SUM[1]], 0.6))}
+                t={w}
+                strokeWidth={0.8}
+                className={deep ? STARK.stroke : "stroke-line-strong"}
+              />
+            </Part>
           </g>
         );
       })}
       {sum > 0 ? (
-        <g opacity={sum < 1 ? n2(sum) : undefined}>
-          <circle
-            cx={SUM[0]}
-            cy={SUM[1]}
-            r={13}
-            className={deep ? `${STARK.soft} ${STARK.stroke}` : "fill-surface stroke-line-strong"}
-            strokeWidth={1}
-          />
-          <text
-            x={SUM[0]}
-            y={SUM[1]}
-            dy="0.36em"
-            textAnchor="middle"
-            fontSize={13}
-            className="fill-ink font-mono"
-          >
-            Σ
-          </text>
-        </g>
+        <Part hint="sum">
+          <g opacity={sum < 1 ? n2(sum) : undefined}>
+            <circle
+              cx={SUM[0]}
+              cy={SUM[1]}
+              r={13}
+              className={deep ? `${STARK.soft} ${STARK.stroke}` : "fill-surface stroke-line-strong"}
+              strokeWidth={1}
+            />
+            <text
+              x={SUM[0]}
+              y={SUM[1]}
+              dy="0.36em"
+              textAnchor="middle"
+              fontSize={13}
+              className="fill-ink font-mono"
+            >
+              Σ
+            </text>
+          </g>
+        </Part>
       ) : null}
-      <DrawPath
-        d={`M${SUM[0] + 13} ${SUM[1]}H${SUM[0] + 34}`}
-        t={span(out, 0, 0.2)}
-        strokeWidth={1}
-        className="stroke-line-strong"
-      />
+      <Part tags={["sum"]}>
+        <DrawPath
+          d={`M${SUM[0] + 13} ${SUM[1]}H${SUM[0] + 34}`}
+          t={span(out, 0, 0.2)}
+          strokeWidth={1}
+          className="stroke-line-strong"
+        />
+      </Part>
     </g>
   );
 
   const dNode = (
-    <g>
+    <Part hint="d" shown={span(out, 0.1, 0.3) > 0}>
       {/* D: one polynomial, degree below 16. */}
       <g opacity={n2(span(out, 0.1, 0.3))}>
         <Label x={SUM[0] + 40} y={SUM[1] - 34} size={11.5} className="fill-ink" weight="medium">
@@ -267,7 +329,7 @@ export function DeepDrawing(props: StarkDrawingProps) {
       >
         {DEEP_NOTE}
       </Para>
-    </g>
+    </Part>
   );
 
   const ribbonNode = (
@@ -287,6 +349,7 @@ export function DeepDrawing(props: StarkDrawingProps) {
       title={STARK_TITLES.deep}
       desc={describeDeep(props)}
       mode={mode}
+      hints={deepHints(deep !== null, ribbon)}
       height={ribbonFrame.height}
       panels={[
         { key: "head", box: [16, 18, 320, 54], node: head },

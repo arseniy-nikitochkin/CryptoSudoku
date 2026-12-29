@@ -10,6 +10,7 @@ import { MAX_COMPUTE_UNITS_PER_TRANSACTION } from "../../../../chain/program.ts"
 import { VERIFY_STEP_COMPUTE_LIMIT } from "../../../../chain/schemes.ts";
 import { formatInteger, shortenAddress } from "../../../../lib/format.ts";
 import { verifyStepTopic } from "../../../proof/figures.ts";
+import { type HoodHint, Part } from "../../draw/hints.tsx";
 import { queryStepsTitle, verifyStepTitle } from "../titles.ts";
 import type { StarkCheck, StarkVerifyStep } from "../types.ts";
 import { STEP_COMPUTE_UNITS } from "../verifier.ts";
@@ -179,6 +180,173 @@ function cardStates(props: VerifyDrawingProps): { states: CardState[]; cu: (numb
   };
 }
 
+/** The hint of the step cards other than this drawing's own. */
+const STEPS_HINT: HoodHint = {
+  id: "steps",
+  name: "Verification transactions",
+  text: "One card per verification step, each sent as its own transaction; the bar under each is its compute, a placeholder.",
+};
+
+/** What a step checks, in plain words, for its topic's hint. */
+function stepWords(step: number, total: number): string {
+  if (step === 0)
+    return "redraws every challenge from the public inputs and the proof's roots, then checks the values at ζ and the grinding";
+  if (step === total - 1)
+    return "folds the last FRI round into the final layer at each query and checks that the final layer is one constant";
+  const content = total === STUB_VERIFY_STEPS ? BATCH_CONTENT[step - 1] : undefined;
+  return content
+    ? `checks ${content} at every query`
+    : "checks a batch of the query openings: rows, paths and folds";
+}
+
+/** The hint of a check row of a step's grid, by what it checks. */
+function rowHint(c: StarkCheck): HoodHint {
+  const id = `row-${c.kind}`;
+  const name = rowLabel(c);
+  switch (c.kind) {
+    case "trace-path":
+      return {
+        id,
+        name,
+        text: "At each query, the salted extended row hashes up its path of siblings to the trace root.",
+      };
+    case "quotient-path":
+      return {
+        id,
+        name,
+        text: "At each query, the salted quotient row hashes up its path of siblings to the quotient root.",
+      };
+    case "fri-path":
+      return {
+        id,
+        name,
+        text: `At each query, the salted pair (f(x), f(−x)) hashes up its path to round ${c.round}'s root.`,
+      };
+    case "deep":
+      return {
+        id,
+        name,
+        text: "D, recomputed at the query point from the opened rows and the out-of-domain values, must equal round 0's value there.",
+      };
+    case "fold":
+      return {
+        id,
+        name,
+        text: `Round ${(c.round ?? 1) - 1}'s pair, folded with its β, must equal the value opened in round ${c.round} at the folded point.`,
+      };
+    case "final-value":
+      return {
+        id,
+        name,
+        text: "Round 3's pair, folded with β₃, must equal the final layer's value at the query's point.",
+      };
+    case "final-degree":
+      return {
+        id,
+        name,
+        text: "The final layer's values must interpolate to a constant, as they do only if D has a low degree.",
+      };
+    default:
+      return { id, name, text: c.detail };
+  }
+}
+
+/** A verification step's hints: the cards, the step, its compute, and its checks. */
+function verifyHints(
+  props: VerifyDrawingProps,
+  total: number,
+  s: StarkVerifyStep | null,
+  ran: (c: StarkCheck) => boolean,
+): HoodHint[] {
+  const { run, step } = props;
+  const topic = verifyStepTopic(step, total);
+  const words = stepWords(step, total);
+  const out: HoodHint[] = [
+    STEPS_HINT,
+    {
+      id: "this-step",
+      name: `Step ${step + 1}`,
+      text:
+        step === total - 1
+          ? "This step's own transaction; the final transaction is sent only once it has passed."
+          : "This step's own transaction; the next step is sent only once it has passed.",
+      links: ["topic", "compute"],
+    },
+    {
+      id: "topic",
+      name: topic,
+      text: run
+        ? `This step ${words}.`
+        : "Drawn, not computed: a real verifier runs these checks here, but the stub's transaction runs none of them.",
+      links: ["this-step"],
+    },
+    {
+      id: "compute",
+      name: "Compute",
+      text: run
+        ? "The step's compute, the stub's placeholder, against the 1.2 million a step may use and the 1.4 million a transaction allows."
+        : "The compute the stub's transaction reported, a placeholder, against 1.2 million per step and 1.4 million per transaction.",
+    },
+  ];
+  if (!run || !s) return out;
+  if (s.index === 0) {
+    for (const c of s.checks) {
+      const id = `check-${c.kind}`;
+      if (!ran(c)) {
+        out.push({
+          id,
+          name: c.label,
+          text: "Not run: the transaction stops at the first failed check.",
+        });
+        continue;
+      }
+      if (c.kind === "out-of-domain")
+        out.push({
+          id,
+          name: c.label,
+          text: c.pass
+            ? "With ζ redrawn from the replayed transcript, C(ζ) from the opened values equals Q(ζ)·(ζ¹⁶ − 1)."
+            : "The signer's wallet redraws ζ differently from the prover's, so the opened values fail C(ζ) = Q(ζ)·(ζ¹⁶ − 1).",
+          links: c.pass ? [] : ["divergence"],
+        });
+      else if (c.kind === "grinding")
+        out.push({
+          id,
+          name: c.label,
+          text: "One hash of the transcript state and the nonce must start with the required zero bits.",
+        });
+      else
+        out.push({
+          id,
+          name: c.label,
+          text: "The proof's bytes parse into the fixed layout with every field element in range, so each part is read where it belongs.",
+        });
+    }
+    if (run.divergence)
+      out.push({
+        id: "divergence",
+        name: "Transcripts part",
+        text: "The proof was made for another wallet; absorbing the signer's wallet instead changes every challenge drawn after it.",
+        links: ["check-out-of-domain"],
+      });
+    return out;
+  }
+  const seen = new Set<string>();
+  for (const c of s.checks) {
+    const hint = rowHint(c);
+    if (seen.has(hint.id)) continue;
+    seen.add(hint.id);
+    out.push(hint);
+  }
+  for (let q = 0; q < 4; q++)
+    out.push({
+      id: `col-${q}`,
+      name: `Query q${SUB[q]}`,
+      text: "The checks at one query position, drawn from the transcript.",
+    });
+  return out;
+}
+
 export function describeVerifyStep(props: VerifyDrawingProps): string {
   const { run, live, step } = props;
   const total = run ? STUB_VERIFY_STEPS : (live?.verifyTotal ?? STUB_VERIFY_STEPS);
@@ -233,6 +401,8 @@ export function VerifyDrawing(props: VerifyDrawingProps) {
     ? checksY + checksH + 14
     : Math.max(HEIGHT - 8 + shift, checksY + checksH + 14);
   const height = footY + foot.extra + (fr.narrow ? 30 : 8);
+  const firstFail = s ? s.checks.findIndex((c) => !c.pass) : -1;
+  const ran = (c: StarkCheck) => firstFail < 0 || (s?.checks.indexOf(c) ?? 0) <= firstFail;
 
   const body = (
     <g>
@@ -242,6 +412,7 @@ export function VerifyDrawing(props: VerifyDrawingProps) {
 
       {/* The transactions. */}
       <StepCards
+        hintOf={(i) => (i === step ? "this-step" : "steps")}
         states={states}
         cu={cu}
         current={(i) => i === step}
@@ -252,69 +423,77 @@ export function VerifyDrawing(props: VerifyDrawingProps) {
       />
 
       {/* The current step. */}
-      <Label x={X0} y={PANEL_Y} size={12} className="fill-ink" weight="medium">
-        {verifyStepTopic(step, total)}
-      </Label>
-      {lines.map((line, k) => (
-        <Label
-          key={line}
-          x={X0}
-          y={PANEL_Y + 16 + k * summaryPitch}
-          size={9.5}
-          className="fill-ink-faint"
-        >
-          {line}
+      <Part hint="topic">
+        <Label x={X0} y={PANEL_Y} size={12} className="fill-ink" weight="medium">
+          {verifyStepTopic(step, total)}
         </Label>
-      ))}
+        {lines.map((line, k) => (
+          <Label
+            key={line}
+            x={X0}
+            y={PANEL_Y + 16 + k * summaryPitch}
+            size={9.5}
+            className="fill-ink-faint"
+          >
+            {line}
+          </Label>
+        ))}
+      </Part>
 
       {/* Compute against the limits. */}
-      <g opacity={reached ? undefined : 0.5}>
-        <rect x={X0} y={barY} width={fr.w} height={8} rx={4} className="fill-sunken" />
-        {units > 0 ? (
-          <rect
-            x={X0}
-            y={barY}
-            width={n2(scale(units) * bar)}
-            height={8}
-            rx={4}
-            className={s?.outcome === "fail" ? "fill-danger" : STARK.fill}
+      <Part hint="compute">
+        <g opacity={reached ? undefined : 0.5}>
+          <rect x={X0} y={barY} width={fr.w} height={8} rx={4} className="fill-sunken" />
+          {units > 0 ? (
+            <rect
+              x={X0}
+              y={barY}
+              width={n2(scale(units) * bar)}
+              height={8}
+              rx={4}
+              className={s?.outcome === "fail" ? "fill-danger" : STARK.fill}
+            />
+          ) : null}
+          <path
+            d={`M${n2(X0 + scale(VERIFY_STEP_COMPUTE_LIMIT))} ${barY - 4}V${barY + 12}`}
+            strokeWidth={1}
+            strokeDasharray="2 2"
+            className="stroke-ink-muted"
           />
-        ) : null}
-        <path
-          d={`M${n2(X0 + scale(VERIFY_STEP_COMPUTE_LIMIT))} ${barY - 4}V${barY + 12}`}
-          strokeWidth={1}
-          strokeDasharray="2 2"
-          className="stroke-ink-muted"
-        />
-        <Label x={X0} y={barY + 22} size={9} className="fill-ink-muted" mono>
-          {units > 0
-            ? `${formatInteger(Math.round(units * bar))} CU${fr.narrow ? "" : " · placeholder"}`
-            : "Compute not reported"}
-        </Label>
-        <Label
-          x={X0 + scale(VERIFY_STEP_COMPUTE_LIMIT) - 5}
-          y={barY - 6}
-          size={9}
-          anchor="end"
-          className="fill-ink-faint"
-          mono
-        >
-          1.2M per step
-        </Label>
-        <Label x={fr.right} y={barY + 22} size={9} anchor="end" className="fill-ink-faint" mono>
-          {fr.narrow ? "1.4M per tx" : "1.4M per transaction"}
-        </Label>
-      </g>
+          <Label x={X0} y={barY + 22} size={9} className="fill-ink-muted" mono>
+            {units > 0
+              ? `${formatInteger(Math.round(units * bar))} CU${fr.narrow ? "" : " · placeholder"}`
+              : "Compute not reported"}
+          </Label>
+          <Label
+            x={X0 + scale(VERIFY_STEP_COMPUTE_LIMIT) - 5}
+            y={barY - 6}
+            size={9}
+            anchor="end"
+            className="fill-ink-faint"
+            mono
+          >
+            1.2M per step
+          </Label>
+          <Label x={fr.right} y={barY + 22} size={9} anchor="end" className="fill-ink-faint" mono>
+            {fr.narrow ? "1.4M per tx" : "1.4M per transaction"}
+          </Label>
+        </g>
+      </Part>
 
       {run && s && reached ? <Checks run={run} s={s} p={p} y0={checksY} fr={fr} /> : null}
       {!run ? (
-        <Para x={X0} y={checksY + 10} width={fr.w}>
-          The checks are drawn, not computed: the stub's verifier counts placeholder compute.
-        </Para>
+        <Part>
+          <Para x={X0} y={checksY + 10} width={fr.w}>
+            The checks are drawn, not computed: the stub's verifier counts placeholder compute.
+          </Para>
+        </Part>
       ) : null}
-      <Para x={X0} y={footY} width={fr.w} size={9}>
-        {FOOT}
-      </Para>
+      <Part>
+        <Para x={X0} y={footY} width={fr.w} size={9}>
+          {FOOT}
+        </Para>
+      </Part>
     </g>
   );
 
@@ -325,6 +504,7 @@ export function VerifyDrawing(props: VerifyDrawingProps) {
       title={verifyStepTitle(step, total)}
       desc={describeVerifyStep(props)}
       mode={mode}
+      hints={verifyHints(props, total, s, ran)}
       height={height}
       tag={mode === "computed" ? "Toy proof · placeholder compute" : undefined}
       reason={
@@ -354,6 +534,7 @@ function checksHeight(
 
 /** The row of transaction cards, one per step, each with its compute. */
 function StepCards({
+  hintOf,
   states,
   cu,
   current,
@@ -362,6 +543,8 @@ function StepCards({
   pulse,
   w,
 }: {
+  /** The hint each card shows, by step. */
+  hintOf: (i: number) => string;
   states: readonly CardState[];
   cu: readonly (number | null)[];
   /** Whether a step is the one, or one of those, this drawing is about. */
@@ -395,73 +578,77 @@ function StepCards({
                   : "fill-canvas stroke-line";
         return (
           // biome-ignore lint/suspicious/noArrayIndexKey: steps are positional
-          <g key={i} opacity={state === "not-reached" ? 0.5 : undefined}>
-            <rect
-              x={n2(x)}
-              y={CARD_Y}
-              width={n2(cardW)}
-              height={CARD_H}
-              rx={6}
-              strokeWidth={here ? 1.4 : 1}
-              strokeDasharray={state === "not-reached" || state === "upcoming" ? "2 3" : undefined}
-              className={box}
-            />
-            <Label
-              x={x + 7}
-              y={CARD_Y + 15}
-              size={10}
-              className={here ? "fill-ink" : "fill-ink-muted"}
-              mono
-              weight={here ? "medium" : undefined}
-            >
-              {String(i + 1)}
-            </Label>
-            {state === "passed" ? (
-              <CheckMark
-                x={x + cardW - 10}
-                y={CARD_Y + 11}
-                s={8}
-                t={1}
-                className="stroke-success"
+          <Part key={i} hint={hintOf(i)}>
+            <g opacity={state === "not-reached" ? 0.5 : undefined}>
+              <rect
+                x={n2(x)}
+                y={CARD_Y}
+                width={n2(cardW)}
+                height={CARD_H}
+                rx={6}
+                strokeWidth={here ? 1.4 : 1}
+                strokeDasharray={
+                  state === "not-reached" || state === "upcoming" ? "2 3" : undefined
+                }
+                className={box}
               />
-            ) : null}
-            {state === "failed" ? (
-              <CrossMark
-                x={x + cardW - 10}
-                y={CARD_Y + 11}
-                s={7}
-                t={mark(i)}
-                className="stroke-danger"
-              />
-            ) : null}
-            {state === "active" && here ? (
-              <circle
-                cx={n2(x + cardW - 10)}
-                cy={CARD_Y + 11}
-                r={2.5}
-                className={STARK.fill}
-                opacity={pulse}
-              />
-            ) : null}
-            <rect
-              x={n2(x + 6)}
-              y={CARD_Y + CARD_H - 10}
-              width={n2(cardW - 12)}
-              height={3}
-              rx={1.5}
-              className="fill-line"
-            />
-            {used !== null && state !== "upcoming" ? (
+              <Label
+                x={x + 7}
+                y={CARD_Y + 15}
+                size={10}
+                className={here ? "fill-ink" : "fill-ink-muted"}
+                mono
+                weight={here ? "medium" : undefined}
+              >
+                {String(i + 1)}
+              </Label>
+              {state === "passed" ? (
+                <CheckMark
+                  x={x + cardW - 10}
+                  y={CARD_Y + 11}
+                  s={8}
+                  t={1}
+                  className="stroke-success"
+                />
+              ) : null}
+              {state === "failed" ? (
+                <CrossMark
+                  x={x + cardW - 10}
+                  y={CARD_Y + 11}
+                  s={7}
+                  t={mark(i)}
+                  className="stroke-danger"
+                />
+              ) : null}
+              {state === "active" && here ? (
+                <circle
+                  cx={n2(x + cardW - 10)}
+                  cy={CARD_Y + 11}
+                  r={2.5}
+                  className={STARK.fill}
+                  opacity={pulse}
+                />
+              ) : null}
               <rect
                 x={n2(x + 6)}
                 y={CARD_Y + CARD_H - 10}
-                width={n2((cardW - 12) * (used / MAX_COMPUTE_UNITS_PER_TRANSACTION) * bar(i))}
+                width={n2(cardW - 12)}
                 height={3}
                 rx={1.5}
-                className={state === "failed" ? "fill-danger" : STARK.fill}
+                className="fill-line"
               />
-            ) : null}
-          </g>
+              {used !== null && state !== "upcoming" ? (
+                <rect
+                  x={n2(x + 6)}
+                  y={CARD_Y + CARD_H - 10}
+                  width={n2((cardW - 12) * (used / MAX_COMPUTE_UNITS_PER_TRANSACTION) * bar(i))}
+                  height={3}
+                  rx={1.5}
+                  className={state === "failed" ? "fill-danger" : STARK.fill}
+                />
+              ) : null}
+            </g>
+          </Part>
         );
       })}
     </g>
@@ -496,46 +683,52 @@ function Checks({
           const t = at(k, s.checks.length);
           const y = CHECKS_Y - 4 + k * (fr.narrow ? 30 : 16);
           if (!ran(k)) {
-            return fr.narrow ? (
-              <Para key={c.id} x={X0 + 18} y={y} width={fr.w - 18} size={9.5}>
-                {`${c.label}: not run, the transaction stops at the first failure`}
-              </Para>
-            ) : (
-              <Label key={c.id} x={X0 + 18} y={y} size={9.5} className="fill-ink-faint">
-                {`${c.label}: not run, the transaction stops at the first failure`}
-              </Label>
+            return (
+              <Part key={c.id} hint={`check-${c.kind}`}>
+                {fr.narrow ? (
+                  <Para x={X0 + 18} y={y} width={fr.w - 18} size={9.5}>
+                    {`${c.label}: not run, the transaction stops at the first failure`}
+                  </Para>
+                ) : (
+                  <Label x={X0 + 18} y={y} size={9.5} className="fill-ink-faint">
+                    {`${c.label}: not run, the transaction stops at the first failure`}
+                  </Label>
+                )}
+              </Part>
             );
           }
           return (
-            <g key={c.id} opacity={t > 0 ? undefined : 0.35}>
-              {c.pass ? (
-                <CheckMark x={X0 + 6} y={y - 3.5} s={9} t={t * 1.4} className="stroke-success" />
-              ) : (
-                <CrossMark x={X0 + 6} y={y - 3.5} s={8} t={t * 1.4} className="stroke-danger" />
-              )}
-              <Label
-                x={X0 + 18}
-                y={y}
-                size={10}
-                className={c.pass ? "fill-ink" : "fill-danger"}
-                weight="medium"
-              >
-                {c.label}
-              </Label>
-              <Label
-                x={fr.narrow ? X0 + 18 : X0 + 140}
-                y={fr.narrow ? y + 13 : y}
-                size={9}
-                className="fill-ink-muted"
-                mono
-              >
-                {c.kind === "out-of-domain" && run.verification?.outOfDomain
-                  ? `ζ = ${run.verification.outOfDomain.zeta}: C(ζ) = ${run.verification.outOfDomain.composition}, Q(ζ)·(ζ¹⁶−1) = ${run.verification.outOfDomain.expected}`
-                  : c.kind === "grinding"
-                    ? `Nonce ${run.prover?.grinding.nonce ?? ""}: ${c.pass ? "8 zero bits" : c.actual}`
-                    : `${formatInteger(run.proof?.size ?? 0)} B, fixed layout`}
-              </Label>
-            </g>
+            <Part key={c.id} hint={`check-${c.kind}`}>
+              <g opacity={t > 0 ? undefined : 0.35}>
+                {c.pass ? (
+                  <CheckMark x={X0 + 6} y={y - 3.5} s={9} t={t * 1.4} className="stroke-success" />
+                ) : (
+                  <CrossMark x={X0 + 6} y={y - 3.5} s={8} t={t * 1.4} className="stroke-danger" />
+                )}
+                <Label
+                  x={X0 + 18}
+                  y={y}
+                  size={10}
+                  className={c.pass ? "fill-ink" : "fill-danger"}
+                  weight="medium"
+                >
+                  {c.label}
+                </Label>
+                <Label
+                  x={fr.narrow ? X0 + 18 : X0 + 140}
+                  y={fr.narrow ? y + 13 : y}
+                  size={9}
+                  className="fill-ink-muted"
+                  mono
+                >
+                  {c.kind === "out-of-domain" && run.verification?.outOfDomain
+                    ? `ζ = ${run.verification.outOfDomain.zeta}: C(ζ) = ${run.verification.outOfDomain.composition}, Q(ζ)·(ζ¹⁶−1) = ${run.verification.outOfDomain.expected}`
+                    : c.kind === "grinding"
+                      ? `Nonce ${run.prover?.grinding.nonce ?? ""}: ${c.pass ? "8 zero bits" : c.actual}`
+                      : `${formatInteger(run.proof?.size ?? 0)} B, fixed layout`}
+                </Label>
+              </g>
+            </Part>
           );
         })}
         {run.divergence && zeta ? (
@@ -554,7 +747,7 @@ function Checks({
       {[0, 1, 2, 3].map((q) => {
         const at = run.verification?.queries[q]?.position ?? "";
         return fr.narrow ? (
-          <g key={q}>
+          <Part key={q} hint={`col-${q}`}>
             <Label
               x={col(q)}
               y={CHECKS_Y - 12}
@@ -568,19 +761,13 @@ function Checks({
             <Label x={col(q)} y={CHECKS_Y} size={9} anchor="middle" className="fill-ink-faint" mono>
               {`@${at}`}
             </Label>
-          </g>
+          </Part>
         ) : (
-          <Label
-            key={q}
-            x={col(q)}
-            y={CHECKS_Y}
-            size={9}
-            anchor="middle"
-            className="fill-ink-faint"
-            mono
-          >
-            {`q${SUB[q]} @ ${at}`}
-          </Label>
+          <Part key={q} hint={`col-${q}`}>
+            <Label x={col(q)} y={CHECKS_Y} size={9} anchor="middle" className="fill-ink-faint" mono>
+              {`q${SUB[q]} @ ${at}`}
+            </Label>
+          </Part>
         );
       })}
       {rows.map((row, r) => {
@@ -588,13 +775,16 @@ function Checks({
         // Narrow: a row that checks the whole step puts its mark first and its detail under it.
         const stacks = row.whole !== null && wholeStacks(row.whole, fr);
         const wholeX = stacks ? X0 + 6 : col(0);
+        const rowHintId = `row-${(row.whole ?? row.byQuery.find((c) => c !== null))?.kind ?? ""}`;
         return (
           <g key={row.label}>
-            <Label x={stacks ? X0 + 18 : X0} y={y} size={10} className="fill-ink-muted">
-              {row.label}
-            </Label>
+            <Part hint={rowHintId}>
+              <Label x={stacks ? X0 + 18 : X0} y={y} size={10} className="fill-ink-muted">
+                {row.label}
+              </Label>
+            </Part>
             {row.whole ? (
-              <g>
+              <Part hint={rowHintId}>
                 {row.whole.pass ? (
                   <CheckMark
                     x={wholeX}
@@ -628,40 +818,39 @@ function Checks({
                     {wholeDetail(row.whole)}
                   </Label>
                 )}
-              </g>
+              </Part>
             ) : (
               row.byQuery.map((c, q) => {
                 if (!c) return null;
                 const k = order.indexOf(c);
                 const t = at(k, order.length);
-                if (!ran(k))
-                  return (
-                    <circle
-                      key={c.id}
-                      cx={col(q)}
-                      cy={y - 3.5}
-                      r={2}
-                      className="fill-line-strong"
-                    />
-                  );
-                return c.pass ? (
-                  <CheckMark
+                return (
+                  <Part
                     key={c.id}
-                    x={col(q)}
-                    y={y - 3.5}
-                    s={9}
-                    t={t * 1.4}
-                    className="stroke-success"
-                  />
-                ) : (
-                  <CrossMark
-                    key={c.id}
-                    x={col(q)}
-                    y={y - 3.5}
-                    s={8}
-                    t={t * 1.4}
-                    className="stroke-danger"
-                  />
+                    hint={rowHintId}
+                    tags={[`col-${q}`]}
+                    hit={{ x: col(q) - 8, y: y - 11, width: 16, height: 15 }}
+                  >
+                    {!ran(k) ? (
+                      <circle cx={col(q)} cy={y - 3.5} r={2} className="fill-line-strong" />
+                    ) : c.pass ? (
+                      <CheckMark
+                        x={col(q)}
+                        y={y - 3.5}
+                        s={9}
+                        t={t * 1.4}
+                        className="stroke-success"
+                      />
+                    ) : (
+                      <CrossMark
+                        x={col(q)}
+                        y={y - 3.5}
+                        s={8}
+                        t={t * 1.4}
+                        className="stroke-danger"
+                      />
+                    )}
+                  </Part>
                 );
               })
             )}
@@ -719,26 +908,28 @@ function Divergence({
   if (!run.divergence) return null;
   const box = divergenceLayout(run, fr);
   return (
-    <g opacity={n2(span(p, 0.6, 0.8))}>
-      <rect x={X0} y={y} width={fr.w} height={n2(box.h)} rx={6} className="fill-danger-soft" />
-      {box.madeLines.map((line, k) => (
-        <Label key={line} x={X0 + 10} y={y + 16 + k * box.pitch} size={9.5} className="fill-ink">
-          {line}
-        </Label>
-      ))}
-      {box.pairLines.map((line, k) => (
-        <Label
-          key={line}
-          x={X0 + 10}
-          y={y + box.pairsY + k * box.pitch}
-          size={9.5}
-          className="fill-ink-muted"
-          mono
-        >
-          {line}
-        </Label>
-      ))}
-    </g>
+    <Part hint="divergence" shown={span(p, 0.6, 0.8) > 0}>
+      <g opacity={n2(span(p, 0.6, 0.8))}>
+        <rect x={X0} y={y} width={fr.w} height={n2(box.h)} rx={6} className="fill-danger-soft" />
+        {box.madeLines.map((line, k) => (
+          <Label key={line} x={X0 + 10} y={y + 16 + k * box.pitch} size={9.5} className="fill-ink">
+            {line}
+          </Label>
+        ))}
+        {box.pairLines.map((line, k) => (
+          <Label
+            key={line}
+            x={X0 + 10}
+            y={y + box.pairsY + k * box.pitch}
+            size={9.5}
+            className="fill-ink-muted"
+            mono
+          >
+            {line}
+          </Label>
+        ))}
+      </g>
+    </Part>
   );
 }
 
@@ -803,6 +994,44 @@ export function describeVerifyBatches(props: StarkDrawingProps): string {
   return `${head} ${rows.join("; ")}.`;
 }
 
+/** The batches' hints: the cards, the batches as a whole, the query columns and each batch. */
+function batchesHints(
+  props: StarkDrawingProps,
+  total: number,
+  steps: readonly number[],
+): HoodHint[] {
+  const lab = props.run !== null;
+  return [
+    STEPS_HINT,
+    {
+      id: "batch-steps",
+      name: "Query batches",
+      text: "The steps that check the query openings, each its own transaction, so that no one step goes over its compute.",
+      links: ["batch-rows"],
+    },
+    ...(lab
+      ? [
+          {
+            id: "batch-queries",
+            name: "Queries",
+            text: "One mark per query in each batch: whether every check of that query in the step passed.",
+          },
+        ]
+      : []),
+    ...steps.map((i, k): HoodHint => {
+      const content = total === STUB_VERIFY_STEPS ? BATCH_CONTENT[k] : undefined;
+      const words = content ? `checks ${content} at every query` : "checks a batch of the queries";
+      return {
+        id: `batch-${i}`,
+        name: `Step ${i + 1}`,
+        text: lab
+          ? `One transaction that ${words}.`
+          : `One transaction in which a real verifier ${words}; the stub checks none of it.`,
+      };
+    }),
+  ];
+}
+
 /** Steps 2 to 7 side by side: their transactions, what each checks, and how it went. */
 export function VerifyBatchesDrawing(props: StarkDrawingProps) {
   const { run, live, frame } = props;
@@ -836,6 +1065,7 @@ export function VerifyBatchesDrawing(props: StarkDrawingProps) {
         {`On-chain verification · steps 2 to ${total - 1} of ${total}`}
       </Eyebrow>
       <StepCards
+        hintOf={(i) => (steps.includes(i) ? "batch-steps" : "steps")}
         states={states}
         cu={cu}
         current={(i) => steps.includes(i)}
@@ -844,24 +1074,27 @@ export function VerifyBatchesDrawing(props: StarkDrawingProps) {
         pulse={1}
         w={fr.w}
       />
-      <Label x={X0} y={PANEL_Y} size={12} className="fill-ink" weight="medium">
-        {fr.narrow
-          ? `Queries, in ${steps.length} batches`
-          : `Queries, in ${steps.length} batches: one transaction each`}
-      </Label>
+      <Part hint="batch-steps">
+        <Label x={X0} y={PANEL_Y} size={12} className="fill-ink" weight="medium">
+          {fr.narrow
+            ? `Queries, in ${steps.length} batches`
+            : `Queries, in ${steps.length} batches: one transaction each`}
+        </Label>
+      </Part>
       {run
         ? [0, 1, 2, 3].map((q) => (
-            <Label
-              key={q}
-              x={MARK_X + q * 20}
-              y={fr.narrow ? PANEL_Y + 16 : PANEL_Y}
-              size={9}
-              anchor="middle"
-              className="fill-ink-faint"
-              mono
-            >
-              {`q${SUB[q]}`}
-            </Label>
+            <Part key={q} hint="batch-queries">
+              <Label
+                x={MARK_X + q * 20}
+                y={fr.narrow ? PANEL_Y + 16 : PANEL_Y}
+                size={9}
+                anchor="middle"
+                className="fill-ink-faint"
+                mono
+              >
+                {`q${SUB[q]}`}
+              </Label>
+            </Part>
           ))
         : null}
       {steps.map((i, k) => {
@@ -875,61 +1108,67 @@ export function VerifyBatchesDrawing(props: StarkDrawingProps) {
             : null
           : (cu[i] ?? null);
         return (
-          <g key={i} opacity={n2(0.25 + 0.75 * t)}>
-            <Label x={X0} y={y} size={10} className="fill-ink-muted" mono>
-              {`Step ${i + 1}`}
-            </Label>
-            <Label x={X0 + 50} y={y} size={10.5} className="fill-ink">
-              {verifyStepTopic(i, total)}
-            </Label>
-            <Label x={X0 + 50} y={y + 12} size={9} className="fill-ink-faint">
-              {total === STUB_VERIFY_STEPS ? capital(BATCH_CONTENT[k] ?? "") : "A batch of queries"}
-            </Label>
-            {run && s && s.outcome !== "not-reached"
-              ? [0, 1, 2, 3].map((q) => {
-                  const ok = queryPassed(s, q);
-                  if (ok === null) return null;
-                  return ok ? (
-                    <CheckMark
-                      key={q}
-                      x={MARK_X + q * 20}
-                      y={y - 3.5}
-                      s={9}
-                      t={t * 1.4}
-                      className="stroke-success"
-                    />
-                  ) : (
-                    <CrossMark
-                      key={q}
-                      x={MARK_X + q * 20}
-                      y={y - 3.5}
-                      s={8}
-                      t={t * 1.4}
-                      className="stroke-danger"
-                    />
-                  );
-                })
-              : null}
-            {!run ? (
-              <Label
-                x={fr.narrow ? fr.right : MARK_X - 8}
-                y={y}
-                size={9.5}
-                anchor={fr.narrow ? "end" : "start"}
-                className={liveStage === "failed" ? "fill-danger" : "fill-ink-muted"}
-              >
-                {capital(LIVE_STAGE_WORDS[liveStage] ?? liveStage)}
+          <Part key={i} hint={`batch-${i}`} tags={["batch-rows"]}>
+            <g opacity={n2(0.25 + 0.75 * t)}>
+              <Label x={X0} y={y} size={10} className="fill-ink-muted" mono>
+                {`Step ${i + 1}`}
               </Label>
-            ) : null}
-            <Label x={X1} y={y} size={9} anchor="end" className="fill-ink-faint" mono minor>
-              {units !== null ? `${formatInteger(units)} CU` : "–"}
-            </Label>
-          </g>
+              <Label x={X0 + 50} y={y} size={10.5} className="fill-ink">
+                {verifyStepTopic(i, total)}
+              </Label>
+              <Label x={X0 + 50} y={y + 12} size={9} className="fill-ink-faint">
+                {total === STUB_VERIFY_STEPS
+                  ? capital(BATCH_CONTENT[k] ?? "")
+                  : "A batch of queries"}
+              </Label>
+              {run && s && s.outcome !== "not-reached"
+                ? [0, 1, 2, 3].map((q) => {
+                    const ok = queryPassed(s, q);
+                    if (ok === null) return null;
+                    return ok ? (
+                      <CheckMark
+                        key={q}
+                        x={MARK_X + q * 20}
+                        y={y - 3.5}
+                        s={9}
+                        t={t * 1.4}
+                        className="stroke-success"
+                      />
+                    ) : (
+                      <CrossMark
+                        key={q}
+                        x={MARK_X + q * 20}
+                        y={y - 3.5}
+                        s={8}
+                        t={t * 1.4}
+                        className="stroke-danger"
+                      />
+                    );
+                  })
+                : null}
+              {!run ? (
+                <Label
+                  x={fr.narrow ? fr.right : MARK_X - 8}
+                  y={y}
+                  size={9.5}
+                  anchor={fr.narrow ? "end" : "start"}
+                  className={liveStage === "failed" ? "fill-danger" : "fill-ink-muted"}
+                >
+                  {capital(LIVE_STAGE_WORDS[liveStage] ?? liveStage)}
+                </Label>
+              ) : null}
+              <Label x={X1} y={y} size={9} anchor="end" className="fill-ink-faint" mono minor>
+                {units !== null ? `${formatInteger(units)} CU` : "–"}
+              </Label>
+            </g>
+          </Part>
         );
       })}
-      <Para x={X0} y={footY} width={fr.w} size={9}>
-        {FOOT}
-      </Para>
+      <Part>
+        <Para x={X0} y={footY} width={fr.w} size={9}>
+          {FOOT}
+        </Para>
+      </Part>
     </g>
   );
 
@@ -940,6 +1179,7 @@ export function VerifyBatchesDrawing(props: StarkDrawingProps) {
       title={queryStepsTitle(total)}
       desc={describeVerifyBatches(props)}
       mode={mode}
+      hints={batchesHints(props, total, steps)}
       height={height}
       tag={mode === "computed" ? "Toy proof · placeholder compute" : undefined}
       reason={

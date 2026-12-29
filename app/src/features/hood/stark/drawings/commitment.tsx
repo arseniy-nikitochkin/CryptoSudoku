@@ -4,6 +4,7 @@
  */
 
 import type { ReactNode } from "react";
+import { type HoodHint, Part } from "../../draw/hints.tsx";
 import { useHoodView } from "../../draw/svg.tsx";
 import { LDE_SIZE } from "../params.ts";
 import { STARK_TITLES } from "../titles.ts";
@@ -24,12 +25,13 @@ import {
   TranscriptRibbon,
   textAt,
   textWidth,
+  transcriptHints,
   useNarrow,
   useText,
   X0,
   X1,
 } from "./kit.tsx";
-import { levelY, MerkleTreeFigure, type TreeLayout } from "./merkle.tsx";
+import { levelY, MERKLE_TAGS, MerkleTreeFigure, type TreeLayout } from "./merkle.tsx";
 import { type StarkDrawingProps, shownProgress } from "./props.ts";
 
 /** Height of drawings that carry the transcript ribbon, and the ribbon's line, at the smallest chips. */
@@ -78,9 +80,11 @@ export function RibbonRow({
     return <TranscriptRibbon items={items} y={y} t={t} width={width} {...(at ? { at } : {})} />;
   if (drawn)
     return (
-      <Para x={X0} y={y} width={width}>
-        {drawn}
-      </Para>
+      <Part>
+        <Para x={X0} y={y} width={width}>
+          {drawn}
+        </Para>
+      </Part>
     );
   return null;
 }
@@ -121,6 +125,44 @@ export function describeTraceCommitment(props: StarkDrawingProps): string {
   return `The ${t.leaves.length} extended rows are the leaves. Leaf 0 is SHA-256 of 0x00, its salt ${leaf?.salt} and its row (${leaf?.values.join(", ")}); each node is SHA-256 of 0x01 and its two children. ${t.levels.length} levels lead to the root ${t.root}. The root is absorbed into the transcript, which then gives the constraint challenge α = ${pr.challenges.alpha}.`;
 }
 
+/** The hints of the trace commitment: the leaves, leaf 0 and its path, the levels, the root, the hash rule. */
+function commitmentHints(computed: boolean, ribbon: readonly RibbonItem[]): HoodHint[] {
+  return [
+    {
+      id: "leaves",
+      name: "Leaves",
+      text: "One leaf per extended row: the row's values hashed with a salt that stands in for the hiding mode's randomness.",
+    },
+    ...(computed
+      ? [
+          {
+            id: "leaf-0",
+            name: "Leaf 0",
+            text: "Extended row 0 with its salt; opening it later takes the sibling hashes on its path, from which anyone recomputes the root.",
+            links: [MERKLE_TAGS.path, MERKLE_TAGS.siblings, "root"],
+          },
+        ]
+      : []),
+    {
+      id: "nodes",
+      name: "Hash levels",
+      text: "Each node hashes its two children, level by level, so a change to any leaf changes the root.",
+    },
+    {
+      id: "root",
+      name: "Trace root",
+      text: "One hash that commits to every salted row; it goes into the transcript before any challenge is drawn.",
+      links: ["tx-trace-root", MERKLE_TAGS.root],
+    },
+    {
+      id: "hash-rule",
+      name: "Hash rule",
+      text: "Leaves and nodes are hashed with different prefixes, 0x00 and 0x01, so a leaf can never pass for a node.",
+    },
+    ...transcriptHints(ribbon, { "tx-trace-root": ["root"] }),
+  ];
+}
+
 export function TraceCommitmentDrawing(props: StarkDrawingProps) {
   const { run, frame } = props;
   const p = shownProgress(props);
@@ -152,25 +194,29 @@ export function TraceCommitmentDrawing(props: StarkDrawingProps) {
         rows={span(p, 0, 0.16)}
         hash={span(p, 0.16, 0.8)}
         labelLevels={narrow ? 2 : 3}
+        {...(tree ? { pathLeaf: 0 } : {})}
+        hints={{ leaves: "leaves", leaf: tree ? "leaf-0" : undefined, nodes: "nodes" }}
       />
       {rootT > 0 ? (
-        <g opacity={rootT < 1 ? n2(rootT) : undefined}>
-          <path
-            d={`M240 ${rootY - 5}V${rootY - 12}`}
-            strokeWidth={0.8}
-            className="stroke-line-strong"
-          />
-          <Chip
-            x={156}
-            y={rootY - 32}
-            w={168}
-            h={20}
-            size={10}
-            box={`${STARK.soft} ${STARK.stroke}`}
-          >
-            {tree ? `Root ${shortHex(tree.root, 8, 6)}` : "Root"}
-          </Chip>
-        </g>
+        <Part hint="root">
+          <g opacity={rootT < 1 ? n2(rootT) : undefined}>
+            <path
+              d={`M240 ${rootY - 5}V${rootY - 12}`}
+              strokeWidth={0.8}
+              className="stroke-line-strong"
+            />
+            <Chip
+              x={156}
+              y={rootY - 32}
+              w={168}
+              h={20}
+              size={10}
+              box={`${STARK.soft} ${STARK.stroke}`}
+            >
+              {tree ? `Root ${shortHex(tree.root, 8, 6)}` : "Root"}
+            </Chip>
+          </g>
+        </Part>
       ) : null}
     </g>
   );
@@ -190,37 +236,49 @@ export function TraceCommitmentDrawing(props: StarkDrawingProps) {
   const notes = (
     <g>
       {tree ? (
-        <Label x={X0} y={leafY} size={9.5} className="fill-ink-muted" opacity={span(p, 0.08, 0.16)}>
-          {leafLine}
-        </Label>
+        <Part hint="leaf-0" shown={span(p, 0.08, 0.16) > 0}>
+          <Label
+            x={X0}
+            y={leafY}
+            size={9.5}
+            className="fill-ink-muted"
+            opacity={span(p, 0.08, 0.16)}
+          >
+            {leafLine}
+          </Label>
+        </Part>
       ) : null}
       {tree && rowsBeside ? (
-        <Label
-          x={X1}
-          y={leafY}
-          size={9.5}
-          anchor="end"
-          className="fill-ink-faint"
-          opacity={span(p, 0.08, 0.16)}
-          minor
-        >
-          64 salted rows
-        </Label>
-      ) : null}
-      <g opacity={n2(span(p, 0.16, 0.26))}>
-        {formulaLines.map((line, k) => (
+        <Part tags={["leaves"]}>
           <Label
-            key={line}
-            x={X0}
-            y={251 - (formulaLines.length - 1 - k) * pitch}
-            size={9}
+            x={X1}
+            y={leafY}
+            size={9.5}
+            anchor="end"
             className="fill-ink-faint"
-            mono
+            opacity={span(p, 0.08, 0.16)}
+            minor
           >
-            {line}
+            64 salted rows
           </Label>
-        ))}
-      </g>
+        </Part>
+      ) : null}
+      <Part hint="hash-rule" shown={span(p, 0.16, 0.26) > 0}>
+        <g opacity={n2(span(p, 0.16, 0.26))}>
+          {formulaLines.map((line, k) => (
+            <Label
+              key={line}
+              x={X0}
+              y={251 - (formulaLines.length - 1 - k) * pitch}
+              size={9}
+              className="fill-ink-faint"
+              mono
+            >
+              {line}
+            </Label>
+          ))}
+        </g>
+      </Part>
     </g>
   );
   const ribbonNode = (
@@ -239,6 +297,7 @@ export function TraceCommitmentDrawing(props: StarkDrawingProps) {
       title={STARK_TITLES["trace-commitment"]}
       desc={describeTraceCommitment(props)}
       mode={mode}
+      hints={commitmentHints(tree !== null, ribbon)}
       height={ribbonFrame.height}
       panels={[
         { key: "head", box: [16, 18, 320, 36], node: head },

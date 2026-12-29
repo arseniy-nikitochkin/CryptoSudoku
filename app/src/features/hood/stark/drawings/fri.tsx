@@ -4,6 +4,7 @@
  * folds into one value of the next round. The last layer must be constant.
  */
 
+import { type HoodHint, Part } from "../../draw/hints.tsx";
 import { FINAL_LAYER_SIZE, FRI_ROUNDS, LDE_SIZE } from "../params.ts";
 import { STARK_TITLES } from "../titles.ts";
 import { RibbonRow, useRibbonFrame } from "./commitment.tsx";
@@ -14,11 +15,13 @@ import {
   Eyebrow,
   Label,
   modeFor,
+  type RibbonItem,
   ribbonFor,
   STARK,
   StarkSvg,
   share,
   shortHex,
+  transcriptHints,
   useNarrow,
   X0,
   X1,
@@ -56,6 +59,62 @@ export function describeFri(props: StarkDrawingProps): string {
   return `Each round pairs f(x) with f(−x) and folds them: ${fri.formula}. ${rounds}. The final layer is ${fri.final.values.join(", ")}: the constant ${fri.final.constant}, degree ${fri.final.degree}. Folding halves the degree each round, so only a low-degree D ends as a constant.`;
 }
 
+/** The layer a round folds into: the next round, or the final layer after the last. */
+const nextLayer = (k: number) => (k + 1 < FRI_ROUNDS ? `round-${k + 1}` : "final");
+
+/** FRI's hints: the folding rule, each round with its root and β, and the final layer. */
+function friHints(computed: boolean, ribbon: readonly RibbonItem[]): HoodHint[] {
+  const rounds = [0, 1, 2, 3].flatMap((k): HoodHint[] => [
+    {
+      id: `round-${k}`,
+      name: `Round ${k}`,
+      text:
+        k === 0
+          ? "D's values on the coset: FRI's first layer, folded into the next round with β₀."
+          : `The fold of round ${k - 1}: half as many values, of a polynomial of half the degree.`,
+      links: [`root-${k}`, `beta-${k}`, nextLayer(k)],
+    },
+    {
+      id: `root-${k}`,
+      name: `Round ${k} root`,
+      text: "A Merkle root over this round's values, committed before β is drawn so the prover cannot fold to suit it.",
+      links: [`round-${k}`, `tx-fri-root-${k}`],
+    },
+    {
+      id: `beta-${k}`,
+      name: `Challenge β${SUB[k]}`,
+      text: "Drawn from the transcript after the round's root; it folds each pair (f(x), f(−x)) into one value of the next layer.",
+      links: [`round-${k}`, nextLayer(k), `tx-beta-${k}`],
+    },
+  ]);
+  return [
+    {
+      id: "rule",
+      name: "Folding rule",
+      text: "The values at x and −x combine with β into one value at x² of a polynomial of half the degree.",
+    },
+    ...rounds,
+    {
+      id: "final",
+      name: "Final layer",
+      text: computed
+        ? "The last values, sent whole: one constant with toy parameters, as only a low-degree D can end."
+        : "The last values, sent whole; only a low-degree D folds down to a constant.",
+      links: [`round-${FRI_ROUNDS - 1}`],
+    },
+    ...transcriptHints(
+      ribbon,
+      Object.fromEntries([
+        ...[0, 1, 2, 3].flatMap((k) => [
+          [`tx-fri-root-${k}`, [`root-${k}`]],
+          [`tx-beta-${k}`, [`beta-${k}`]],
+        ]),
+        ["tx-final", ["final"]],
+      ]),
+    ),
+  ];
+}
+
 export function FriDrawing(props: StarkDrawingProps) {
   const { run, frame } = props;
   const p = shownProgress(props);
@@ -77,9 +136,11 @@ export function FriDrawing(props: StarkDrawingProps) {
       <Eyebrow x={X0} y={30}>
         {`FRI · fold ${[0, 1, 2, 3, 4].map((k) => LDE_SIZE >> k).join(" → ")}`}
       </Eyebrow>
-      <Label x={X0} y={46} size={9} className="fill-ink-muted" mono opacity={span(p, 0, 0.06)}>
-        f′(x²) = (f(x) + f(−x))/2 + β·(f(x) − f(−x))/(2x)
-      </Label>
+      <Part hint="rule" shown={span(p, 0, 0.06) > 0}>
+        <Label x={X0} y={46} size={9} className="fill-ink-muted" mono opacity={span(p, 0, 0.06)}>
+          f′(x²) = (f(x) + f(−x))/2 + β·(f(x) − f(−x))/(2x)
+        </Label>
+      </Part>
     </g>
   );
 
@@ -102,73 +163,78 @@ export function FriDrawing(props: StarkDrawingProps) {
     const betaX = narrow ? X0 + 76 : BETA_X;
     return (
       <g key={`r${n}`}>
-        <Label
-          x={X0}
-          y={labelY(k)}
-          size={9.5}
-          className="fill-ink-muted"
-          opacity={span(appear, 0, 0.3)}
-        >
-          {round
-            ? `Round ${k} · ${n} values · degree ${round.degree} < ${round.degreeBound}`
-            : `Round ${k} · ${n} values`}
-        </Label>
-        <path
-          d={`M${X0} ${base}H${n2(X0 + n * PITCH)}`}
-          strokeWidth={0.7}
-          className="stroke-line"
-          opacity={n2(span(appear, 0, 0.2))}
-        />
-        {values.map((v, j) => {
-          if (j >= shown) return null;
-          const h = Math.max(1, share(v) * BAR_H);
-          return (
-            <rect
-              // biome-ignore lint/suspicious/noArrayIndexKey: positional marks of a fixed drawing
-              key={`b${j}`}
-              x={n2(X0 + j * PITCH)}
-              y={n2(base - h)}
-              width={BAR_W}
-              height={n2(h)}
-              rx={0.8}
-              className={fri ? STARK.fill : "fill-line-strong"}
-            />
-          );
-        })}
-        {ghost > 0
-          ? values.slice(n / 2).map((v, j) => {
-              const h = Math.max(1, share(v) * BAR_H);
-              const x = lerp(X0 + (j + n / 2) * PITCH, X0 + j * PITCH + 1.6, slide);
-              return (
-                <rect
-                  // biome-ignore lint/suspicious/noArrayIndexKey: positional marks of a fixed drawing
-                  key={`g${j}`}
-                  x={n2(x)}
-                  y={n2(base - h + slide * 4)}
-                  width={BAR_W}
-                  height={n2(h)}
-                  rx={0.8}
-                  opacity={n2(0.7 * ghost)}
-                  className="fill-ink-muted"
-                />
-              );
-            })
-          : null}
-        {ghost > 0 ? (
+        <Part hint={`round-${k}`} shown={appear > 0}>
           <Label
-            x={narrow ? X0 + 132 : k === 0 ? ROOT_X - 8 : X0 + n * PITCH + 10}
-            y={narrow ? base + 17 : k === 0 ? labelY(0) : base - 6}
-            size={9}
-            anchor={!narrow && k === 0 ? "end" : "start"}
+            x={X0}
+            y={labelY(k)}
+            size={9.5}
             className="fill-ink-muted"
-            opacity={ghost}
-            mono
+            opacity={span(appear, 0, 0.3)}
           >
-            {`Pairs fold with β${SUB[k]}`}
+            {round
+              ? `Round ${k} · ${n} values · degree ${round.degree} < ${round.degreeBound}`
+              : `Round ${k} · ${n} values`}
           </Label>
-        ) : null}
+          <path
+            d={`M${X0} ${base}H${n2(X0 + n * PITCH)}`}
+            strokeWidth={0.7}
+            className="stroke-line"
+            opacity={n2(span(appear, 0, 0.2))}
+          />
+          {values.map((v, j) => {
+            if (j >= shown) return null;
+            const h = Math.max(1, share(v) * BAR_H);
+            return (
+              <rect
+                // biome-ignore lint/suspicious/noArrayIndexKey: positional marks of a fixed drawing
+                key={`b${j}`}
+                x={n2(X0 + j * PITCH)}
+                y={n2(base - h)}
+                width={BAR_W}
+                height={n2(h)}
+                rx={0.8}
+                className={fri ? STARK.fill : "fill-line-strong"}
+              />
+            );
+          })}
+        </Part>
+        <Part tags={[`round-${k}`, nextLayer(k)]}>
+          {ghost > 0
+            ? values.slice(n / 2).map((v, j) => {
+                const h = Math.max(1, share(v) * BAR_H);
+                const x = lerp(X0 + (j + n / 2) * PITCH, X0 + j * PITCH + 1.6, slide);
+                return (
+                  <rect
+                    // biome-ignore lint/suspicious/noArrayIndexKey: positional marks of a fixed drawing
+                    key={`g${j}`}
+                    x={n2(x)}
+                    y={n2(base - h + slide * 4)}
+                    width={BAR_W}
+                    height={n2(h)}
+                    rx={0.8}
+                    opacity={n2(0.7 * ghost)}
+                    className="fill-ink-muted"
+                  />
+                );
+              })
+            : null}
+          {ghost > 0 ? (
+            <Label
+              x={narrow ? X0 + 132 : k === 0 ? ROOT_X - 8 : X0 + n * PITCH + 10}
+              y={narrow ? base + 17 : k === 0 ? labelY(0) : base - 6}
+              size={9}
+              anchor={!narrow && k === 0 ? "end" : "start"}
+              className="fill-ink-muted"
+              opacity={ghost}
+              mono
+            >
+              {`Pairs fold with β${SUB[k]}`}
+            </Label>
+          ) : null}
+        </Part>
         {root > 0 ? (
           <Chip
+            hint={`root-${k}`}
             x={rootX}
             y={chipY}
             w={70}
@@ -183,6 +249,7 @@ export function FriDrawing(props: StarkDrawingProps) {
         ) : null}
         {beta > 0 ? (
           <Chip
+            hint={`beta-${k}`}
             x={betaX}
             y={chipY}
             w={46}
@@ -200,7 +267,7 @@ export function FriDrawing(props: StarkDrawingProps) {
   });
 
   const finalNode = (
-    <g>
+    <Part hint="final" shown={finalT > 0}>
       {/* The final layer: four values, one constant. */}
       <Label
         x={X0}
@@ -251,7 +318,7 @@ export function FriDrawing(props: StarkDrawingProps) {
           Drawn, not computed
         </Label>
       ) : null}
-    </g>
+    </Part>
   );
 
   const ribbonNode = <RibbonRow items={ribbon} t={p} at={at} />;
@@ -264,6 +331,7 @@ export function FriDrawing(props: StarkDrawingProps) {
       title={STARK_TITLES.fri}
       desc={describeFri(props)}
       mode={mode}
+      hints={friHints(fri !== null, ribbon)}
       height={ribbonFrame.height}
       panels={[
         { key: "head", box: [16, 18, 320, 52], node: head },

@@ -4,6 +4,7 @@
  * degree 44, split into three chunks of degree below 16 and committed.
  */
 
+import { type HoodHint, Part } from "../../draw/hints.tsx";
 import { QUOTIENT_CHUNKS, TRACE_LENGTH } from "../params.ts";
 import { STARK_TITLES } from "../titles.ts";
 import { RibbonRow, useRibbonFrame } from "./commitment.tsx";
@@ -13,11 +14,13 @@ import {
   Eyebrow,
   Label,
   modeFor,
+  type RibbonItem,
   ribbonFor,
   STARK,
   StarkSvg,
   share,
   shortHex,
+  transcriptHints,
   useNarrow,
   X0,
   X1,
@@ -47,6 +50,73 @@ export function describeQuotient(props: StarkDrawingProps): string {
   return `With α = ${q.alpha} from the transcript, the ${q.coefficients.length} constraints combine into C(x) = Σ αʲ · selectorⱼ(x) · ruleⱼ(x), of degree ${q.composition.degree}. Every constraint holds, so C is zero at all ${TRACE_LENGTH} points of H, and C divided by ${q.vanishing.formula} leaves remainder zero: the quotient Q has degree ${q.quotient.degree}. Q is split into ${q.chunks.length} chunks of degrees ${q.chunks.map((c) => c.degree).join(", ")}, so that Q(x) = Q₀(x) + x¹⁶·Q₁(x) + x³²·Q₂(x). The 64 rows of chunk values, salted, are committed under the root ${q.tree.root}, which is absorbed into the transcript.`;
 }
 
+/** The quotient's hints: C and its zeros on H, the division, Q and its chunks, and their commitment. */
+function quotientHints(computed: boolean, ribbon: readonly RibbonItem[]): HoodHint[] {
+  return [
+    {
+      id: "composition",
+      name: "Composition C",
+      text: "The constraints summed with powers of α, each switched on by its selector only on the rows where it applies.",
+      links: ["c-values", "c-coefficients", "tx-alpha"],
+    },
+    {
+      id: "zeros",
+      name: "Zeros on H",
+      text: "Where every constraint holds, C is zero at each trace point, and that is what lets it divide by x¹⁶ − 1.",
+      links: ["vanishing"],
+    },
+    {
+      id: "c-values",
+      name: "C on the coset",
+      text: "C's values at the extension's points, off H, where nothing makes them zero.",
+      links: ["composition"],
+    },
+    {
+      id: "c-coefficients",
+      name: "C's coefficients",
+      text: "C's degree is high because the rules multiply columns together; the division brings it down.",
+      links: ["composition"],
+    },
+    {
+      id: "vanishing",
+      name: "Vanishing polynomial",
+      text: "x¹⁶ − 1 is zero exactly on H, so C divides by it with no remainder only if C is zero there.",
+      links: ["zeros", "quotient"],
+    },
+    {
+      id: "quotient",
+      name: "Quotient Q",
+      text: "C divided by x¹⁶ − 1, a polynomial only for a valid trace; FRI later tests its degree.",
+      links: ["vanishing", "chunks"],
+    },
+    ...(computed
+      ? [
+          {
+            id: "remainder",
+            name: "Remainder",
+            text: "Zero, with toy parameters: every constraint holds on its rows, so the division is exact.",
+          },
+        ]
+      : []),
+    {
+      id: "chunks",
+      name: "Quotient chunks",
+      text: "Q split into parts of degree below the trace length, so that each can be committed like a trace column.",
+      links: ["quotient", "quotient-root"],
+    },
+    {
+      id: "quotient-root",
+      name: "Quotient root",
+      text: "A Merkle root over the chunks' values on the coset, salted like the trace, committed before ζ is drawn.",
+      links: ["chunks", "tx-quotient-root"],
+    },
+    ...transcriptHints(ribbon, {
+      "tx-alpha": ["composition"],
+      "tx-quotient-root": ["quotient-root"],
+    }),
+  ];
+}
+
 export function QuotientDrawing(props: StarkDrawingProps) {
   const { run, frame } = props;
   const p = shownProgress(props);
@@ -72,9 +142,11 @@ export function QuotientDrawing(props: StarkDrawingProps) {
       <Eyebrow x={X0} y={30}>
         Composition and quotient
       </Eyebrow>
-      <Label x={X0} y={48} size={9.5} className="fill-ink-muted" mono opacity={span(p, 0, 0.08)}>
-        {`C(x) = Σⱼ αʲ · selⱼ(x) · ruleⱼ(x)${q ? `, α = ${q.alpha}` : ""}`}
-      </Label>
+      <Part hint="composition" shown={span(p, 0, 0.08) > 0}>
+        <Label x={X0} y={48} size={9.5} className="fill-ink-muted" mono opacity={span(p, 0, 0.08)}>
+          {`C(x) = Σⱼ αʲ · selⱼ(x) · ruleⱼ(x)${q ? `, α = ${q.alpha}` : ""}`}
+        </Label>
+      </Part>
     </g>
   );
 
@@ -82,63 +154,71 @@ export function QuotientDrawing(props: StarkDrawingProps) {
     <g>
       {/* C on the group unrolled: zero on H, anything on the coset. */}
       <path d={`M${X0} ${AXIS_Y}H${X1}`} strokeWidth={1} className="stroke-line-strong" />
-      {cLde.map((v, j) => {
-        if (j >= countIn(span(a, 0, 0.7), 64, 0, 1)) return null;
-        const x = xOf(1 + 4 * j);
-        const h = Math.max(1, share(v) * 36);
-        return (
-          <rect
-            key={`c${x}`}
-            x={n2(x - 1.6)}
-            y={n2(AXIS_Y - h)}
-            width={3.2}
-            height={n2(h)}
-            rx={0.8}
-            className={values ? "fill-line-strong" : "fill-line"}
-          />
-        );
-      })}
-      {Array.from({ length: TRACE_LENGTH }, (_, i) => {
-        const t = easeOut(span(a, 0.5 + i * 0.02, 0.8 + i * 0.02));
-        if (t <= 0) return null;
-        const x = xOf(16 * i);
-        return (
-          <g key={`z${x}`} opacity={t < 1 ? n2(t) : undefined}>
-            <circle cx={n2(x)} cy={AXIS_Y} r={2.6} className={STARK.fill} />
-            <circle
-              cx={n2(x)}
-              cy={AXIS_Y}
-              r={n2(2.6 + 3 * t)}
-              fill="none"
-              strokeWidth={0.8}
-              className={STARK.stroke}
+      <Part hint="c-values" shown={a > 0}>
+        {cLde.map((v, j) => {
+          if (j >= countIn(span(a, 0, 0.7), 64, 0, 1)) return null;
+          const x = xOf(1 + 4 * j);
+          const h = Math.max(1, share(v) * 36);
+          return (
+            <rect
+              key={`c${x}`}
+              x={n2(x - 1.6)}
+              y={n2(AXIS_Y - h)}
+              width={3.2}
+              height={n2(h)}
+              rx={0.8}
+              className={values ? "fill-line-strong" : "fill-line"}
             />
-          </g>
-        );
-      })}
+          );
+        })}
+      </Part>
+      <Part hint="zeros" shown={span(a, 0.5, 0.8) > 0}>
+        {Array.from({ length: TRACE_LENGTH }, (_, i) => {
+          const t = easeOut(span(a, 0.5 + i * 0.02, 0.8 + i * 0.02));
+          if (t <= 0) return null;
+          const x = xOf(16 * i);
+          return (
+            <g key={`z${x}`} opacity={t < 1 ? n2(t) : undefined}>
+              <circle cx={n2(x)} cy={AXIS_Y} r={2.6} className={STARK.fill} />
+              <circle
+                cx={n2(x)}
+                cy={AXIS_Y}
+                r={n2(2.6 + 3 * t)}
+                fill="none"
+                strokeWidth={0.8}
+                className={STARK.stroke}
+              />
+            </g>
+          );
+        })}
+      </Part>
     </g>
   );
 
   const chartLabels = (
     <g>
-      <Label x={X0} y={AXIS_Y + 16} size={9.5} className={STARK.fill} opacity={span(a, 0.85, 1)}>
-        {`C = 0 at all ${TRACE_LENGTH} points of H`}
-      </Label>
-      <Label
-        x={narrow ? X0 : X1}
-        y={AXIS_Y + (narrow ? 30 : 16)}
-        size={9.5}
-        anchor={narrow ? "start" : "end"}
-        className="fill-ink-faint"
-        opacity={span(a, 0.85, 1)}
-      >
-        Bars: C on the 64 coset points
-      </Label>
+      <Part hint="zeros" shown={span(a, 0.85, 1) > 0}>
+        <Label x={X0} y={AXIS_Y + 16} size={9.5} className={STARK.fill} opacity={span(a, 0.85, 1)}>
+          {`C = 0 at all ${TRACE_LENGTH} points of H`}
+        </Label>
+      </Part>
+      <Part hint="c-values" shown={span(a, 0.85, 1) > 0}>
+        <Label
+          x={narrow ? X0 : X1}
+          y={AXIS_Y + (narrow ? 30 : 16)}
+          size={9.5}
+          anchor={narrow ? "start" : "end"}
+          className="fill-ink-faint"
+          opacity={span(a, 0.85, 1)}
+        >
+          Bars: C on the 64 coset points
+        </Label>
+      </Part>
     </g>
   );
 
   const cStrip = (
-    <g>
+    <Part hint="c-coefficients" shown={b > 0}>
       {/* Coefficients: C, then C ÷ (x¹⁶ − 1) = Q. */}
       <Label
         x={C_X}
@@ -171,118 +251,142 @@ export function QuotientDrawing(props: StarkDrawingProps) {
           />
         );
       })}
-    </g>
+    </Part>
   );
 
   const qPart = (
     <g>
-      <Label
-        x={(C_X + 61 * PITCH + Q_X) / 2}
-        y={STRIP_BASE - 8}
-        size={10.5}
-        anchor="middle"
-        className="fill-ink"
-        mono
-        opacity={span(b, 0.4, 0.55)}
-      >
-        ÷ (x¹⁶ − 1)
-      </Label>
-      <Label
-        x={Q_X}
-        y={STRIP_BASE - STRIP_H - 6}
-        size={9.5}
-        className="fill-ink-muted"
-        opacity={span(b, 0.5, 0.6)}
-      >
-        {`Q · degree ${q ? q.quotient.degree : "≈ 3n"}`}
-      </Label>
-      {q ? (
+      <Part hint="vanishing" shown={span(b, 0.4, 0.55) > 0}>
         <Label
-          x={X1}
+          x={(C_X + 61 * PITCH + Q_X) / 2}
+          y={STRIP_BASE - 8}
+          size={10.5}
+          anchor="middle"
+          className="fill-ink"
+          mono
+          opacity={span(b, 0.4, 0.55)}
+        >
+          ÷ (x¹⁶ − 1)
+        </Label>
+      </Part>
+      <Part hint="quotient" shown={span(b, 0.5, 0.6) > 0}>
+        <Label
+          x={Q_X}
           y={STRIP_BASE - STRIP_H - 6}
           size={9.5}
+          className="fill-ink-muted"
+          opacity={span(b, 0.5, 0.6)}
+        >
+          {`Q · degree ${q ? q.quotient.degree : "≈ 3n"}`}
+        </Label>
+      </Part>
+      {q ? (
+        <Part hint="remainder" shown={span(b, 0.8, 1) > 0}>
+          <Label
+            x={X1}
+            y={STRIP_BASE - STRIP_H - 6}
+            size={9.5}
+            anchor="end"
+            className="fill-ink-faint"
+            opacity={span(b, 0.8, 1)}
+          >
+            {`Remainder ${q.remainder.every((r) => r === 0) ? "0" : "≠ 0"}`}
+          </Label>
+        </Part>
+      ) : null}
+      <Part hint={c > 0.5 ? "chunks" : "quotient"} shown={qShown > 0}>
+        {qCoef.map((v, k) => {
+          if (k >= qShown) return null;
+          const chunk = Math.min(QUOTIENT_CHUNKS - 1, Math.floor(k / 16));
+          const slot = k % 16;
+          const x = lerp(Q_X + k * PITCH, Q_X + slot * PITCH, c);
+          const base = lerp(STRIP_BASE, CHUNK_BASE[chunk] ?? STRIP_BASE, c);
+          const h = Math.max(1, share(v) * lerp(STRIP_H, CHUNK_H, c));
+          return (
+            <rect
+              // biome-ignore lint/suspicious/noArrayIndexKey: positional marks of a fixed drawing
+              key={`q${k}`}
+              x={n2(x)}
+              y={n2(base - h)}
+              width={2.3}
+              height={n2(h)}
+              rx={0.6}
+              className={values ? STARK.fill : "fill-line-strong"}
+            />
+          );
+        })}
+      </Part>
+      <Part hint="chunks" shown={c > 0}>
+        {c > 0
+          ? (q?.chunks ?? [null, null, null]).map((chunk, k) => (
+              <Label
+                key={`l${CHUNK_BASE[k]}`}
+                x={Q_X + 16 * PITCH + 10}
+                y={(CHUNK_BASE[k] ?? 0) - 1}
+                size={9.5}
+                className="fill-ink-muted"
+                mono
+                opacity={c}
+              >
+                {`Q${["₀", "₁", "₂"][k]}${chunk ? ` · degree ${chunk.degree}` : ""}`}
+              </Label>
+            ))
+          : null}
+        <Label
+          x={X1}
+          y={CHUNK_BASE[2] + 14}
+          size={9}
           anchor="end"
           className="fill-ink-faint"
-          opacity={span(b, 0.8, 1)}
+          mono
+          opacity={c}
         >
-          {`Remainder ${q.remainder.every((r) => r === 0) ? "0" : "≠ 0"}`}
+          Q = Q₀ + x¹⁶·Q₁ + x³²·Q₂
         </Label>
-      ) : null}
-      {qCoef.map((v, k) => {
-        if (k >= qShown) return null;
-        const chunk = Math.min(QUOTIENT_CHUNKS - 1, Math.floor(k / 16));
-        const slot = k % 16;
-        const x = lerp(Q_X + k * PITCH, Q_X + slot * PITCH, c);
-        const base = lerp(STRIP_BASE, CHUNK_BASE[chunk] ?? STRIP_BASE, c);
-        const h = Math.max(1, share(v) * lerp(STRIP_H, CHUNK_H, c));
-        return (
-          <rect
-            // biome-ignore lint/suspicious/noArrayIndexKey: positional marks of a fixed drawing
-            key={`q${k}`}
-            x={n2(x)}
-            y={n2(base - h)}
-            width={2.3}
-            height={n2(h)}
-            rx={0.6}
-            className={values ? STARK.fill : "fill-line-strong"}
-          />
-        );
-      })}
-      {c > 0
-        ? (q?.chunks ?? [null, null, null]).map((chunk, k) => (
-            <Label
-              key={`l${CHUNK_BASE[k]}`}
-              x={Q_X + 16 * PITCH + 10}
-              y={(CHUNK_BASE[k] ?? 0) - 1}
-              size={9.5}
-              className="fill-ink-muted"
-              mono
-              opacity={c}
-            >
-              {`Q${["₀", "₁", "₂"][k]}${chunk ? ` · degree ${chunk.degree}` : ""}`}
-            </Label>
-          ))
-        : null}
-      <Label
-        x={X1}
-        y={CHUNK_BASE[2] + 14}
-        size={9}
-        anchor="end"
-        className="fill-ink-faint"
-        mono
-        opacity={c}
-      >
-        Q = Q₀ + x¹⁶·Q₁ + x³²·Q₂
-      </Label>
+      </Part>
     </g>
   );
 
   const commit =
     d > 0 ? (
-      <g opacity={d < 1 ? n2(d) : undefined}>
-        <path
-          d={`M${X0 + 8} 246L${X0 + 52} 200L${X0 + 96} 246Z`}
-          fill="none"
-          strokeWidth={0.9}
-          className={values ? STARK.stroke : "stroke-line-strong"}
-        />
-        {Array.from({ length: 16 }, (_, k) => (
+      <Part hint="quotient-root">
+        <g opacity={d < 1 ? n2(d) : undefined}>
           <path
-            // biome-ignore lint/suspicious/noArrayIndexKey: positional marks of a fixed drawing
-            key={k}
-            d={`M${n2(X0 + 10 + k * 5.6)} 249v3`}
-            strokeWidth={0.8}
-            className="stroke-line-strong"
+            d={`M${X0 + 8} 246L${X0 + 52} 200L${X0 + 96} 246Z`}
+            fill="none"
+            strokeWidth={0.9}
+            className={values ? STARK.stroke : "stroke-line-strong"}
           />
-        ))}
-        <circle cx={X0 + 52} cy={200} r={3} className={values ? STARK.fill : "fill-line-strong"} />
-        <Label x={X0 + 108} y={216} size={9.5} className="fill-ink-muted">
-          64 salted rows (Q₀, Q₁, Q₂)(x)
-        </Label>
-        <Chip x={X0 + 106} y={224} w={150} h={18} size={9.5} box={`${STARK.soft} ${STARK.stroke}`}>
-          {q ? `Root ${shortHex(q.tree.root, 6, 4)}` : "Quotient root"}
-        </Chip>
-      </g>
+          {Array.from({ length: 16 }, (_, k) => (
+            <path
+              // biome-ignore lint/suspicious/noArrayIndexKey: positional marks of a fixed drawing
+              key={k}
+              d={`M${n2(X0 + 10 + k * 5.6)} 249v3`}
+              strokeWidth={0.8}
+              className="stroke-line-strong"
+            />
+          ))}
+          <circle
+            cx={X0 + 52}
+            cy={200}
+            r={3}
+            className={values ? STARK.fill : "fill-line-strong"}
+          />
+          <Label x={X0 + 108} y={216} size={9.5} className="fill-ink-muted">
+            64 salted rows (Q₀, Q₁, Q₂)(x)
+          </Label>
+          <Chip
+            x={X0 + 106}
+            y={224}
+            w={150}
+            h={18}
+            size={9.5}
+            box={`${STARK.soft} ${STARK.stroke}`}
+          >
+            {q ? `Root ${shortHex(q.tree.root, 6, 4)}` : "Quotient root"}
+          </Chip>
+        </g>
+      </Part>
     ) : null;
 
   const ribbonNode = (
@@ -302,6 +406,7 @@ export function QuotientDrawing(props: StarkDrawingProps) {
       title={STARK_TITLES.quotient}
       desc={describeQuotient(props)}
       mode={mode}
+      hints={quotientHints(q !== null, ribbon)}
       height={ribbonFrame.height}
       panels={[
         { key: "head", box: [16, 18, 300, 54], node: head },
