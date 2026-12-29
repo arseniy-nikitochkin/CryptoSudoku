@@ -4,6 +4,28 @@
 //! addresses, so they have alignment 1, no padding, and every byte pattern is a
 //! valid value. Multi-byte integers are stored little-endian as byte arrays.
 //! Account data is read in place: its length is checked, then it is cast.
+//!
+//! What enforces access to a Bounty or a Submission account:
+//!
+//! - The compiler. The typed views (`&Bounty`, `&mut Bounty`, `&Submission`,
+//!   `&mut Submission`) of an account come only from [`BountyAccount`] and
+//!   [`SubmissionAccount`], whose fields are private and whose constructors run
+//!   the account checks. `cast` and `cast_mut` are private to this module and
+//!   its handles. `Bounty::from_bytes` and `Submission::from_bytes` view plain
+//!   bytes, exist only for the host layout test, and are not compiled for the
+//!   SBF target. A Bounty is created only through a `NewBountyAddress`.
+//! - Clippy (`program/clippy.toml`, run with `-D warnings`). The raw data
+//!   borrows of `AccountView` (`try_borrow`, `try_borrow_mut`, and the
+//!   unchecked and raw-pointer accessors) are refused except in the handles'
+//!   module and in `token::borrow_owned`.
+//! - Review. `AccountView` is `Copy`, so a copy of the view a handle exposes can
+//!   still have its lamports set, its owner assigned, or be closed, and can
+//!   outlive the handle. The handles' `set_lamports` and `close` are visible to
+//!   the whole crate; that only the settlement routines call them is a rule of
+//!   the code, not of the compiler. The handles do not record whether the
+//!   account is writable. An `#[allow]` added elsewhere would silence the lint.
+
+mod account;
 
 use core::mem::{align_of, size_of};
 
@@ -11,6 +33,9 @@ use pinocchio::{error::ProgramError, Address, ProgramResult};
 use sudoku_core::board_side;
 
 use crate::{constants::MAX_WINNERS, error::SudokuBountyError};
+
+pub(crate) use account::NewBountyAddress;
+pub use account::{BountyAccount, SubmissionAccount};
 
 /// `discriminator` of a Bounty.
 pub const BOUNTY_DISCRIMINATOR: u8 = 1;
@@ -115,18 +140,17 @@ unsafe impl InPlace for Bounty {}
 const _: () = assert!(size_of::<Bounty>() == Bounty::LEN);
 const _: () = assert!(align_of::<Bounty>() == 1);
 
-/// Fields of a new Bounty, written by `Bounty::initialize`.
+/// Fields of a new Bounty, written by `Bounty::initialize`. The bump, the
+/// creator and the id are not here: they come from the [`NewBountyAddress`]
+/// the Bounty is created at.
 pub(crate) struct NewBounty<'a> {
-    pub bump: u8,
     pub asset: Asset,
     pub box_side: u8,
     pub max_winners: u8,
     pub mode: u8,
     pub schemes: u16,
-    pub creator: Address,
     pub mint: Address,
     pub vault: Address,
-    pub id: u64,
     pub prize_per_winner: u64,
     pub created_slot: u64,
     pub commit_deadline: i64,
@@ -138,16 +162,14 @@ impl Bounty {
     /// Size of a Bounty account (spec 5.1).
     pub const LEN: usize = 536;
 
-    /// Views account data as a Bounty. Fails with `InvalidAccountSize` unless
-    /// the data has exactly [`Bounty::LEN`] bytes. The account type and
-    /// version are not checked here.
+    /// Views bytes as a Bounty. Fails with `InvalidAccountSize` unless they are
+    /// exactly [`Bounty::LEN`] bytes. The account type and version are not
+    /// checked here. It exists only so that host tests can check the layout
+    /// (`program/tests/idl_sync.rs`), and is not compiled for the SBF target:
+    /// program code must go through [`BountyAccount`].
+    #[cfg(not(target_os = "solana"))]
     pub fn from_bytes(data: &[u8]) -> Result<&Self, ProgramError> {
         cast(data)
-    }
-
-    /// Mutable form of [`Bounty::from_bytes`].
-    pub fn from_bytes_mut(data: &mut [u8]) -> Result<&mut Self, ProgramError> {
-        cast_mut(data)
     }
 
     pub fn discriminator(&self) -> u8 {
@@ -253,9 +275,15 @@ impl Bounty {
         self.cells.get(..side.checked_mul(side)?)
     }
 
-    /// Writes every field of a new bounty. Counters, flags and the winners list
-    /// start at zero.
-    pub(crate) fn initialize(&mut self, new: &NewBounty<'_>) -> ProgramResult {
+    /// Writes every field of a new bounty at the address for `(creator, id)`
+    /// with `bump`. Counters, flags and the winners list start at zero.
+    pub(crate) fn initialize(
+        &mut self,
+        bump: u8,
+        creator: &Address,
+        id: u64,
+        new: &NewBounty<'_>,
+    ) -> ProgramResult {
         let mut cells = [0; MAX_CELLS];
         cells
             .get_mut(..new.cells.len())
@@ -264,7 +292,7 @@ impl Bounty {
 
         self.discriminator = BOUNTY_DISCRIMINATOR;
         self.version = LAYOUT_VERSION;
-        self.bump = new.bump;
+        self.bump = bump;
         self.asset = new.asset as u8;
         self.box_side = new.box_side;
         self.max_winners = new.max_winners;
@@ -273,10 +301,10 @@ impl Bounty {
         self.refunded = 0;
         self.mode = new.mode;
         self.schemes = new.schemes.to_le_bytes();
-        self.creator = new.creator;
+        self.creator = *creator;
         self.mint = new.mint;
         self.vault = new.vault;
-        self.id = new.id.to_le_bytes();
+        self.id = id.to_le_bytes();
         self.prize_per_winner = new.prize_per_winner.to_le_bytes();
         self.created_slot = new.created_slot.to_le_bytes();
         self.commit_deadline = new.commit_deadline.to_le_bytes();
@@ -342,16 +370,14 @@ impl Submission {
     /// Size of a Submission account (spec 5.1).
     pub const LEN: usize = 112;
 
-    /// Views account data as a Submission. Fails with `InvalidAccountSize`
-    /// unless the data has exactly [`Submission::LEN`] bytes. The account type
-    /// and version are not checked here.
+    /// Views bytes as a Submission. Fails with `InvalidAccountSize` unless they
+    /// are exactly [`Submission::LEN`] bytes. The account type and version are
+    /// not checked here. It exists only so that host tests can check the layout
+    /// (`program/tests/idl_sync.rs`), and is not compiled for the SBF target:
+    /// program code must go through [`SubmissionAccount`].
+    #[cfg(not(target_os = "solana"))]
     pub fn from_bytes(data: &[u8]) -> Result<&Self, ProgramError> {
         cast(data)
-    }
-
-    /// Mutable form of [`Submission::from_bytes`].
-    pub fn from_bytes_mut(data: &mut [u8]) -> Result<&mut Self, ProgramError> {
-        cast_mut(data)
     }
 
     pub fn discriminator(&self) -> u8 {

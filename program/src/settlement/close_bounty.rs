@@ -8,35 +8,39 @@ use pinocchio::{
 };
 
 use crate::{
-    accounts::{load_bounty, require_signer, require_writable},
+    accounts::{require_signer, require_writable, SignerAccount},
     admission,
     error::SudokuBountyError,
     instruction::ArgReader,
     settlement,
-    state::Asset,
+    state::{Asset, BountyAccount},
     token::{token_program_asset, TokenMint},
 };
 
-/// The checks of spec 5.3 for both variants: the asset, the creator, and that
-/// the winners list is final, asked of the bounty's admission module.
-pub(crate) fn check_close(
+/// The checks of spec 5.3 for both variants: the Bounty account, the asset,
+/// the creator, and that the winners list is final, asked of the bounty's
+/// admission module. Returns the checked Bounty.
+pub(crate) fn check_close<'a>(
     program_id: &Address,
-    creator: &AccountView,
-    bounty_account: &AccountView,
+    creator: &SignerAccount<'_>,
+    bounty_account: &'a mut AccountView,
     asset: Asset,
     now: i64,
-) -> ProgramResult {
-    let bounty = load_bounty(bounty_account, program_id)?;
-    if bounty.asset() != asset as u8 {
-        return Err(SudokuBountyError::WrongAsset.into());
+) -> Result<BountyAccount<'a>, ProgramError> {
+    let bounty_account = BountyAccount::load(bounty_account, program_id)?;
+    {
+        let bounty = bounty_account.read()?;
+        if bounty.asset() != asset as u8 {
+            return Err(SudokuBountyError::WrongAsset.into());
+        }
+        if creator.address() != bounty.creator() {
+            return Err(ProgramError::IncorrectAuthority);
+        }
+        if !admission::winners_final(&bounty, now)? {
+            return Err(SudokuBountyError::CloseNotAllowed.into());
+        }
     }
-    if creator.address() != bounty.creator() {
-        return Err(ProgramError::IncorrectAuthority);
-    }
-    if !admission::winners_final(&bounty, now)? {
-        return Err(SudokuBountyError::CloseNotAllowed.into());
-    }
-    Ok(())
+    Ok(bounty_account)
 }
 
 /// Accounts: creator (signer, writable), bounty (writable).
@@ -54,16 +58,16 @@ pub fn close_bounty_sol(
     };
     ArgReader::new(data).finish()?;
 
-    require_signer(creator)?;
+    let signer = require_signer(creator)?;
     require_writable(creator)?;
     require_writable(bounty_account)?;
 
     let now = Clock::get()?.unix_timestamp;
-    check_close(program_id, creator, bounty_account, Asset::Sol, now)?;
+    let mut bounty_account = check_close(program_id, &signer, bounty_account, Asset::Sol, now)?;
 
-    settlement::refund_unwon_sol(bounty_account, creator)?;
-    if settlement::all_winners_paid(bounty_account)? {
-        settlement::close_program_account(bounty_account, creator, program_id)?;
+    settlement::refund_unwon_sol(&mut bounty_account, creator)?;
+    if settlement::all_winners_paid(&bounty_account)? {
+        settlement::close_bounty_account(bounty_account, creator, program_id)?;
     }
     Ok(())
 }
@@ -91,7 +95,7 @@ pub fn close_bounty_token(
     };
     ArgReader::new(data).finish()?;
 
-    require_signer(creator)?;
+    let signer = require_signer(creator)?;
     require_writable(creator)?;
     require_writable(bounty_account)?;
     require_writable(vault)?;
@@ -99,22 +103,20 @@ pub fn close_bounty_token(
     let asset = token_program_asset(token_program)?;
 
     let now = Clock::get()?.unix_timestamp;
-    check_close(program_id, creator, bounty_account, asset, now)?;
+    let mut bounty_account = check_close(program_id, &signer, bounty_account, asset, now)?;
 
-    let token = {
-        let bounty = load_bounty(bounty_account, program_id)?;
-        TokenMint::for_closing_bounty(token_program, mint, vault, &bounty)?
-    };
+    let token =
+        TokenMint::for_closing_bounty(token_program, mint, vault, &*bounty_account.read()?)?;
     // A destination is never the vault (spec 5.3). Only the addresses are
     // compared here; the account itself is read only before a transfer.
     if destination.address() == vault.address() {
         return Err(SudokuBountyError::DuplicateAccounts.into());
     }
 
-    settlement::refund_unwon_token(bounty_account, &token, vault, destination)?;
-    if settlement::all_winners_paid(bounty_account)? {
-        settlement::close_vault(bounty_account, &token, vault, destination, creator)?;
-        settlement::close_program_account(bounty_account, creator, program_id)?;
+    settlement::refund_unwon_token(&mut bounty_account, &token, vault, destination)?;
+    if settlement::all_winners_paid(&bounty_account)? {
+        settlement::close_vault(&bounty_account, &token, vault, destination, creator)?;
+        settlement::close_bounty_account(bounty_account, creator, program_id)?;
     }
     Ok(())
 }

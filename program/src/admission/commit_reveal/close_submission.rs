@@ -6,15 +6,12 @@ use pinocchio::{error::ProgramError, AccountView, Address, ProgramResult};
 
 use super::is_winner;
 use crate::{
-    accounts::{
-        check_submission_address, load_bounty_if_exists, load_submission, require_signer,
-        require_writable,
-    },
+    accounts::{require_signer, require_writable},
     admission::{require_mode, Mode},
     error::SudokuBountyError,
     instruction::ArgReader,
     settlement,
-    state::{Submission, SubmissionState},
+    state::{BountyAccount, Submission, SubmissionAccount, SubmissionState},
 };
 
 /// Accounts: solver (signer, writable), submission (writable), bounty.
@@ -29,19 +26,17 @@ pub fn close_submission(
     };
     ArgReader::new(data).finish()?;
 
-    require_signer(solver)?;
+    let signer = require_signer(solver)?;
     require_writable(solver)?;
     require_writable(submission_account)?;
 
+    let submission_account = SubmissionAccount::load_with_stored_bounty(
+        submission_account,
+        signer.address(),
+        program_id,
+    )?;
     {
-        let submission = load_submission(submission_account, program_id)?;
-        check_submission_address(
-            submission_account,
-            submission.bounty(),
-            solver.address(),
-            submission.bump(),
-            program_id,
-        )?;
+        let submission = submission_account.read()?;
         if bounty_account.address() != submission.bounty() {
             return Err(SudokuBountyError::BountyMismatch.into());
         }
@@ -50,7 +45,7 @@ pub fn close_submission(
         }
     }
 
-    settlement::close_program_account(submission_account, solver, program_id)
+    settlement::close_submission_account(submission_account, solver, program_id)
 }
 
 /// The three cases of spec 5.3: the submission is `Committed`; no Bounty exists
@@ -59,14 +54,15 @@ pub fn close_submission(
 fn can_never_be_paid(
     program_id: &Address,
     submission: &Submission,
-    bounty_account: &AccountView,
+    bounty_account: &mut AccountView,
 ) -> Result<bool, ProgramError> {
     if submission.state() == SubmissionState::Committed as u8 {
         return Ok(true);
     }
-    let Some(bounty) = load_bounty_if_exists(bounty_account, program_id)? else {
+    let Some(bounty_account) = BountyAccount::load_if_exists(bounty_account, program_id)? else {
         return Ok(true);
     };
+    let bounty = bounty_account.read()?;
     if bounty.created_slot() != submission.bounty_created_slot() {
         return Ok(true);
     }

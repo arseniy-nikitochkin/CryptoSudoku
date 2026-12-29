@@ -9,14 +9,12 @@ use sudoku_core::check_solution;
 
 use super::{can_still_win, commitment, insert_winner};
 use crate::{
-    accounts::{
-        check_submission_address, load_bounty, load_submission, require_signer, require_writable,
-    },
+    accounts::{require_signer, require_writable},
     admission::{require_mode, Mode},
     constants::REVEAL_GAP,
     error::{board_error, SudokuBountyError},
     instruction::ArgReader,
-    state::{Bounty, Submission, SubmissionState},
+    state::{BountyAccount, SubmissionAccount, SubmissionState},
 };
 
 /// Accounts: solver (signer), bounty (writable), submission (writable).
@@ -33,13 +31,14 @@ pub fn reveal(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -
     let solution = reader.bytes()?;
     reader.finish()?;
 
-    require_signer(solver)?;
+    let solver = require_signer(solver)?;
     require_writable(bounty_account)?;
     require_writable(submission_account)?;
 
     let now = Clock::get()?.unix_timestamp;
-    let seq = {
-        let bounty = load_bounty(bounty_account, program_id)?;
+    let mut bounty_account = BountyAccount::load(bounty_account, program_id)?;
+    let (mut submission_account, seq) = {
+        let bounty = bounty_account.read()?;
         require_mode(&bounty, Mode::CommitReveal)?;
 
         let reveal_opens = bounty
@@ -55,14 +54,13 @@ pub fn reveal(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -
             return Err(SudokuBountyError::RevealClosed.into());
         }
 
-        let submission = load_submission(submission_account, program_id)?;
-        check_submission_address(
+        let submission_account = SubmissionAccount::load(
             submission_account,
-            bounty_account.address(),
+            bounty_account.view().address(),
             solver.address(),
-            submission.bump(),
             program_id,
         )?;
+        let submission = submission_account.read()?;
         if submission.state() != SubmissionState::Committed as u8 {
             return Err(SudokuBountyError::AlreadyVerified.into());
         }
@@ -79,19 +77,20 @@ pub fn reveal(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -
         if solution.len() != givens.len() {
             return Err(SudokuBountyError::InvalidSolutionLength.into());
         }
-        if &commitment(bounty_account.address(), solver.address(), solution)
+        if &commitment(bounty_account.view().address(), solver.address(), solution)
             != submission.commitment()
         {
             return Err(SudokuBountyError::CommitmentMismatch.into());
         }
         check_solution(bounty.box_side(), givens, solution).map_err(board_error)?;
-        seq
+        // The guard borrows the handle, which leaves the block.
+        drop(submission);
+        (submission_account, seq)
     };
 
-    {
-        let mut data = submission_account.try_borrow_mut()?;
-        Submission::from_bytes_mut(&mut data)?.set_state(SubmissionState::Verified);
-    }
-    let mut data = bounty_account.try_borrow_mut()?;
-    insert_winner(Bounty::from_bytes_mut(&mut data)?, seq)
+    submission_account
+        .write()?
+        .set_state(SubmissionState::Verified);
+    let mut bounty = bounty_account.write()?;
+    insert_winner(&mut bounty, seq)
 }

@@ -4,14 +4,16 @@
 //! admission code decides who is paid and calls them.
 //!
 //! The routines trust their caller to have checked the accounts: owner, type,
-//! version, address, signer and writable flags, and the program ids. They still
-//! guard what they move: each routine that touches the pool reads the Bounty
-//! and refuses one of another asset (`WrongAsset`), so a SOL routine never runs
-//! on a token bounty and a token routine never runs on a SOL bounty. The token
-//! routines also refuse a mint or vault that is not the Bounty's own. The
-//! Bounty state is therefore written before the deposit. The refund and the
-//! vault close check the creator's token account themselves, and only when
-//! they transfer to it.
+//! version, address, signer and writable flags, and the program ids. A Bounty
+//! comes in as a [`BountyAccount`] and a wallet that pays as a
+//! [`SignerAccount`], so the compiler holds the caller to the account checks
+//! and the signer check. The routines still guard what they move: each routine
+//! that touches the pool reads the Bounty and refuses one of another asset
+//! (`WrongAsset`), so a SOL routine never runs on a token bounty and a token
+//! routine never runs on a SOL bounty. The token routines also refuse a mint or
+//! vault that is not the Bounty's own. The Bounty state is therefore written
+//! before the deposit. The refund and the vault close check the creator's token
+//! account themselves, and only when they transfer to it.
 //!
 //! The token variants sit beside the SOL ones and share the bookkeeping. Every
 //! token transfer is `TransferChecked`; transfers out of the vault are signed
@@ -32,8 +34,9 @@ use pinocchio_system::instructions::{Allocate, Assign, CreateAccount, Transfer};
 use pinocchio_token::instructions::{CloseAccount, TransferChecked};
 
 use crate::{
+    accounts::SignerAccount,
     error::SudokuBountyError,
-    state::{Asset, Bounty, BOUNTY_DISCRIMINATOR, BOUNTY_SEED},
+    state::{Asset, Bounty, BountyAccount, SubmissionAccount, BOUNTY_DISCRIMINATOR, BOUNTY_SEED},
     token::TokenMint,
 };
 
@@ -45,7 +48,7 @@ use crate::{
 /// assigned instead of created. The caller has checked that nothing was created
 /// at the address before.
 pub fn create_program_account(
-    payer: &AccountView,
+    payer: &SignerAccount<'_>,
     account: &AccountView,
     space: usize,
     program_id: &Address,
@@ -58,7 +61,7 @@ pub fn create_program_account(
     let balance = account.lamports();
     if balance == 0 {
         return CreateAccount {
-            from: payer,
+            from: payer.view(),
             to: account,
             lamports: rent,
             space,
@@ -70,7 +73,7 @@ pub fn create_program_account(
     let shortfall = rent.saturating_sub(balance);
     if shortfall > 0 {
         Transfer {
-            from: payer,
+            from: payer.view(),
             to: account,
             lamports: shortfall,
         }
@@ -88,17 +91,14 @@ pub fn create_program_account(
 /// account, on top of its rent deposit. The Bounty state is already written
 /// and its asset must be SOL.
 pub fn deposit_sol(
-    creator: &AccountView,
-    bounty_account: &AccountView,
+    creator: &SignerAccount<'_>,
+    bounty: &BountyAccount<'_>,
     amount: u64,
 ) -> ProgramResult {
-    {
-        let data = bounty_account.try_borrow()?;
-        check_asset(Bounty::from_bytes(&data)?, Asset::Sol)?;
-    }
+    check_asset(&*bounty.read()?, Asset::Sol)?;
     Transfer {
-        from: creator,
-        to: bounty_account,
+        from: creator.view(),
+        to: bounty.view(),
         lamports: amount,
     }
     .invoke()
@@ -108,48 +108,103 @@ pub fn deposit_sol(
 /// and counts it in `claimed`. The caller has checked that the solver holds a
 /// winner slot that has not been paid.
 pub fn pay_one_prize_sol(
-    bounty_account: &mut AccountView,
+    bounty: &mut BountyAccount<'_>,
     solver: &mut AccountView,
 ) -> ProgramResult {
-    let prize = record_prize_paid(bounty_account, Asset::Sol)?;
-    move_lamports(bounty_account, solver, prize)
+    let prize = record_prize_paid(bounty, Asset::Sol)?;
+    move_lamports(bounty, solver, prize)
 }
 
 /// Pays the prizes nobody won, `(max_winners - winners_len) * prize_per_winner`,
 /// from a SOL bounty to the creator, once. Does nothing if `refunded` is set.
 /// The caller has checked that the winners list is final.
 pub fn refund_unwon_sol(
-    bounty_account: &mut AccountView,
+    bounty: &mut BountyAccount<'_>,
     creator: &mut AccountView,
 ) -> ProgramResult {
-    let amount = record_refund(bounty_account, Asset::Sol)?;
+    let amount = record_refund(bounty, Asset::Sol)?;
     if amount == 0 {
         return Ok(());
     }
-    move_lamports(bounty_account, creator, amount)
+    move_lamports(bounty, creator, amount)
 }
 
 /// Whether every prize that was won has been paid: `claimed == winners_len`.
-pub fn all_winners_paid(bounty_account: &AccountView) -> Result<bool, ProgramError> {
-    let data = bounty_account.try_borrow()?;
-    let bounty = Bounty::from_bytes(&data)?;
+pub fn all_winners_paid(bounty: &BountyAccount<'_>) -> Result<bool, ProgramError> {
+    let bounty = bounty.read()?;
     Ok(bounty.claimed() == bounty.winners_len())
+}
+
+/// Closes a Bounty account as [`close_program_account`] does. The compiler
+/// keeps the handle from being used after the close, because the routine
+/// consumes it. A copy of its view taken before the close is not covered
+/// (`state` module).
+pub fn close_bounty_account(
+    bounty: BountyAccount<'_>,
+    recipient: &mut AccountView,
+    program_id: &Address,
+) -> ProgramResult {
+    close_program_account(bounty, recipient, program_id)
+}
+
+/// Closes a Submission account as [`close_program_account`] does. The compiler
+/// keeps the handle from being used after the close, because the routine
+/// consumes it. A copy of its view taken before the close is not covered
+/// (`state` module).
+pub fn close_submission_account(
+    submission: SubmissionAccount<'_>,
+    recipient: &mut AccountView,
+    program_id: &Address,
+) -> ProgramResult {
+    close_program_account(submission, recipient, program_id)
+}
+
+/// A Bounty or Submission handle whose lamports the routines in this module
+/// move, and which they close.
+trait ProgramAccount: Sized {
+    fn view(&self) -> &AccountView;
+    fn set_lamports(&mut self, lamports: u64);
+    fn close(self) -> ProgramResult;
+}
+
+impl ProgramAccount for BountyAccount<'_> {
+    fn view(&self) -> &AccountView {
+        BountyAccount::view(self)
+    }
+    fn set_lamports(&mut self, lamports: u64) {
+        BountyAccount::set_lamports(self, lamports);
+    }
+    fn close(self) -> ProgramResult {
+        BountyAccount::close(self)
+    }
+}
+
+impl ProgramAccount for SubmissionAccount<'_> {
+    fn view(&self) -> &AccountView {
+        SubmissionAccount::view(self)
+    }
+    fn set_lamports(&mut self, lamports: u64) {
+        SubmissionAccount::set_lamports(self, lamports);
+    }
+    fn close(self) -> ProgramResult {
+        SubmissionAccount::close(self)
+    }
 }
 
 /// Closes an account owned by this program, a Bounty or a Submission: moves
 /// all its lamports to `recipient`, then releases it to the System Program with
 /// no data. Refuses any other account (`InvalidAccountOwner`), so it can never
 /// be applied to the vault, which the token program owns.
-pub fn close_program_account(
-    account: &mut AccountView,
+fn close_program_account(
+    mut account: impl ProgramAccount,
     recipient: &mut AccountView,
     program_id: &Address,
 ) -> ProgramResult {
-    if !account.owned_by(program_id) {
+    if !account.view().owned_by(program_id) {
         return Err(ProgramError::InvalidAccountOwner);
     }
-    let lamports = account.lamports();
-    move_lamports(account, recipient, lamports)?;
+    let lamports = account.view().lamports();
+    move_lamports(&mut account, recipient, lamports)?;
     account.close()
 }
 
@@ -158,17 +213,17 @@ pub fn close_program_account(
 /// created there beforehand does not block creation (spec 6, row 16). `payer`
 /// funds its rent deposit.
 pub fn create_vault(
-    payer: &AccountView,
+    payer: &SignerAccount<'_>,
     vault: &AccountView,
-    bounty_account: &AccountView,
+    bounty: &BountyAccount<'_>,
     token: &TokenMint<'_>,
     system_program: &AccountView,
 ) -> ProgramResult {
-    check_token_bounty(bounty_account, token, vault)?;
+    check_token_bounty(bounty, token, vault)?;
     CreateIdempotent {
-        funding_account: payer,
+        funding_account: payer.view(),
         account: vault,
-        wallet: bounty_account,
+        wallet: bounty.view(),
         mint: token.mint(),
         system_program,
         token_program: token.token_program(),
@@ -181,18 +236,25 @@ pub fn create_vault(
 /// and vault. The vault balance must grow by exactly `amount`
 /// (`DepositMismatch`).
 pub fn deposit_token(
-    bounty_account: &AccountView,
+    bounty: &BountyAccount<'_>,
     token: &TokenMint<'_>,
     source: &AccountView,
     vault: &AccountView,
-    authority: &AccountView,
+    authority: &SignerAccount<'_>,
     amount: u64,
 ) -> ProgramResult {
-    check_token_bounty(bounty_account, token, vault)?;
+    check_token_bounty(bounty, token, vault)?;
     let decimals = token.decimals()?;
     let before = token.balance(vault)?;
-    TransferChecked::new(source, token.mint(), vault, authority, amount, decimals)
-        .invoke_with_program(token.token_program().address())?;
+    TransferChecked::new(
+        source,
+        token.mint(),
+        vault,
+        authority.view(),
+        amount,
+        decimals,
+    )
+    .invoke_with_program(token.token_program().address())?;
     let after = token.balance(vault)?;
     if after.checked_sub(before) != Some(amount) {
         return Err(SudokuBountyError::DepositMismatch.into());
@@ -205,13 +267,13 @@ pub fn deposit_token(
 /// winner slot that has not been paid, and that the solver is the
 /// destination's authority.
 pub fn pay_one_prize_token(
-    bounty_account: &mut AccountView,
+    bounty: &mut BountyAccount<'_>,
     token: &TokenMint<'_>,
     vault: &AccountView,
     destination: &AccountView,
 ) -> ProgramResult {
-    let prize = record_prize_paid(bounty_account, token.asset())?;
-    transfer_from_vault(bounty_account, token, vault, destination, prize)
+    let prize = record_prize_paid(bounty, token.asset())?;
+    transfer_from_vault(bounty, token, vault, destination, prize)
 }
 
 /// Pays the prizes nobody won from the vault of a token bounty to
@@ -219,17 +281,17 @@ pub fn pay_one_prize_token(
 /// skipped. Only a transfer checks `destination`, whose authority must be the
 /// creator, and reads the mint (spec 5.3 `close_bounty_token`).
 pub fn refund_unwon_token(
-    bounty_account: &mut AccountView,
+    bounty: &mut BountyAccount<'_>,
     token: &TokenMint<'_>,
     vault: &AccountView,
     destination: &AccountView,
 ) -> ProgramResult {
-    let amount = record_refund(bounty_account, token.asset())?;
+    let amount = record_refund(bounty, token.asset())?;
     if amount == 0 {
         return Ok(());
     }
-    check_refund_destination(bounty_account, token, vault, destination)?;
-    transfer_from_vault(bounty_account, token, vault, destination, amount)
+    check_refund_destination(bounty, token, vault, destination)?;
+    transfer_from_vault(bounty, token, vault, destination, amount)
 }
 
 /// Empties and closes the vault of a token bounty. The balance is read now,
@@ -239,21 +301,21 @@ pub fn refund_unwon_token(
 /// creator's token account and the mint have been closed. The vault's lamports
 /// go to `recipient`, who paid its rent deposit.
 pub fn close_vault(
-    bounty_account: &AccountView,
+    bounty: &BountyAccount<'_>,
     token: &TokenMint<'_>,
     vault: &AccountView,
     destination: &AccountView,
     recipient: &AccountView,
 ) -> ProgramResult {
-    check_token_bounty(bounty_account, token, vault)?;
+    check_token_bounty(bounty, token, vault)?;
     let balance = token.balance(vault)?;
     if balance > 0 {
-        check_refund_destination(bounty_account, token, vault, destination)?;
-        transfer_from_vault(bounty_account, token, vault, destination, balance)?;
+        check_refund_destination(bounty, token, vault, destination)?;
+        transfer_from_vault(bounty, token, vault, destination, balance)?;
     }
-    let seeds = BountySeeds::read(bounty_account)?;
+    let seeds = BountySeeds::read(bounty)?;
     let seeds = seeds.seeds();
-    CloseAccount::new(vault, recipient, bounty_account)
+    CloseAccount::new(vault, recipient, bounty.view())
         .invoke_signed_with_program(&[Signer::from(&seeds)], token.token_program().address())
 }
 
@@ -273,13 +335,12 @@ fn check_asset(bounty: &Bounty, asset: Asset) -> ProgramResult {
 /// (`WrongAsset`), and the mint (`MintMismatch`) and the vault
 /// (`VaultMismatch`) are the Bounty's own.
 fn check_token_bounty(
-    bounty_account: &AccountView,
+    bounty: &BountyAccount<'_>,
     token: &TokenMint<'_>,
     vault: &AccountView,
 ) -> ProgramResult {
-    let data = bounty_account.try_borrow()?;
-    let bounty = Bounty::from_bytes(&data)?;
-    check_asset(bounty, token.asset())?;
+    let bounty = bounty.read()?;
+    check_asset(&bounty, token.asset())?;
     if bounty.mint() != token.mint().address() {
         return Err(SudokuBountyError::MintMismatch.into());
     }
@@ -292,10 +353,9 @@ fn check_token_bounty(
 /// Counts one more prize as paid and returns its amount, for a Bounty of
 /// `asset`. A bounty never pays more prizes than it has winners (`NotAWinner`),
 /// which also keeps the pool from paying any prize twice.
-fn record_prize_paid(bounty_account: &mut AccountView, asset: Asset) -> Result<u64, ProgramError> {
-    let mut data = bounty_account.try_borrow_mut()?;
-    let bounty = Bounty::from_bytes_mut(&mut data)?;
-    check_asset(bounty, asset)?;
+fn record_prize_paid(bounty: &mut BountyAccount<'_>, asset: Asset) -> Result<u64, ProgramError> {
+    let mut bounty = bounty.write()?;
+    check_asset(&bounty, asset)?;
     if bounty.claimed() >= bounty.winners_len() {
         return Err(SudokuBountyError::NotAWinner.into());
     }
@@ -309,10 +369,9 @@ fn record_prize_paid(bounty_account: &mut AccountView, asset: Asset) -> Result<u
 
 /// For a Bounty of `asset`: sets `refunded` and returns the amount of the unwon
 /// prizes, or returns zero if `refunded` was already set.
-fn record_refund(bounty_account: &mut AccountView, asset: Asset) -> Result<u64, ProgramError> {
-    let mut data = bounty_account.try_borrow_mut()?;
-    let bounty = Bounty::from_bytes_mut(&mut data)?;
-    check_asset(bounty, asset)?;
+fn record_refund(bounty: &mut BountyAccount<'_>, asset: Asset) -> Result<u64, ProgramError> {
+    let mut bounty = bounty.write()?;
+    check_asset(&bounty, asset)?;
     if bounty.refunded() {
         return Ok(0);
     }
@@ -327,11 +386,16 @@ fn record_refund(bounty_account: &mut AccountView, asset: Asset) -> Result<u64, 
     Ok(amount)
 }
 
-/// Moves lamports between two accounts. `from` must be owned by this program.
-/// The debit is applied before the credit is read, so the total is unchanged
-/// even if both are the same account.
-fn move_lamports(from: &mut AccountView, to: &mut AccountView, amount: u64) -> ProgramResult {
+/// Moves lamports from a Bounty or Submission account to another account. The
+/// debit is applied before the credit is read, so the total is unchanged even
+/// if both are the same account.
+fn move_lamports(
+    from: &mut impl ProgramAccount,
+    to: &mut AccountView,
+    amount: u64,
+) -> ProgramResult {
     let from_balance = from
+        .view()
         .lamports()
         .checked_sub(amount)
         .ok_or(ProgramError::InsufficientFunds)?;
@@ -350,38 +414,35 @@ fn move_lamports(from: &mut AccountView, to: &mut AccountView, amount: u64) -> P
 /// (`InvalidAccountOwner`, `InvalidAccountData`, `UninitializedAccount`), and
 /// its authority is the Bounty's creator (`DestinationNotOwned`).
 fn check_refund_destination(
-    bounty_account: &AccountView,
+    bounty: &BountyAccount<'_>,
     token: &TokenMint<'_>,
     vault: &AccountView,
     destination: &AccountView,
 ) -> ProgramResult {
-    let creator = {
-        let data = bounty_account.try_borrow()?;
-        *Bounty::from_bytes(&data)?.creator()
-    };
+    let creator = *bounty.read()?.creator();
     token.check_destination(destination, vault, &creator)
 }
 
 /// Moves `amount` tokens out of the vault, signed by the Bounty PDA, which is
 /// the vault's authority.
 fn transfer_from_vault(
-    bounty_account: &AccountView,
+    bounty: &BountyAccount<'_>,
     token: &TokenMint<'_>,
     vault: &AccountView,
     destination: &AccountView,
     amount: u64,
 ) -> ProgramResult {
-    check_token_bounty(bounty_account, token, vault)?;
+    check_token_bounty(bounty, token, vault)?;
     // The mint is read here, when a transfer is made, and not before (spec 5.3
     // `close_bounty_token`).
     let decimals = token.decimals()?;
-    let seeds = BountySeeds::read(bounty_account)?;
+    let seeds = BountySeeds::read(bounty)?;
     let seeds = seeds.seeds();
     TransferChecked::new(
         vault,
         token.mint(),
         destination,
-        bounty_account,
+        bounty.view(),
         amount,
         decimals,
     )
@@ -397,9 +458,8 @@ struct BountySeeds {
 }
 
 impl BountySeeds {
-    fn read(bounty_account: &AccountView) -> Result<Self, ProgramError> {
-        let data = bounty_account.try_borrow()?;
-        let bounty = Bounty::from_bytes(&data)?;
+    fn read(bounty: &BountyAccount<'_>) -> Result<Self, ProgramError> {
+        let bounty = bounty.read()?;
         Ok(Self {
             creator: *bounty.creator(),
             id: bounty.id().to_le_bytes(),

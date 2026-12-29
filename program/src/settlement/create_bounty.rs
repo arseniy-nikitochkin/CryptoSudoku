@@ -2,7 +2,6 @@
 //! decoding and the checks that do not depend on the asset are shared.
 
 use pinocchio::{
-    cpi::{Seed, Signer},
     error::ProgramError,
     sysvars::{clock::Clock, Sysvar},
     AccountView, Address, ProgramResult,
@@ -10,15 +9,13 @@ use pinocchio::{
 use sudoku_core::check_givens;
 
 use crate::{
-    accounts::{
-        find_bounty_address, is_unused, require_signer, require_system_program, require_writable,
-    },
+    accounts::{require_signer, require_system_program, require_writable},
     admission::{self, Mode},
     constants::MAX_WINNERS,
     error::{board_error, SudokuBountyError},
     instruction::ArgReader,
     settlement,
-    state::{Asset, Bounty, NewBounty, BOUNTY_SEED},
+    state::{Asset, BountyAccount, NewBounty, NewBountyAddress},
     token::{find_associated_token_address, require_associated_token_program, TokenMint},
 };
 
@@ -79,24 +76,6 @@ pub(crate) fn check_create_args(
     Ok((mode, total))
 }
 
-/// The bounty address is the PDA for `(creator, id)` and no Bounty exists
-/// there. Returns the canonical bump. Lamports at the address are tolerated.
-pub(crate) fn check_new_bounty_address(
-    creator: &Address,
-    id: u64,
-    bounty_account: &AccountView,
-    program_id: &Address,
-) -> Result<u8, ProgramError> {
-    let (expected, bump) = find_bounty_address(creator, id, program_id)?;
-    if bounty_account.address() != &expected {
-        return Err(ProgramError::InvalidSeeds);
-    }
-    if !is_unused(bounty_account) {
-        return Err(ProgramError::AccountAlreadyInitialized);
-    }
-    Ok(bump)
-}
-
 /// Accounts: creator (signer, writable), bounty (writable), System Program.
 #[inline(never)]
 pub fn create_bounty_sol(
@@ -109,54 +88,37 @@ pub fn create_bounty_sol(
     };
     let args = CreateArgs::parse(data)?;
 
-    require_signer(creator)?;
-    require_writable(creator)?;
+    let creator = require_signer(creator)?;
+    require_writable(creator.view())?;
     require_writable(bounty_account)?;
     require_system_program(system_program)?;
 
     let clock = Clock::get()?;
     let (mode, total) = check_create_args(&args, clock.unix_timestamp)?;
-    let creator_address = *creator.address();
-    let bump = check_new_bounty_address(&creator_address, args.id, bounty_account, program_id)?;
+    // The bounty address is the PDA for (creator, id) and no Bounty exists there.
+    let new_address = NewBountyAddress::check(creator, args.id, bounty_account, program_id)?;
 
-    let id = args.id.to_le_bytes();
-    let bump_seed = [bump];
-    let seeds = [
-        Seed::from(BOUNTY_SEED),
-        Seed::from(creator_address.as_ref()),
-        Seed::from(&id),
-        Seed::from(&bump_seed),
-    ];
-    settlement::create_program_account(
-        creator,
-        bounty_account,
-        Bounty::LEN,
-        program_id,
-        &Signer::from(&seeds),
-    )?;
     // The state is written before the deposit, so the settlement routine can
     // check the asset it moves. The instruction is atomic either way.
-    {
-        let mut data = bounty_account.try_borrow_mut()?;
-        Bounty::from_bytes_mut(&mut data)?.initialize(&NewBounty {
-            bump,
+    let bounty_account = BountyAccount::create(
+        new_address,
+        &NewBounty {
             asset: Asset::Sol,
             box_side: args.box_side,
             max_winners: args.max_winners,
             mode: mode as u8,
             schemes: args.schemes,
-            creator: creator_address,
             mint: Address::default(),
             vault: Address::default(),
-            id: args.id,
             prize_per_winner: args.prize_per_winner,
             created_slot: clock.slot,
             commit_deadline: args.commit_deadline,
             reveal_deadline: args.reveal_deadline,
             cells: args.cells,
-        })?;
-    }
-    settlement::deposit_sol(creator, bounty_account, total)
+        },
+        program_id,
+    )?;
+    settlement::deposit_sol(&creator, &bounty_account, total)
 }
 
 /// Accounts: creator (signer, writable), bounty (writable), mint, creator token
@@ -181,8 +143,8 @@ pub fn create_bounty_token(
     };
     let args = CreateArgs::parse(data)?;
 
-    require_signer(creator)?;
-    require_writable(creator)?;
+    let creator = require_signer(creator)?;
+    require_writable(creator.view())?;
     require_writable(bounty_account)?;
     require_writable(source)?;
     require_writable(vault)?;
@@ -191,13 +153,13 @@ pub fn create_bounty_token(
 
     let clock = Clock::get()?;
     let (mode, total) = check_create_args(&args, clock.unix_timestamp)?;
-    let creator_address = *creator.address();
-    let bump = check_new_bounty_address(&creator_address, args.id, bounty_account, program_id)?;
+    // The bounty address is the PDA for (creator, id) and no Bounty exists there.
+    let new_address = NewBountyAddress::check(creator, args.id, bounty_account, program_id)?;
 
     // The token program, its ownership of the mint, and the mint rules (5.6).
     let token = TokenMint::for_new_bounty(token_program, mint)?;
     let expected_vault = find_associated_token_address(
-        bounty_account.address(),
+        new_address.address(),
         token_program.address(),
         mint.address(),
     )?;
@@ -208,46 +170,29 @@ pub fn create_bounty_token(
         return Err(SudokuBountyError::DuplicateAccounts.into());
     }
 
-    let id = args.id.to_le_bytes();
-    let bump_seed = [bump];
-    let seeds = [
-        Seed::from(BOUNTY_SEED),
-        Seed::from(creator_address.as_ref()),
-        Seed::from(&id),
-        Seed::from(&bump_seed),
-    ];
-    settlement::create_program_account(
-        creator,
-        bounty_account,
-        Bounty::LEN,
-        program_id,
-        &Signer::from(&seeds),
-    )?;
     // The state is written before the vault and the deposit, so the settlement
     // routines can check the asset, mint and vault they act on.
-    {
-        let mut data = bounty_account.try_borrow_mut()?;
-        Bounty::from_bytes_mut(&mut data)?.initialize(&NewBounty {
-            bump,
+    let bounty_account = BountyAccount::create(
+        new_address,
+        &NewBounty {
             asset: token.asset(),
             box_side: args.box_side,
             max_winners: args.max_winners,
             mode: mode as u8,
             schemes: args.schemes,
-            creator: creator_address,
             mint: *mint.address(),
             vault: *vault.address(),
-            id: args.id,
             prize_per_winner: args.prize_per_winner,
             created_slot: clock.slot,
             commit_deadline: args.commit_deadline,
             reveal_deadline: args.reveal_deadline,
             cells: args.cells,
-        })?;
-    }
-    settlement::create_vault(creator, vault, bounty_account, &token, system_program)?;
+        },
+        program_id,
+    )?;
+    settlement::create_vault(&creator, vault, &bounty_account, &token, system_program)?;
     // The vault may have been at its address already, created for an earlier
     // mint at the same address (spec 5.6).
     token.check_fresh_vault(vault)?;
-    settlement::deposit_token(bounty_account, &token, source, vault, creator, total)
+    settlement::deposit_token(&bounty_account, &token, source, vault, &creator, total)
 }
