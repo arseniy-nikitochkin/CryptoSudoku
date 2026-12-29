@@ -425,6 +425,7 @@ export function computeSolverStatus(input: SolverStatusInput): SolverStatus {
     submission: sub,
     winnerRecord: input.winnerRecord,
     seq: sub?.seq ?? null,
+    createdSlot: sub?.bountyCreatedSlot ?? null,
     isWinner: winner,
     paid: input.paid,
     outcome,

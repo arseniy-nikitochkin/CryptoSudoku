@@ -506,6 +506,8 @@ export interface SolverStatus {
   readonly submission: SubmissionAccount | null;
   readonly winnerRecord: WinnerRecordAccount | null;
   readonly seq: number | null;
+  /** The `created_slot` of the bounty instance `seq` and `paid` belong to; null without a submission or when not known. */
+  readonly createdSlot: number | null;
   readonly isWinner: boolean;
   /** The payout, where known. `slot` and `signature` are null when the chain no longer tells them (spec 8 "Devnet"). */
   readonly paid: {

@@ -1,4 +1,5 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
+import { useState } from "react";
 import { BountyScreen } from "../features/bounty/BountyScreen.tsx";
 import { ErrorState } from "../features/bounty/ErrorState.tsx";
 import { useBounty } from "../features/bounty/hooks.ts";
@@ -24,13 +25,25 @@ export const Route = createFileRoute("/bounties/$bountyId")({
  * layout with placeholders of the final size, and the browser fills it in.
  * On devnet, while the endpoint is not confirmed as devnet's, it reads nothing
  * and says why. A failed refresh keeps the bounty on screen and says it is not
- * up to date (spec 8 "Refreshing").
+ * up to date (spec 8 "Refreshing"). On devnet a bounty this page has shown, and
+ * that a later read does not find, was closed (spec 8 "A bounty that is gone").
+ * Later reads are at or after the slot at which it was shown only within one
+ * gateway: without data, as after a change of network, that is forgotten.
  */
 function BountyPage() {
   const { bountyId } = Route.useParams();
   const bounty = useBounty(bountyId);
   const network = useNetwork();
   const endpointProblem = useEndpointProblem();
+  const [shownOnDevnet, setShownOnDevnet] = useState<string | null>(null);
+  const shown =
+    network !== "devnet" || bounty.data === undefined || bounty.data?.status.simulated
+      ? null
+      : bounty.data === null
+        ? shownOnDevnet
+        : bountyId;
+  if (shown !== shownOnDevnet) setShownOnDevnet(shown);
+  const closed = bounty.data === null && shown === bountyId;
   return (
     <Page>
       <Link
@@ -58,9 +71,11 @@ function BountyPage() {
             name="bounty"
             figure="box"
             title={
-              network === "devnet"
-                ? "The latest read did not show a bounty here"
-                : "There is no bounty at this address"
+              closed
+                ? "This bounty is closed"
+                : network === "devnet"
+                  ? "The latest read did not show a bounty here"
+                  : "There is no bounty at this address"
             }
             actions={
               <ButtonLink to="/bounties" variant="quiet">
@@ -69,9 +84,11 @@ function BountyPage() {
             }
           >
             <p>
-              {network === "devnet"
-                ? "A bounty created a moment ago can take some seconds to appear. This page keeps reading, and shows the bounty as soon as it is there."
-                : "The simulation keeps its world in this browser. If it was reset, or the link came from another browser, the bounty is not here."}
+              {closed
+                ? "It is no longer on the chain. Its rent, and any prize nobody won, went back to its creator."
+                : network === "devnet"
+                  ? "It may have been closed. If it was created a moment ago, it can take some seconds to appear: this page keeps reading, and shows the bounty as soon as it is there."
+                  : "The simulation keeps its world in this browser. If it was reset, or the link came from another browser, the bounty is not here."}
             </p>
           </EmptyState>
         </>

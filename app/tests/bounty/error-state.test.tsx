@@ -82,9 +82,9 @@ describe("ErrorState: any other error", () => {
     });
     render(<ErrorState error={error} onRetry={() => {}} title="The bounty could not be read" />);
     expect(screen.getByRole("heading", { name: "The bounty could not be read" })).toBeTruthy();
-    expect(document.body.textContent).toContain(
-      "Commits for this bounty have closed. Nothing was sent.",
-    );
+    // A screen's own read never says that nothing was sent (spec 8 "Refreshing").
+    expect(document.body.textContent).toContain("Commits for this bounty have closed.");
+    expect(document.body.textContent).not.toMatch(/nothing was sent/i);
     expect(document.querySelector("code")?.textContent).toBe("CommitClosed");
     expect(screen.getByRole("button", { name: /Try again/ })).toBeTruthy();
   });

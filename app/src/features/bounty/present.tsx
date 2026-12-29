@@ -63,6 +63,14 @@ export function submissionDeadline(view: BountyView): number {
   return s.kind === "commit-reveal" ? s.commitDeadline : s.expiry;
 }
 
+/**
+ * True when every prize is paid. Such a bounty is settled, also before its reveal
+ * deadline, so no deadline matters any more (spec 5.4, 8 "A fully paid bounty").
+ */
+export function allPaid(view: BountyView): boolean {
+  return view.account.claimed === view.account.maxWinners;
+}
+
 /** The deadline a bounty page leads with in each phase, and what to call it. */
 export function keyDeadline(view: BountyView): { label: string; deadline: number } {
   const s = view.status.schedule;

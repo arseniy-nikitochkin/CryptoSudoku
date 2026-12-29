@@ -124,8 +124,14 @@ function failureObject(error: unknown): unknown {
   const candidate = error as {
     index?: unknown;
     err?: () => { code?: unknown } | unknown;
+    accountIndex?: unknown;
     toString?: () => string;
   };
+  // An error about one account has `accountIndex`: given as a node's JSON gives it.
+  if (typeof candidate?.accountIndex === "number") {
+    const name = /^TransactionError(\w+)/.exec(String(candidate))?.[1];
+    if (name !== undefined) return { [name]: { account_index: candidate.accountIndex } };
+  }
   if (typeof candidate?.index === "number" && typeof candidate.err === "function") {
     const inner = candidate.err() as { code?: unknown };
     if (typeof inner === "number") {
