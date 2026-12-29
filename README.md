@@ -50,7 +50,7 @@ pnpm install
 What to expect:
 
 - Build before testing. The program tests load `target/deploy/sudoku_bounty.so`, or the file in `SBF_OUT_DIR` if that variable is set, so an old build is tested as it is.
-- `cargo test` runs the `sudoku-core` unit and property tests, the Mollusk instruction tests, the LiteSVM flow and attack tests, the Rust client's 75 tests and the Rust SDK's 553, 1,011 in all. `token_instructions` takes about a minute, mostly for the test that tries every Token-2022 extension type.
+- `cargo test` runs the `sudoku-core` unit and property tests, the Mollusk instruction tests, the LiteSVM flow and attack tests, the Rust client's 75 tests, the Rust SDK's 553 and the CLI's 282, 1,293 in all. `token_instructions` takes about a minute, mostly for the test that tries every Token-2022 extension type.
 - The first `cargo build-sbf` downloads platform-tools v1.57 into `~/.cache/solana`, which takes a few minutes.
 - `cargo build-sbf` writes `target/deploy/sudoku_bounty.so` and a throwaway keypair next to it. Both are git-ignored.
 - `cargo build-sbf` prints a warning that it was installed with the Solana CLI and suggests `cargo install cargo-build-sbf`. Ignore it: newer versions default to platform-tools v1.58, which has no Intel Mac build.
@@ -94,7 +94,7 @@ clients/js/           Solana Kit client rendered by Codama (src/generated), with
 clients/rust/         Rust client rendered by Codama (src/generated), rustfmt-formatted
 sdk/ts/               TypeScript SDK on the generated client
 sdk/rust/             Rust SDK on the generated client
-cli/                  not yet
+cli/                  Command line on the Rust SDK, with the `e2e` devnet run (cli/README.md)
 app/                  web app (TanStack Start on a Cloudflare Worker)
 tests/                not yet
 ```

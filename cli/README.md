@@ -1,0 +1,106 @@
+# sudoku-bounty (CLI)
+
+Command line of Sudoku Bounty, on the Rust SDK (`../sdk/rust`). The design is `docs/spec.md` 7.4.
+It signs with the key file given by `--keypair` and never reads the Solana CLI's configuration.
+
+## Build
+
+```bash
+cargo build --release -p sudoku-bounty-cli      # target/release/sudoku-bounty
+```
+
+## Endpoint, store, output
+
+- `--url URL|devnet|localhost` (devnet is the default; localhost is `http://127.0.0.1:8899`).
+  Without `--url`, `SUDOKU_BOUNTY_RPC_URL` is read, which keeps an endpoint with an access key out
+  of the shell history. Only an endpoint's host is ever printed.
+- Before a subcommand signs or deletes anything it reads the genesis hash, and stops on
+  mainnet-beta's, or when it cannot be read.
+- Stored solutions are in `~/.sudoku-bounty/<genesis hash>/solutions`, or in `--store DIR`.
+  A lost store loses the prize only when the solution is not kept elsewhere.
+- Results are `name: value` lines on standard output; progress and errors go to standard error.
+  `create` and `e2e` print the bounty's address with its `id` before the create is signed.
+- Exit codes: 0 success, 1 failure (nothing signed can still land), 2 wrong usage (this includes a
+  value the SDK refuses before it reads the chain), 3 outcome unknown. When standard output cannot
+  be written, for a reason other than a closed pipe, a command that would have ended with 0 ends
+  with 3 if it signed something and with 1 if it did not.
+
+## Subcommands
+
+```bash
+K=~/keys/me.json     # a key file, as `solana-keygen new -o` writes it
+
+sudoku-bounty create --keypair $K --board 1200340021430321 --prize 0.01 --winners 2 \
+  --commit-for 30m --reveal-for 48h                       # add --mint ADDRESS for a token prize
+sudoku-bounty commit BOUNTY --keypair $K --solution solution.txt   # or --solution - from stdin
+sudoku-bounty reveal BOUNTY --keypair $K                  # waits, reveals and claims
+sudoku-bounty claim BOUNTY --keypair $K [--solver ADDRESS]
+sudoku-bounty close BOUNTY --keypair $K
+sudoku-bounty recover-rent BOUNTY --keypair $K
+sudoku-bounty status BOUNTY [--keypair $K | --solver ADDRESS]
+sudoku-bounty list --phase commit [--creator ADDRESS] [--solver ADDRESS]
+sudoku-bounty prune
+```
+
+`--max-priority-fee LAMPORTS` caps the priority fee of a transaction. `commit --replace HEX`
+names the commitment (as `status` prints it) to replace. `reveal --no-claim` and `--no-wait` stop
+the claim and the wait. `create` picks the bounty's `id` and prints it to standard error before it
+signs.
+
+## After exit code 3
+
+A transaction may still land. The message lists each signature: look each up with
+`solana confirm -v SIGNATURE --url devnet` (the same `--url` as the run; never leave it out, or the
+Solana CLI uses its own configuration) or in an explorer before sending anything again. For a
+create it also gives the bounty's address and `id`: run the same `create` again with `--id ID`.
+While that bounty exists nothing is sent: the command fails (exit 1) and says that a bounty with
+that id exists, which may be the earlier create that landed, and that its terms may differ from the
+ones given now. Without `--id` a new bounty is funded. A commit of the same solution sends nothing
+when the first one landed.
+
+## `e2e` on devnet
+
+`e2e --asset sol|spl-token|token-2022` runs create, two commits at once, two reveals at once, close,
+and the return of the solvers' SOL. It runs only on devnet or on this computer.
+
+1. Make a key file for the creator, outside the repository:
+   `solana-keygen new -o ~/keys/e2e-creator.json`, and note its address
+   (`solana-keygen pubkey ~/keys/e2e-creator.json`).
+2. Fund it with devnet SOL, from https://faucet.solana.com or by a transfer. If it holds too little,
+   `e2e` sends nothing and says how much is missing.
+3. Run it once per asset:
+
+   ```bash
+   sudoku-bounty e2e --asset sol        --keypair ~/keys/e2e-creator.json
+   sudoku-bounty e2e --asset spl-token  --keypair ~/keys/e2e-creator.json
+   sudoku-bounty e2e --asset token-2022 --keypair ~/keys/e2e-creator.json
+   ```
+
+   `--commit-for` (at least 90s, the default) lengthens the commit window; `--dir DIR` sets the
+   parent of the run's new directory (default `~/.sudoku-bounty/e2e`). Reveals stay open one hour.
+
+It prints the run's directory (solver key files, `solution.txt` and the stored solutions, all
+private), the bounty's `id` and address, and each transaction as a `step`, its `signature` and an
+explorer `link`, then `result: passed`. A run takes a few minutes: commits close after the commit
+window, and reveals open a minute later.
+
+The id and the bounty's address are printed before the create is signed. When a step fails, it
+prints the signatures so far and the `sudoku-bounty` commands that finish the run (real paths and
+addresses, comments and times on lines of their own; an endpoint that came from `--url` is not
+printed, only named), and a `solana transfer --url ... ALL` for the SOL in each solver wallet. When
+the outcome of the create is unknown, `status` comes first. If someone else's
+commit took a place before a solver's, the run stops after the reveals and says from when the
+claims and the close are open.
+
+On chain, a SOL run leaves only its transactions: the bounty is closed and the solver wallets are
+emptied. A token run also leaves the test mint, the creator's token account and the solvers' token
+accounts (each solver holds its 1 token), whose rent is not returned.
+
+Cost, measured on LiteSVM with the program built from this repository (a devnet run can differ
+with the priority fees and the cluster's rent):
+
+| Asset | Spent by the creator |
+| --- | --- |
+| `sol` | 0.000050037 SOL |
+| `spl-token` | 0.002864276 SOL |
+| `token-2022` | 0.002902934 SOL |

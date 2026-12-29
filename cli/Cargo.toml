@@ -1,0 +1,40 @@
+[package]
+name = "sudoku-bounty-cli"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[[bin]]
+name = "sudoku-bounty"
+path = "src/main.rs"
+
+# Exact pins (spec 4.2). All but `clap` are versions the workspace already resolves to.
+[dependencies]
+sudoku-bounty-sdk = { path = "../sdk/rust" }
+# The arguments and the help.
+clap = { version = "=4.6.10", features = ["derive"] }
+serde_json = "=1.0.157"
+# `curve25519`: the associated token account's address is a program derived address.
+solana-address = { version = "=2.8.0", features = ["curve25519", "decode"] }
+solana-instruction = "=3.5.1"
+solana-keypair = "=3.1.2"
+solana-message = { version = "=4.6.0", features = ["wincode"] }
+solana-signature = "=3.6.0"
+solana-signer = "=3.0.1"
+# `wincode`: `transfer` and `create_account` build their instructions with it.
+solana-system-interface = { version = "=3.3.0", features = ["wincode"] }
+# `wincode`: `Transaction::try_sign`.
+solana-transaction = { version = "=4.3.0", features = ["wincode"] }
+# The `id` of a new bounty.
+getrandom = "=0.4.4"
+# The genesis hash, which the SDK's transport does not ask for.
+ureq = { version = "=3.6.1", default-features = false, features = ["rustls"] }
+
+[dev-dependencies]
+sudoku-bounty-sdk = { path = "../sdk/rust", features = ["litesvm"] }
+litesvm.workspace = true
+solana-account = "=4.7.0"
+solana-clock = "=3.2.1"
+
+[lints]
+workspace = true
