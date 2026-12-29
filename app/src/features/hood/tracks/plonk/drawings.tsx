@@ -2617,7 +2617,9 @@ export function TranscriptDrawing({ ctx, frame }: P) {
       </Part>
     </g>
   );
-  const colX = copied ? 248 : 264;
+  // The values sit just past the one-character symbols, in both variations.
+  const colX = 234;
+  const proverX = colX + 118;
   const table = (
     <g>
       <Eyebrow x={214} y={18}>
@@ -2625,7 +2627,7 @@ export function TranscriptDrawing({ ctx, frame }: P) {
       </Eyebrow>
       {copied ? (
         <Part hint="prover-col">
-          <Label x={420} y={36} size={9.5} anchor="middle" className="fill-ink-faint">
+          <Label x={proverX + 44} y={33} size={9.5} anchor="middle" className="fill-ink-faint">
             {live ? "The proof's" : "Made for A"}
           </Label>
         </Part>
@@ -2677,7 +2679,7 @@ export function TranscriptDrawing({ ctx, frame }: P) {
             {copied ? (
               <Part hint="prover-col" tags={[hint]} shown={t > 0}>
                 <Chip
-                  x={376}
+                  x={proverX}
                   y={y - 9}
                   w={88}
                   h={18}
