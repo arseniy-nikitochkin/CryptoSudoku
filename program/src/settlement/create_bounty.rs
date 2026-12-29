@@ -16,7 +16,9 @@ use crate::{
     instruction::ArgReader,
     settlement,
     state::{Asset, BountyAccount, NewBounty, NewBountyAddress},
-    token::{find_associated_token_address, require_associated_token_program, TokenMint},
+    token::{
+        find_associated_token_address, require_associated_token_program, TokenMint, TokenProgram,
+    },
 };
 
 /// Arguments of `create_bounty_sol` and `create_bounty_token`, in order.
@@ -157,6 +159,7 @@ pub fn create_bounty_token(
     let new_address = NewBountyAddress::check(creator, args.id, bounty_account, program_id)?;
 
     // The token program, its ownership of the mint, and the mint rules (5.6).
+    let token_program = TokenProgram::check(token_program)?;
     let token = TokenMint::for_new_bounty(token_program, mint)?;
     let expected_vault = find_associated_token_address(
         new_address.address(),

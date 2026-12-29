@@ -14,7 +14,7 @@ use crate::{
     instruction::ArgReader,
     settlement,
     state::{Asset, BountyAccount},
-    token::{token_program_asset, TokenMint},
+    token::{TokenMint, TokenProgram},
 };
 
 /// The checks of spec 5.3 for both variants: the Bounty account, the asset,
@@ -100,7 +100,8 @@ pub fn close_bounty_token(
     require_writable(bounty_account)?;
     require_writable(vault)?;
     require_writable(destination)?;
-    let asset = token_program_asset(token_program)?;
+    let token_program = TokenProgram::check(token_program)?;
+    let asset = token_program.asset();
 
     let now = Clock::get()?.unix_timestamp;
     let mut bounty_account = check_close(program_id, &signer, bounty_account, asset, now)?;
