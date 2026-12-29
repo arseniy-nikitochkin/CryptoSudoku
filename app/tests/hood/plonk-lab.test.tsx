@@ -12,6 +12,7 @@
 import { cleanup, fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { labInput, SAMPLE_WALLET_A, SAMPLE_WALLET_B } from "../../src/features/hood/sample.ts";
+import { plonkTrack } from "../../src/features/hood/tracks/plonk/track.ts";
 import { act, mountApp } from "../helpers/app.tsx";
 import {
   advance,
@@ -20,6 +21,7 @@ import {
   fakeFrames,
   honestyKinds,
   honestyTexts,
+  marksAcrossStages,
   railButton,
   railStatuses,
   setReducedMotion,
@@ -504,11 +506,13 @@ describe("what the lab says about its values", () => {
     expect(delivery.texts).toContain("Spec 15.1: 1,232 bytes per transaction");
   });
 
-  it("the page says the lab uses toy parameters and draws its curve points and pairings", async () => {
+  it("the stages say the lab uses toy parameters and draws its curve points and pairings, in their marks", async () => {
     await openPlonk();
-    const text = document.querySelector("main")?.textContent ?? "";
-    expect(text).toMatch(/toy parameters/);
-    expect(text).toMatch(/elliptic-curve points and pairings are drawn, not computed/);
+    const { kinds, texts } = marksAcrossStages(plonkTrack.stages.map((s) => s.id));
+    expect(kinds.has("toy")).toBe(true);
+    expect(kinds.has("drawn")).toBe(true);
+    expect(texts).toContain("Toy parameters");
+    expect(texts).toContain("Drawn, not computed");
   });
 
   it("the lab uses the lab's two fixed sample wallets and no others", async () => {

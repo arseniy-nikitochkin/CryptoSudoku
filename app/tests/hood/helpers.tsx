@@ -470,3 +470,21 @@ export function expectFollowsTheRun(snaps: readonly Snapshot[], withEvents = tru
   expect([...firstSeen].sort((a, b) => a - b)).toEqual(firstSeen);
   expect(snaps.at(-1)?.stages.verdict).toBe("done");
 }
+
+/**
+ * The honesty marks and their texts across every stage of the shown theatre, read by jumping to each
+ * stage in turn (a jump shows the stage at once). The lab states its toy parameters, its fixed seed and
+ * what it draws rather than computes in these marks, stage by stage.
+ */
+export function marksAcrossStages(ids: readonly string[]): { kinds: Set<string>; texts: string[] } {
+  const kinds = new Set<string>();
+  const texts: string[] = [];
+  for (const id of ids) {
+    const rail = railButton(id);
+    if (!rail) continue;
+    fireEvent.click(rail);
+    for (const k of honestyKinds()) kinds.add(k);
+    texts.push(...honestyTexts());
+  }
+  return { kinds, texts };
+}

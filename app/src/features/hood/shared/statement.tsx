@@ -97,7 +97,7 @@ function StatementDrawing({ ctx, frame }: DrawingProps<unknown>) {
             Solution
           </Label>
           <Label x={narrow ? 62 : 136} y={narrow ? 258 : 238} size={11} className="fill-ink-faint">
-            Private, stays here
+            Private input
           </Label>
         </g>
       </Part>
@@ -155,7 +155,7 @@ function StatementDrawing({ ctx, frame }: DrawingProps<unknown>) {
             {shortenAddress(prover, 6)}
           </Chip>
           <Label x={292} y={232} size={11} className="fill-ink-faint" opacity={wallet}>
-            {narrow ? "The proof is made for it" : "Wallet: the proof is made for it"}
+            {narrow ? "Bound to the proof" : "Wallet: bound to the proof"}
           </Label>
         </g>
       </Part>
@@ -263,7 +263,7 @@ function statementHints(ctx: HoodContext<unknown>): readonly HoodHint[] {
 
 function statementDescribe(ctx: HoodContext<unknown>): string {
   const n = ctx.input.boxSide * ctx.input.boxSide;
-  return `On the left, inside this browser, the ${n} by ${n} solution: the private input, which stays here. On the right, the public inputs: the givens, ${givenCount(ctx)} cells, and ${walletWord(ctx)}, ${shortenAddress(ctx.input.prover, 4)}. A proof, marked π, leaves the browser for the program; the solution does not.`;
+  return `On the left, inside this browser, the ${n} by ${n} solution: the private input, which never leaves this browser. On the right, the public inputs: the givens, ${givenCount(ctx)} cells, and ${walletWord(ctx)}, ${shortenAddress(ctx.input.prover, 4)}. A proof, marked π, leaves the browser for the program; the solution does not.`;
 }
 
 /** The statement stage, shared by every track. */

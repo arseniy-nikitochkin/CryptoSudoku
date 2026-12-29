@@ -163,12 +163,6 @@ function Lab() {
             <TheatreSkeleton />
           )}
         </section>
-
-        <p className="measure text-ink-faint text-xs leading-relaxed">
-          Nothing in the lab is phase 2 code. Where it computes a value it uses toy parameters and
-          says so; elliptic-curve points and pairings are drawn, not computed. Every size, time and
-          compute figure is a spec estimate, with its section, or a placeholder marked as such.
-        </p>
       </div>
     </Page>
   );
