@@ -366,6 +366,8 @@ export function withRetries(transport: Transport, policy: RetryPolicy): Transpor
     getAccounts: (addresses, options) =>
       run(async (signal) => {
         const asked = { ...effective(options), signal };
+        // Nothing is asked, so nothing is sent, and the empty answer cannot be old.
+        if (addresses.length === 0) return { value: [], contextSlot: asked.minContextSlot ?? 0n };
         return seen(
           options.commitment,
           checkSlot(asked.minContextSlot, await original.getAccounts(addresses, asked)),

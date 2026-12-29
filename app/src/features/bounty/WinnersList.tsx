@@ -8,8 +8,23 @@ import { useSigner } from "../wallet/signer.ts";
  * verified reveals win (spec 5.4), so the list can still change until the
  * reveal deadline.
  */
-export function WinnersList({ view }: { view: BountyView }) {
+export function WinnersList({
+  view,
+  ownPaidSeq = null,
+}: {
+  view: BountyView;
+  /**
+   * The commit number of the signer's own paid win, where this browser knows it: the
+   * chain no longer tells whose a paid win is (spec 8 "What a closed account no longer tells").
+   */
+  ownPaidSeq?: number | null;
+}) {
   const signer = useSigner();
+  const winners = view.winners.map((winner) =>
+    signer && winner.solver === null && winner.paid && winner.seq === ownPaidSeq
+      ? { ...winner, solver: signer.address }
+      : winner,
+  );
   const { status } = view;
   if (view.winners.length === 0) {
     return (
@@ -22,14 +37,14 @@ export function WinnersList({ view }: { view: BountyView }) {
   return (
     <div className="flex flex-col gap-3">
       <ul className="flex flex-col divide-y divide-line" data-winners={view.winners.length}>
-        {view.winners.map((winner) => (
+        {winners.map((winner) => (
           <li
             key={winner.seq}
             className="flex items-center justify-between gap-3 py-2.5 first:pt-0"
           >
             <span className="flex min-w-0 items-baseline gap-3">
               <span className="tabular font-mono text-ink-faint text-sm">#{winner.seq}</span>
-              {/* A paid winner's Submission is closed, so on devnet its solver is not known (spec 8). */}
+              {/* A paid winner's Submission is closed, so on devnet another solver is not known (spec 8). */}
               <span
                 className={winner.solver ? "truncate font-mono text-sm" : "text-ink-muted text-sm"}
                 title={winner.solver ?? undefined}

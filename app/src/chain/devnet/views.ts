@@ -206,6 +206,11 @@ export interface SolverStatusInput {
   readonly sameBoard: readonly Address[];
 }
 
+/** The bounty instance a record belongs to; null when it was made before the instance was known. */
+function instanceOf(record: SubmissionRecord): number | null {
+  return record.createdSlot === 0n ? null : Number(record.createdSlot);
+}
+
 /**
  * The solver's status. A Submission this browser recorded and the answer no
  * longer holds is gone: won and paid when its number is in the winners list
@@ -233,6 +238,7 @@ export function toSolverStatus(input: SolverStatusInput): SolverStatus | null {
       ...base,
       submission: toSubmissionAccount(left),
       seq: left.seq,
+      createdSlot: Number(left.bountyCreatedSlot),
       isWinner: false,
       paid: null,
       outcome: missed ? "missed" : "not-a-winner",
@@ -252,6 +258,7 @@ export function toSolverStatus(input: SolverStatusInput): SolverStatus | null {
       ...base,
       submission: null,
       seq: record.seq,
+      createdSlot: instanceOf(record),
       isWinner: paid !== null,
       paid,
       outcome: paid !== null ? "won-paid" : "closed-unknown",
@@ -276,6 +283,7 @@ export function toSolverStatus(input: SolverStatusInput): SolverStatus | null {
       ...base,
       submission: null,
       seq: record.seq,
+      createdSlot: instanceOf(record),
       isWinner: won,
       paid: won
         ? {
@@ -299,6 +307,7 @@ export function toSolverStatus(input: SolverStatusInput): SolverStatus | null {
     ...base,
     submission: submission === null ? null : toSubmissionAccount(submission),
     seq: solver.seq,
+    createdSlot: submission === null ? null : Number(submission.bountyCreatedSlot),
     isWinner: solver.isWinner,
     paid: null,
     outcome: solver.outcome,

@@ -73,6 +73,8 @@ const SENTENCES: Partial<Record<ErrorName, string>> = {
   TokenInsufficientFunds: "This account has too few tokens for the deposit.",
   InsufficientFunds: "This account has too little SOL for the move.",
   InsufficientFundsForFee: "This account cannot pay the transaction fee. Add SOL first.",
+  InsufficientFundsForRent:
+    "This account would be left with less SOL than Solana requires an account to hold. Add SOL first.",
   AlreadyWon: "This account already holds a winner slot on this bounty.",
   NoFreeSlot: "Every winner slot is taken.",
   BountyExpired: "This bounty has expired.",
@@ -113,10 +115,14 @@ export function isStaleBuildError(error: unknown): boolean {
   return error instanceof Error && MODULE_NOT_FETCHED.test(error.message);
 }
 
-/** Says a failed action in plain words. Every `ChainError` detail has a sentence. */
+/**
+ * Says a failed action in plain words. Every `ChainError` detail has a sentence. With `reading`
+ * the error is of a screen's own read, which is repeated by itself: whether something was sent
+ * is not its business (spec 8 "Refreshing").
+ */
 export function describeError(
   error: unknown,
-  options: { readonly memoryOnly?: boolean } = {},
+  options: { readonly memoryOnly?: boolean; readonly reading?: boolean } = {},
 ): PlainError {
   if (error instanceof NoSignerError) {
     return { summary: error.message, name: null, quiet: false };
@@ -149,7 +155,9 @@ export function describeError(
     }
     case "precheck":
       return {
-        summary: `${sentenceFor(d.error)} Nothing was sent.`,
+        summary: options.reading
+          ? sentenceFor(d.error)
+          : `${sentenceFor(d.error)} Nothing was sent.`,
         name: d.error,
         quiet: false,
       };
@@ -162,7 +170,13 @@ export function describeError(
         quiet: false,
       };
     case "transaction":
-      return { summary: sentenceFor(d.error), name: d.error, quiet: false };
+      return {
+        summary: d.landed
+          ? `${sentenceFor(d.error)} The transaction landed, so the fee was paid, but nothing changed.`
+          : sentenceFor(d.error),
+        name: d.error,
+        quiet: false,
+      };
     case "wallet-rejected":
       return {
         summary: "The wallet declined to sign. Nothing changed on-chain.",
@@ -300,6 +314,13 @@ export function describeError(
             : d.reason === "unreachable"
               ? "The network endpoint could not be reached."
               : `The network endpoint returned an error (${d.raw}).`;
+      if (options.reading) {
+        return {
+          summary: `${lead} This is about reading the chain, not about anything you sent. It is read again by itself.`,
+          name: null,
+          quiet: false,
+        };
+      }
       const outcome = d.mayHaveLanded
         ? "The transaction was sent and may still have landed: check before you try again."
         : "Nothing was sent. Try again.";
@@ -313,7 +334,9 @@ export function describeError(
     }
     case "client-check":
       return {
-        summary: `The app refused to send this: ${d.raw.replace(/\.?$/, ".")} Nothing was sent.`,
+        summary: options.reading
+          ? `The app could not read this: ${d.raw.replace(/\.?$/, ".")}`
+          : `The app refused to send this: ${d.raw.replace(/\.?$/, ".")} Nothing was sent.`,
         name: d.check,
         quiet: false,
       };

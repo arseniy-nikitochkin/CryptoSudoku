@@ -182,6 +182,7 @@ export function makeSolverStatus(o: Partial<SolverStatus> = {}): SolverStatus {
     submission: null,
     winnerRecord: null,
     seq: null,
+    createdSlot: null,
     isWinner: false,
     paid: null,
     outcome: "none",

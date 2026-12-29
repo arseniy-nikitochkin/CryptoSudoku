@@ -125,7 +125,10 @@ export type CpiErrorName = "SystemInsufficientLamports" | "TokenInsufficientFund
 
 /** Errors of the transaction rather than an instruction. */
 export type TransactionErrorName =
-  "InsufficientFundsForFee" | "BlockhashExpired" | "TransactionTooLarge";
+  | "InsufficientFundsForFee"
+  | "InsufficientFundsForRent"
+  | "BlockhashExpired"
+  | "TransactionTooLarge";
 
 /** Errors of the proof-mode preview. Provisional: M12 names them (spec 8, 15). */
 export type ProvisionalErrorName =
@@ -297,6 +300,14 @@ const otherErrors: readonly ErrorInfo[] = [
     source: "transaction",
     group: "transaction",
     message: "The fee payer cannot pay the transaction fee.",
+    provisional: false,
+  },
+  {
+    name: "InsufficientFundsForRent",
+    code: null,
+    source: "transaction",
+    group: "transaction",
+    message: "The fee payer would be left with less SOL than an account must hold.",
     provisional: false,
   },
   {
