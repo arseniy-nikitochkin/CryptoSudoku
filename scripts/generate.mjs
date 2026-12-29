@@ -1,9 +1,10 @@
-// Generates the IDL and the TypeScript client from the Rust annotations.
+// Generates the IDL and the TypeScript and Rust clients from the Rust annotations.
 //
 //   Shank annotations (program/src/idl.rs, program/src/lib.rs)
 //     -> idl/sudoku_bounty.json          Shank IDL
 //     -> idl/sudoku_bounty.codama.json   Codama tree, after the updates below
 //     -> clients/js/src/generated/       Solana Kit client
+//     -> clients/rust/src/generated/     Rust client, formatted with rustfmt
 //
 // The program address comes from `declare_id!` in program/src/lib.rs only.
 // The output depends on nothing but the inputs, so a second run changes nothing.
@@ -15,6 +16,7 @@ import { fileURLToPath } from "node:url";
 
 import { rootNodeFromAnchor } from "@codama/nodes-from-anchor";
 import renderJs from "@codama/renderers-js";
+import renderRust from "@codama/renderers-rust";
 import {
   bottomUpTransformerVisitor,
   instructionAccountNode,
@@ -164,4 +166,37 @@ await codama.accept(
   }),
 );
 
-console.log(`program ${address}: idl/${idlName}.json, idl/${idlName}.codama.json, clients/js/src/generated`);
+// Rust client. Cargo.toml and src/lib.rs are hand-written, so they are not
+// synced. The program does not use Anchor, and the Rust SDK reads accounts
+// through its own transport, so the Anchor traits stay out (spec 7.1).
+await codama.accept(
+  renderRust(join(root, "clients", "rust"), {
+    anchorTraits: false,
+    deleteFolderBeforeRendering: true,
+    syncCargoToml: false,
+  }),
+);
+
+// The renderer prints a warning that solana-account and solana-rpc-client are
+// missing from Cargo.toml. It is expected: they serve only the `fetch` feature,
+// which the crate leaves undeclared (spec 7.1).
+//
+// The renderer formats only with `formatCode`, runs `cargo fmt` on the whole
+// crate, and logs and goes on when that fails. Here rustfmt formats the generated
+// files alone (rustfmt follows the `mod` declarations from mod.rs), is run from
+// the repository root so that it is the one in rust-toolchain.toml, and stops the
+// script on failure. The edition is the workspace's.
+const cargoToml = readFileSync(join(root, "Cargo.toml"), "utf8");
+const edition = /\[workspace\.package\][^[]*?edition\s*=\s*"(\d+)"/.exec(cargoToml)?.[1];
+if (edition === undefined) {
+  throw new Error("Cargo.toml has no edition under [workspace.package].");
+}
+execFileSync(
+  "rustfmt",
+  ["--edition", edition, join("clients", "rust", "src", "generated", "mod.rs")],
+  { cwd: root, stdio: "inherit" },
+);
+
+console.log(
+  `program ${address}: idl/${idlName}.json, idl/${idlName}.codama.json, clients/js/src/generated, clients/rust/src/generated`,
+);

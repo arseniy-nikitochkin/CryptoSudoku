@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["program", "crates/sudoku-core"]
+members = ["program", "crates/sudoku-core", "clients/rust"]
 
 [workspace.package]
 edition = "2021"
