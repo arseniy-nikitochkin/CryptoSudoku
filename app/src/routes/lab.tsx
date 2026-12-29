@@ -60,18 +60,19 @@ const VARIATIONS: ReadonlyArray<{ value: HoodVariation; label: string; reason: s
   {
     value: "valid",
     label: "Valid",
-    reason: "The sample solution, proved for wallet A and sent by it.",
+    reason: "A correct solution, proved for wallet A and sent by wallet A.",
   },
   {
     value: "wrong-solution",
     label: "Wrong solution",
     reason:
-      "One cell changed: 4 appears twice in row 2. The prover stops at the first broken constraint.",
+      "One cell is wrong: 4 appears twice in row 2. The browser stops at the first rule the solution breaks, and no proof is made.",
   },
   {
     value: "copied-proof",
     label: "Copied proof",
-    reason: "A valid proof made for wallet A, copied and sent from wallet B.",
+    reason:
+      "A real proof made for wallet A, copied and sent from wallet B. The program rejects it.",
   },
 ];
 
@@ -107,7 +108,7 @@ function Lab() {
       <PageHeader
         eyebrow="Proof lab"
         title="Under the hood of a proof"
-        description="How a zero-knowledge proof of a sudoku solution is made in the browser and checked on-chain, stage by stage, on a small sample board. Nothing here touches a wallet or the chain."
+        description="A zero-knowledge proof shows that you solved the puzzle without showing your solution. This page plays, stage by stage, how the prover, which is this browser, makes such a proof and how the verifier, the program on-chain, checks it. It uses a small sample board, and nothing here touches a wallet or the chain."
         className="mb-6! @3xl/main:mb-8!"
       />
       <div className="flex flex-col gap-10">

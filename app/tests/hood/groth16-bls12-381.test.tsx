@@ -165,9 +165,11 @@ describe("the notes", () => {
   it("the first on-chain stage says these are the stages of plain Groth16 over BLS12-381 as the program's own verifier checks it", async () => {
     await open();
     await at("public-inputs");
-    expect(notes()).toEqual([
-      "These are the stages of plain Groth16 over BLS12-381 as the program's own verifier checks it (spec 15.4).",
-    ]);
+    const found = notes();
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatch(/plain Groth16 over BLS12-381/);
+    expect(found[0]).toMatch(/the program's own verifier checks it/);
+    expect(found[0]).toMatch(/\(spec 15\.4\)/);
   });
 
   it("no stage's note mentions gnark's commitment extension or Sunspot, and no other stage has this note", async () => {

@@ -56,37 +56,37 @@ function quotientHints(computed: boolean, ribbon: readonly RibbonItem[]): HoodHi
     {
       id: "composition",
       name: "Composition C",
-      text: "The constraints summed with powers of α, each switched on by its selector only on the rows where it applies.",
+      text: "All the rules added into one curve, weighted by powers of α. A selector switches each rule on only on the rows where it applies.",
       links: ["c-values", "c-coefficients", "tx-alpha"],
     },
     {
       id: "zeros",
       name: "Zeros on H",
-      text: "Where every constraint holds, C is zero at each trace point, and that is what lets it divide by x¹⁶ − 1.",
+      text: "Where every rule holds, C is zero at each trace point. That is what lets it divide evenly by x¹⁶ − 1.",
       links: ["vanishing"],
     },
     {
       id: "c-values",
       name: "C on the coset",
-      text: "C's values at the extension's points, off H, where nothing makes them zero.",
+      text: "C's values at the extension's points, off H. Nothing makes them zero there.",
       links: ["composition"],
     },
     {
       id: "c-coefficients",
       name: "C's coefficients",
-      text: "C's degree is high because the rules multiply columns together; the division brings it down.",
+      text: "C has a high degree because the rules multiply columns together. The division brings it down.",
       links: ["composition"],
     },
     {
       id: "vanishing",
       name: "Vanishing polynomial",
-      text: "x¹⁶ − 1 is zero exactly on H, so C divides by it with no remainder only if C is zero there.",
+      text: "x¹⁶ − 1 is zero at exactly the points of H. C divides by it with no remainder only if C is zero there too.",
       links: ["zeros", "quotient"],
     },
     {
       id: "quotient",
       name: "Quotient Q",
-      text: "C divided by x¹⁶ − 1, a polynomial only for a valid trace; FRI later tests its degree.",
+      text: "C divided by x¹⁶ − 1. It is a polynomial only for a valid trace, and FRI later tests its degree.",
       links: ["vanishing", "chunks"],
     },
     ...(computed
@@ -94,20 +94,20 @@ function quotientHints(computed: boolean, ribbon: readonly RibbonItem[]): HoodHi
           {
             id: "remainder",
             name: "Remainder",
-            text: "Zero, with toy parameters: every constraint holds on its rows, so the division is exact.",
+            text: "Zero, with toy parameters. Every rule holds on its rows, so the division comes out even.",
           },
         ]
       : []),
     {
       id: "chunks",
       name: "Quotient chunks",
-      text: "Q split into parts of degree below the trace length, so that each can be committed like a trace column.",
+      text: "Q cut into shorter parts, so that each can be committed like a trace column.",
       links: ["quotient", "quotient-root"],
     },
     {
       id: "quotient-root",
       name: "Quotient root",
-      text: "A Merkle root over the chunks' values on the coset, salted like the trace, committed before ζ is drawn.",
+      text: "A Merkle root over the parts' values on the coset, salted like the trace. It is committed before ζ is drawn.",
       links: ["chunks", "tx-quotient-root"],
     },
     ...transcriptHints(ribbon, {

@@ -35,7 +35,7 @@ function round(ctx: Ctx): readonly HonestyLabel[] {
 }
 
 const TRANSCRIPT_NOTE =
-  "The lab's transcript hashes with SHA-256 over a toy field; snarkjs uses Keccak-256 over BN254's scalar field.";
+  "The lab hashes with SHA-256 over small toy numbers. In a real proof snarkjs uses Keccak-256 over BN254's scalar field.";
 
 function labNotes(ctx: Ctx, notes: readonly string[]): readonly string[] {
   return ctx.mode === "lab" ? notes : [];
@@ -65,7 +65,7 @@ const gates: HoodStage<PlonkData> = {
   },
   notes: (ctx) =>
     labNotes(ctx, [
-      "Simplified: a cell is in 1 to 4 when (v−1)(v−2)·(v−3)(v−4) = 0; a row, column or box holds 1 to 4 when its sum is 10 and its product 24. A real circuit chooses its own gates, and this would not hold for 9x9.",
+      "The lab's shortcuts: a cell is 1 to 4 when (v−1)(v−2)·(v−3)(v−4) = 0. A row, column or box holds 1, 2, 3 and 4 when its values add up to 10 and multiply to 24. That only works on a 4x4 board. A real circuit uses other gates.",
     ]),
   honesty: (ctx) =>
     ctx.mode === "lab" ? [{ kind: "toy" }, { kind: "simplified" }] : [{ kind: "drawn" }],
@@ -107,7 +107,7 @@ const round2: HoodStage<PlonkData> = {
   ],
   notes: (ctx) =>
     labNotes(ctx, [
-      `Computed in the toy field of ${formatInteger(TOY_P)} elements, with a domain of ${formatInteger(ctx.data.domain)} rows.`,
+      `Computed in the toy field of ${formatInteger(TOY_P)} elements, with a domain of ${formatInteger(ctx.data.domain)} rows. Real proofs use far larger numbers.`,
     ]),
   honesty: round,
   proveShare: 0.2,
@@ -281,9 +281,9 @@ export const plonkTrack: HoodTrack<PlonkData> = {
     if (failure === "wrong-solution") {
       const broken = brokenWords(ctx);
       return broken
-        ? `The prover breaks ${broken}. This solution has no valid witness, so no valid proof can exist. Nothing is sent and no fee is paid.`
+        ? `The browser stopped at the gate table: the solution breaks ${broken}. This solution has no valid witness, so no valid proof can exist. Nothing is sent and no fee is paid.`
         : "This solution has no valid witness, so no valid proof can exist. Nothing is sent and no fee is paid.";
     }
-    return "The pairing check fails: the program absorbs the public inputs built from the signer, wallet B, into the transcript, so every challenge drawn after them differs and PI(ζ) is evaluated for other inputs. The combined commitments no longer match the opening proofs, and the two pairings differ.";
+    return "The pairing check fails. The proof was made for wallet A, but wallet B sent it. The program absorbs the public inputs built from the signer, wallet B, into the transcript, so every challenge drawn after them differs. Its combined commitments no longer match the proof's opening proofs, and the two pairings differ.";
   },
 };

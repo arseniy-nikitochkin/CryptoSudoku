@@ -362,29 +362,29 @@ function verdictHints(kind: Kind): readonly HoodHint[] {
       id: "verdict",
       name: HEADLINE[kind],
       text: waiting
-        ? "The verdict follows the transaction's result."
+        ? "The result shows here once the transaction's result is known."
         : ok
-          ? "The verifier accepted the proof, so the program goes on to record and pay."
-          : "Nothing is recorded and nothing is paid.",
+          ? "The proof was accepted, so the program records the winner and pays."
+          : "Nothing is recorded and nobody is paid.",
       links: ["winner", "prize"],
     },
     {
       id: "winner",
       name: "Winner record",
       text: ok
-        ? "An account that marks this solver as one of the bounty's winners, so the same wallet cannot win twice."
+        ? "A small account that marks this solver as one of the bounty's winners, so the same wallet cannot win twice."
         : waiting
           ? "Created only if the proof is accepted."
-          : "Not created: only an accepted proof makes its sender a winner.",
+          : "Not created. Only an accepted proof makes its sender a winner.",
     },
     {
       id: "prize",
       name: "Prize",
       text: ok
-        ? "One winner's share of the pool, paid in the same transaction through the settlement routine."
+        ? "One winner's share of the prize pool, paid in the same transaction."
         : waiting
           ? "Paid only if the proof is accepted."
-          : "Not paid: the share stays in the bounty.",
+          : "Not paid. The share stays in the bounty.",
     },
   ];
 }
@@ -407,9 +407,10 @@ export function verdictStage<D>(): HoodStage<D> {
     side: "verdict",
     title: "The verdict",
     summary: (ctx) => {
-      if (isWaiting(ctx, "active")) return "The verdict waits for the transaction's result.";
+      if (isWaiting(ctx, "active"))
+        return "The verdict appears once the transaction's result is known.";
       if (ctx.outcome.failure === null)
-        return "Accepted. In the same transaction the program creates the winner record and pays one prize through its settlement routine.";
+        return "Accepted. In the same transaction, the program records the solver as a winner and pays one prize.";
       return ctx.outcome.reason ?? "The run failed.";
     },
     describe: (ctx) =>

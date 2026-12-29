@@ -25,7 +25,7 @@ export interface HoodHint {
   readonly id: string;
   /** The part's name, in a few words. */
   readonly name: string;
-  /** What it holds or does, in a sentence at most. */
+  /** What it holds or does, in one or two short sentences. */
   readonly text: string;
   /** Parts, by hint id or tag, that come forward with it. */
   readonly links?: readonly string[];

@@ -146,46 +146,46 @@ export const STARK_TOY_NOTES: readonly ToyNote[] = [
   {
     key: "field",
     label: "Toy field of 257 elements",
-    text: "All arithmetic is modulo 257 and every challenge is one such number. A real Plonky3 configuration uses a larger field and draws challenges from an extension of it.",
+    text: "The lab counts with the numbers 0 to 256 only (arithmetic modulo 257), so every value fits on screen. A real Plonky3 configuration uses a far larger field.",
   },
   {
     key: "sizes",
     label: "Toy sizes",
-    text: "16 trace rows, blowup 4, 4 folding rounds, 4 queries and 8 grinding bits. A real proof uses far more queries and grinding, so this toy proof could be forged.",
+    text: "Toy sizes: 16 trace rows, blowup 4, 4 folding rounds, 4 queries and 8 grinding bits. A real proof uses far more queries and grinding. With so few, this toy proof could be forged.",
   },
   {
     key: "permutation",
     label: "Fixed γ in the grand products",
-    text: `Rows, columns and boxes are checked by grand products of (γ − v) with γ fixed at ${PERMUTATION_GAMMA}. With cells range checked to 1..4, that is exact for a 4x4 board: all 35 multisets were checked. A real STARK draws γ from the transcript after committing the trace.`,
+    text: `The lab checks a row, column or box by multiplying (γ − v) over its four cells, with γ fixed at ${PERMUTATION_GAMMA}. On a 4x4 board with every cell from 1 to 4, only the values 1, 2, 3 and 4 give the right product: all 35 possible sets of four values were checked. A real STARK draws γ from the transcript after committing the trace.`,
   },
   {
     key: "hash",
     label: "SHA-256 everywhere",
-    text: "Merkle trees and the transcript use SHA-256. A real Plonky3 configuration chooses its own hash.",
+    text: "The lab hashes with SHA-256, in its Merkle trees and its transcript. A real Plonky3 configuration chooses its own hash.",
   },
   {
     key: "hiding",
     label: "Salted leaves only",
-    text: "Each Merkle leaf carries a 4-byte salt standing in for the hiding mode's randomness, drawn from the fixed seed the page states. Real hiding mode draws it fresh and also adds randomness to the polynomials and to FRI; the toy does not, so its out-of-domain values and query openings are not hidden.",
+    text: "Each Merkle leaf gets a 4-byte salt from the fixed seed the page states. It stands in for the hiding mode's randomness. Real hiding mode draws fresh randomness and also adds it to the polynomials and to FRI. The toy does not, so the values it opens later are not hidden.",
   },
   {
     key: "challenges",
     label: "Challenges from a hash",
-    text: "A challenge is the first 4 bytes of SHA-256 of the transcript state, modulo 257, which is biased by about 2⁻³². A challenge that would be zero, a ζ inside either domain, or a query position already drawn, is drawn again.",
+    text: "How the lab draws a challenge: the first 4 bytes of SHA-256 of the transcript state, modulo 257, which is biased by about 2⁻³². A draw that cannot be used, such as zero, a ζ inside either domain or a query position already drawn, is drawn again.",
   },
   {
     key: "wallet",
     label: "Wallet bound by the transcript",
-    text: "The wallet is absorbed into the transcript before anything else, so every challenge depends on it. In a field this small, a copied proof passes the out-of-domain check by chance about once in 257; the grinding and query checks after it then fail with high probability.",
+    text: "The wallet is hashed into the transcript at its start, right after the givens, so every challenge depends on it. In a field this small, a copied proof passes the out-of-domain check by luck about once in 257. The grinding and query checks after it then fail with high probability.",
   },
   {
     key: "openings",
     label: "Full paths, both values",
-    text: "Each query carries its own full Merkle paths and both values of every FRI pair, and the final layer is sent as its 4 values. Real proofs share path nodes, omit values the verifier computes, and send the final polynomial's coefficients.",
+    text: "The toy proof repeats itself: every query carries its own full Merkle paths and both values of every FRI pair, and the final layer is sent as its 4 values. Real proofs share path hashes, leave out what the verifier can work out, and send the final polynomial's coefficients.",
   },
   {
     key: "steps",
     label: "Illustrative steps",
-    text: "The grouping of checks into 8 on-chain steps, and their order, is illustrative; each step's compute is the stub's placeholder.",
+    text: "How the checks are grouped into 8 on-chain steps, and their order, is only an illustration. Each step's compute is the stub's placeholder.",
   },
 ];

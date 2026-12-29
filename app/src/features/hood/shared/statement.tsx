@@ -227,35 +227,35 @@ function statementHints(ctx: HoodContext<unknown>): readonly HoodHint[] {
     {
       id: "browser",
       name: "This browser",
-      text: "The private side: the solution is entered and proved here, and nothing inside this frame is sent.",
+      text: "The solution and the work on it stay inside this frame, on this device. Only the finished proof leaves it.",
       links: ["solution"],
     },
     {
       id: "solution",
       name: "Solution",
-      text: "The private input: the prover reads it here to make the proof, and it never leaves this browser.",
+      text: "The filled-in board. It is the secret: the proof is built from it, but it never leaves this browser.",
     },
     {
       id: "public",
       name: "Public inputs",
-      text: "What the verifier sees: the program builds these itself, from the bounty and the signer, and the proof must match them.",
+      text: "What everyone can see: the givens and the wallet. The program fills these in itself, so a proof cannot lie about them.",
       links: ["givens", "wallet"],
     },
     {
       id: "givens",
       name: "Givens",
-      text: "Public input: the puzzle's filled cells, which the program reads from the bounty; the solution must match them wherever they are filled.",
+      text: "The numbers the puzzle starts with. The program reads them from the bounty, and the solution must match every one.",
       links: ["solution"],
     },
     {
       id: "wallet",
       name: ctx.mode === "live" ? "Your wallet" : "Sample wallet",
-      text: "Public input: the proof is bound to this address, which the program takes from the signer, so a copy pays no one else.",
+      text: "The address the proof is made for. The program takes it from whoever signs the transaction, so a copied proof pays no one else.",
     },
     {
       id: "proof",
       name: "Proof π",
-      text: "The only thing sent: the program checks it against the public inputs, and it reveals nothing of the solution.",
+      text: "The only thing that is sent. The program can check it, but it reveals nothing about the solution.",
       links: ["givens", "wallet"],
     },
   ];
@@ -273,7 +273,7 @@ export function statementStage<D>(): HoodStage<D> {
     side: "statement",
     title: "The statement",
     summary: (ctx) =>
-      `“I know a grid that fits these givens, and this proof is for this wallet.” The givens and ${walletWord(ctx)} are public inputs; the solution is the private input. The solution stays in this browser; only the proof leaves it.`,
+      `The claim to prove: “I know a solution to this puzzle, and this proof is for this wallet.” The givens (the numbers the puzzle starts with) and ${walletWord(ctx)} are the public inputs: anyone may see them. The solution is the private input. It stays in this browser, and only the proof is sent.`,
     describe: statementDescribe,
     facts: (ctx) => [
       { label: "Public", value: `${givenCount(ctx)} givens, 1 wallet` },

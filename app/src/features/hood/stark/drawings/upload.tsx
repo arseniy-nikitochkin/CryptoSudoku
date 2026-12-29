@@ -204,8 +204,8 @@ function uploadHints(lab: boolean, chunks: readonly ChunkView[]): HoodHint[] {
       id: "proof-bar",
       name: lab ? "The proof" : "The stub's proof",
       text: lab
-        ? "The toy proof's bytes in order, coloured by part, cut into chunks that each fit in one transaction."
-        : "The stub's placeholder bytes, coloured with the toy proof's parts scaled to that size, cut into chunks.",
+        ? "The toy proof's bytes in order, coloured by part and cut into chunks that each fit in one transaction."
+        : "The stub's placeholder bytes, coloured with the toy proof's parts scaled to that size, and cut into chunks.",
       links: ["cuts"],
     },
     ...(lab
@@ -213,7 +213,7 @@ function uploadHints(lab: boolean, chunks: readonly ChunkView[]): HoodHint[] {
           (c): HoodHint => ({
             id: `chunk-${c.index}`,
             name: `Chunk ${c.index + 1}`,
-            text: "One transaction writes these bytes at their offset in the buffer; the card lists the parts of the proof they carry.",
+            text: "One transaction writes these bytes at their offset in the buffer. The card lists the parts of the proof they carry.",
             links: [`written-${c.index}`],
           }),
         )
@@ -221,14 +221,14 @@ function uploadHints(lab: boolean, chunks: readonly ChunkView[]): HoodHint[] {
           {
             id: "chunks",
             name: "Chunk transactions",
-            text: "One box per upload transaction of the stub's bytes: dashed while queued, filled once written, red if it failed.",
+            text: "One box per upload transaction of the stub's bytes. Dashed while queued, filled once written, red if it failed.",
             links: ["buffer"],
           },
         ]),
     {
       id: "buffer",
       name: "Buffer account",
-      text: "An account bound to the signer that collects the chunks; the verification steps then read the proof from it.",
+      text: "An account bound to the signer that collects the chunks. The verification steps then read the proof from it.",
     },
   ];
 }
