@@ -3,9 +3,29 @@
  * failed. In a live run it waits for the transaction's result.
  */
 
-import { easeOut, n2, polar, span } from "../draw/geometry.ts";
+import { shortenAddress } from "../../../lib/format.ts";
+import {
+  bezier,
+  bezierPath,
+  easeInOut,
+  easeOut,
+  n2,
+  polar,
+  span,
+  stagger,
+  wire,
+} from "../draw/geometry.ts";
 import { type HoodHint, Part } from "../draw/hints.tsx";
-import { CheckMark, CrossMark, HoodSvg, Label, StatusList } from "../draw/svg.tsx";
+import {
+  Board,
+  CheckMark,
+  CrossMark,
+  DrawPath,
+  Eyebrow,
+  HoodSvg,
+  Label,
+  TONE,
+} from "../draw/svg.tsx";
 import type { DrawingProps, HoodContext, HoodStage } from "../model.ts";
 
 type Kind = "accepted" | "no-proof" | "rejected" | "refused" | "waiting";
@@ -34,147 +54,337 @@ function isWaiting(ctx: HoodContext<unknown>, status: string): boolean {
   );
 }
 
+/** The line under the headline. */
+const SUBLINE: Readonly<Record<Kind, string>> = {
+  accepted: "Recorded and paid in the same transaction",
+  "no-proof": "Nothing is sent and no fee is paid",
+  rejected: "The verifier did not accept the proof",
+  refused: "The program stopped before the verifier",
+  waiting: "The verdict follows the transaction's result",
+};
+
+const BOARD = { x: 24, y: 74, size: 112 } as const;
+const SEAL = { x: 240, y: 130, r: 38, ticks: 54 } as const;
+const CARD = { x: 334, w: 130, h: 52 } as const;
+const WINNER_Y = 74;
+const PRIZE_Y = 134;
+const TICKS = 48;
+
+const PROOF_WIRE = wire([BOARD.x + BOARD.size + 6, SEAL.y], [SEAL.x - SEAL.ticks - 10, SEAL.y]);
+const effectWire = (y: number) =>
+  wire([SEAL.x + SEAL.ticks + 8, SEAL.y], [CARD.x - 6, y + CARD.h / 2]);
+
+/**
+ * The finale: the puzzle with its solution still hidden, the verdict as a seal,
+ * and what the program does because of it, the winner record and the prize.
+ */
 function VerdictDrawing({ ctx, frame }: DrawingProps<unknown>) {
   const waiting = isWaiting(ctx, frame.status);
   const failed =
     frame.status === "failed" || (frame.status === "active" && ctx.outcome.failure !== null);
   const kind = kindOf(ctx, failed, waiting);
-  const p = waiting ? 0 : frame.progress;
-  const cx = 240;
-  const cy = 118;
-  const r = 52;
-  const ring = easeOut(span(p, 0, 0.5));
-  const mark = span(p, 0.3, 0.75);
-  const words = span(p, 0.45, 0.8);
   const ok = kind === "accepted";
-  const stroke = waiting ? "stroke-line-strong" : ok ? "stroke-success" : "stroke-danger";
-  return (
-    <HoodSvg title="The verdict" desc={verdictDescribe(ctx, kind)} hints={verdictHints(kind)}>
-      <Part hint="verdict" shown={waiting || ring > 0}>
+  const tone = TONE[ctx.system];
+  const p = waiting ? 0 : frame.progress;
+  const { givens } = ctx.input;
+
+  const tiles = waiting ? 1 : span(p, 0, 0.2);
+  const travel = easeInOut(span(p, 0.12, 0.32));
+  const ring = easeOut(span(p, 0.3, 0.55));
+  const mark = span(p, 0.45, 0.65);
+  const words = waiting ? 1 : span(p, 0.52, 0.68);
+  const pulse = span(p, 0.55, 0.9);
+  const toWinner = span(p, 0.6, 0.74);
+  const toPrize = span(p, 0.7, 0.84);
+  const stroke = ok ? "stroke-success" : "stroke-danger";
+
+  // The puzzle: its givens, and a closed tile over every cell of the solution.
+  const side = Math.round(Math.sqrt(givens.length));
+  const cell = BOARD.size / side;
+  const inset = Math.min(3, cell * 0.14);
+  const hidden = Array.from(givens, (v, i) => (v ? -1 : i)).filter((i) => i >= 0);
+  const puzzle = (
+    <Part hint="puzzle" shown={tiles > 0}>
+      <Eyebrow x={BOARD.x} y={58}>
+        Puzzle
+      </Eyebrow>
+      {hidden.map((i, k) => (
+        <rect
+          key={i}
+          x={n2(BOARD.x + (i % side) * cell + inset)}
+          y={n2(BOARD.y + Math.floor(i / side) * cell + inset)}
+          width={n2(cell - 2 * inset)}
+          height={n2(cell - 2 * inset)}
+          rx={n2(Math.min(4, cell * 0.16))}
+          className={tone.soft}
+          opacity={n2(stagger(tiles, k, hidden.length, 0, 1, 0.6))}
+        />
+      ))}
+      <Board
+        x={BOARD.x}
+        y={BOARD.y}
+        size={BOARD.size}
+        cells={givens}
+        givens={givens}
+        reveal={() => 1}
+      />
+      <Label x={BOARD.x} y={204} size={10.5} className="fill-ink-faint">
+        Solution hidden
+      </Label>
+    </Part>
+  );
+
+  // The proof reaches the program, unless none was made.
+  const token = bezier(...PROOF_WIRE, travel);
+  const proof = (
+    <Part tags={["puzzle"]}>
+      <DrawPath
+        d={bezierPath(PROOF_WIRE)}
+        t={waiting || kind === "no-proof" ? 1 : travel}
+        dashed={waiting || kind === "no-proof"}
+        strokeWidth={1.1}
+        className={waiting || kind === "no-proof" ? "stroke-line-strong" : tone.stroke}
+      />
+      {kind !== "no-proof" && travel > 0 && ring < 1 ? (
         <circle
-          cx={cx}
-          cy={cy}
-          r={r + 14}
-          className={ok ? "fill-success-soft" : waiting ? "fill-sunken" : "fill-danger-soft"}
-          opacity={n2(ring)}
+          cx={n2(token[0])}
+          cy={n2(token[1])}
+          r={4}
+          className={tone.fill}
+          opacity={n2(1 - ring)}
         />
-        {waiting ? (
-          <g className="hood-spin-slow">
-            <circle
-              cx={cx}
-              cy={cy}
-              r={r}
-              fill="none"
-              strokeWidth={1.5}
-              strokeDasharray="4 7"
-              className="stroke-line-strong"
+      ) : null}
+    </Part>
+  );
+
+  const lit = Math.round(ring * TICKS);
+  const seal = (
+    <Part hint="verdict" shown={waiting || ring > 0}>
+      {ok && pulse > 0 && pulse < 1 ? (
+        <circle
+          cx={SEAL.x}
+          cy={SEAL.y}
+          r={n2(SEAL.ticks + 22 * easeOut(pulse))}
+          fill="none"
+          strokeWidth={1.2}
+          className="stroke-success"
+          opacity={n2(0.5 * (1 - pulse))}
+        />
+      ) : null}
+      <g className={waiting ? "hood-spin-slow" : undefined}>
+        {Array.from({ length: TICKS }, (_, i) => {
+          const major = i % 4 === 0;
+          const angle = -90 + (i * 360) / TICKS;
+          const a = polar(SEAL.x, SEAL.y, SEAL.ticks - (major ? 6 : 3.5), angle);
+          const b = polar(SEAL.x, SEAL.y, SEAL.ticks, angle);
+          return (
+            <path
+              // biome-ignore lint/suspicious/noArrayIndexKey: a tick is its place on the dial
+              key={i}
+              d={`M${n2(a[0])} ${n2(a[1])}L${n2(b[0])} ${n2(b[1])}`}
+              strokeWidth={1.4}
+              strokeLinecap="round"
+              className={i < lit ? stroke : "stroke-line-strong"}
             />
-          </g>
-        ) : (
+          );
+        })}
+      </g>
+      <circle
+        cx={SEAL.x}
+        cy={SEAL.y}
+        r={SEAL.r}
+        strokeWidth={1.2}
+        className={
+          waiting || ring <= 0
+            ? "fill-sunken stroke-line-strong"
+            : ok
+              ? "fill-success-soft stroke-success"
+              : "fill-danger-soft stroke-danger"
+        }
+      />
+      {waiting ? (
+        [0, 1, 2].map((i) => (
           <circle
-            cx={cx}
-            cy={cy}
-            r={r}
-            fill="none"
-            strokeWidth={1.6}
-            pathLength={1}
-            strokeDasharray="1 1"
-            strokeDashoffset={n2(1 - ring)}
-            transform={`rotate(-90 ${cx} ${cy})`}
-            className={stroke}
+            key={i}
+            cx={SEAL.x - 13 + i * 13}
+            cy={SEAL.y}
+            r={3}
+            className={`fill-ink-faint hood-blink hood-blink-${i}`}
           />
-        )}
-        {waiting ? (
-          <g>
-            {[0, 1, 2].map((i) => {
-              const [x, y] = polar(cx, cy, 0, 0);
-              return (
-                <circle
-                  key={i}
-                  cx={x - 14 + i * 14}
-                  cy={y}
-                  r={3}
-                  className={`fill-ink-faint hood-blink hood-blink-${i}`}
-                />
-              );
-            })}
-          </g>
-        ) : ok ? (
-          <CheckMark x={cx} y={cy} s={44} t={mark} className="stroke-success" />
-        ) : (
-          <CrossMark x={cx} y={cy} s={34} t={mark} className="stroke-danger" />
-        )}
-        <Label
-          x={cx}
-          y={214}
-          size={20}
-          anchor="middle"
-          className="fill-ink"
-          opacity={waiting ? 1 : words}
-        >
-          {HEADLINE[kind]}
-        </Label>
-      </Part>
-      {ok ? (
-        <StatusList
-          x={cx}
-          y={250}
-          anchor="middle"
-          size={15}
-          t={span(p, 0.7, 1)}
-          opacity={span(p, 0.65, 0.95)}
-          items={[
-            { mark: "done", text: "Winner record created", hint: "winner" },
-            { mark: "done", text: "One prize paid", hint: "prize" },
-          ]}
-        />
-      ) : waiting ? (
-        <Label x={cx} y={250} size={14} anchor="middle" className="fill-ink-muted">
-          The verdict follows the transaction's result.
-        </Label>
+        ))
+      ) : ok ? (
+        <CheckMark x={SEAL.x} y={SEAL.y} s={32} t={mark} className="stroke-success" />
       ) : (
-        <Label
-          x={cx}
-          y={250}
-          size={14}
-          anchor="middle"
-          className="fill-ink-muted"
-          opacity={span(p, 0.6, 0.9)}
-        >
-          {kind === "no-proof"
-            ? "Nothing is sent and no fee is paid."
-            : kind === "refused"
-              ? "The program stopped before the verifier."
-              : "The verifier did not accept the proof."}
-        </Label>
+        <CrossMark x={SEAL.x} y={SEAL.y} s={24} t={mark} className="stroke-danger" />
       )}
+      <Label
+        x={SEAL.x}
+        y={238}
+        size={22}
+        anchor="middle"
+        className="fill-ink font-medium"
+        opacity={words}
+      >
+        {HEADLINE[kind]}
+      </Label>
+      <Label
+        x={SEAL.x}
+        y={261}
+        size={12}
+        anchor="middle"
+        className="fill-ink-muted"
+        opacity={words}
+      >
+        {SUBLINE[kind]}
+      </Label>
+    </Part>
+  );
+
+  const effect = (y: number, hint: string, name: string, detail: string, t: number) => {
+    const o = waiting ? 1 : ok ? span(t, 0.6, 1) : words;
+    const top = y + CARD.h / 2;
+    return (
+      <Part hint={hint} shown={o > 0}>
+        <g opacity={o < 1 ? n2(o) : undefined}>
+          <rect
+            x={CARD.x}
+            y={y}
+            width={CARD.w}
+            height={CARD.h}
+            rx={10}
+            strokeWidth={1.1}
+            strokeDasharray={ok ? undefined : "4 4"}
+            className={ok ? "fill-surface stroke-line-strong" : "fill-sunken stroke-line"}
+          />
+          <circle
+            cx={CARD.x + 21}
+            cy={top}
+            r={9}
+            className={ok ? "fill-success-soft" : "fill-surface"}
+          />
+          {ok ? (
+            <CheckMark
+              x={CARD.x + 21}
+              y={top}
+              s={9}
+              t={span(t, 0.7, 1)}
+              className="stroke-success"
+            />
+          ) : (
+            <path
+              d={`M${CARD.x + 17.5} ${top}H${CARD.x + 24.5}`}
+              strokeWidth={1.5}
+              strokeLinecap="round"
+              className="stroke-ink-faint"
+            />
+          )}
+          <Label
+            x={CARD.x + 38}
+            y={top - 4}
+            size={11.5}
+            className={ok ? "fill-ink font-medium" : "fill-ink-muted"}
+          >
+            {name}
+          </Label>
+          <Label x={CARD.x + 38} y={top + 12} size={10} className="fill-ink-faint" mono={ok}>
+            {detail}
+          </Label>
+        </g>
+      </Part>
+    );
+  };
+  const effects = (
+    <g>
+      <Eyebrow x={CARD.x} y={58}>
+        On-chain
+      </Eyebrow>
+      {effect(
+        WINNER_Y,
+        "winner",
+        "Winner record",
+        ok ? shortenAddress(ctx.input.sender, 4) : waiting ? "Pending" : "Not created",
+        toWinner,
+      )}
+      {effect(
+        PRIZE_Y,
+        "prize",
+        "Prize",
+        ok ? "1 share paid" : waiting ? "Pending" : "Not paid",
+        toPrize,
+      )}
+    </g>
+  );
+  const effectWires = [
+    { hint: "winner", y: WINNER_Y, t: toWinner },
+    { hint: "prize", y: PRIZE_Y, t: toPrize },
+  ].map(({ hint, y, t }) => (
+    <Part key={hint} tags={[hint]}>
+      <DrawPath
+        d={bezierPath(effectWire(y))}
+        t={ok ? t * 1.5 : waiting ? 1 : words}
+        dashed={!ok}
+        strokeWidth={1.1}
+        className={ok ? "stroke-success" : "stroke-line-strong"}
+      />
+    </Part>
+  ));
+
+  return (
+    <HoodSvg
+      title="The verdict"
+      desc={verdictDescribe(ctx, kind)}
+      hints={verdictHints(kind)}
+      panels={[
+        { key: "puzzle", box: [18, 46, 142, 210], node: puzzle, maxScale: 1.3 },
+        { key: "verdict", box: [100, 70, 380, 270], node: seal },
+        { key: "effects", box: [328, 46, 470, 190], node: effects, maxScale: 1.5 },
+      ]}
+    >
+      {puzzle}
+      {proof}
+      {effectWires}
+      {seal}
+      {effects}
     </HoodSvg>
   );
 }
 
 function verdictHints(kind: Kind): readonly HoodHint[] {
-  const verdict: HoodHint = {
-    id: "verdict",
-    name: HEADLINE[kind],
-    text:
-      kind === "waiting"
+  const ok = kind === "accepted";
+  const waiting = kind === "waiting";
+  return [
+    {
+      id: "puzzle",
+      name: "The puzzle",
+      text: "Its givens are public. A closed tile covers each cell of the solution, which the program never sees.",
+    },
+    {
+      id: "verdict",
+      name: HEADLINE[kind],
+      text: waiting
         ? "The verdict follows the transaction's result."
-        : kind === "accepted"
+        : ok
           ? "The verifier accepted the proof, so the program goes on to record and pay."
           : "Nothing is recorded and nothing is paid.",
-  };
-  if (kind !== "accepted") return [verdict];
-  return [
-    { ...verdict, links: ["winner", "prize"] },
+      links: ["winner", "prize"],
+    },
     {
       id: "winner",
       name: "Winner record",
-      text: "An account that marks this solver as one of the bounty's winners, so the same wallet cannot win twice.",
+      text: ok
+        ? "An account that marks this solver as one of the bounty's winners, so the same wallet cannot win twice."
+        : waiting
+          ? "Created only if the proof is accepted."
+          : "Not created: only an accepted proof makes its sender a winner.",
     },
     {
       id: "prize",
-      name: "One prize",
-      text: "One winner's share of the pool, paid in the same transaction through the settlement routine.",
+      name: "Prize",
+      text: ok
+        ? "One winner's share of the pool, paid in the same transaction through the settlement routine."
+        : waiting
+          ? "Paid only if the proof is accepted."
+          : "Not paid: the share stays in the bounty.",
     },
   ];
 }
@@ -182,11 +392,11 @@ function verdictHints(kind: Kind): readonly HoodHint[] {
 function verdictDescribe(ctx: HoodContext<unknown>, kind: Kind): string {
   switch (kind) {
     case "waiting":
-      return "A dashed ring: the verdict waits for the transaction's result.";
+      return "The puzzle, its solution hidden, beside a turning dial: the verdict waits for the transaction's result. The winner record and the prize are pending.";
     case "accepted":
-      return "A check mark: accepted. The winner record is created and one prize is paid, in the same transaction.";
+      return `The puzzle, its solution hidden, beside a seal with a check mark: accepted. The winner record is created for ${shortenAddress(ctx.input.sender, 4)} and one prize is paid, in the same transaction.`;
     default:
-      return `A cross: ${HEADLINE[kind].toLowerCase()}. ${ctx.outcome.reason ?? ""}`.trim();
+      return `The puzzle, its solution hidden, beside a seal with a cross: ${HEADLINE[kind].toLowerCase()}. ${ctx.outcome.reason ?? ""} No winner record is created and no prize is paid.`;
   }
 }
 
