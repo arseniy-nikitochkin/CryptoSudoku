@@ -40,6 +40,19 @@ afterEach(() => {
   holder.gateway = null;
 });
 
+/** Real turns of the event loop: the fake clock does not move them, setImmediate is not faked. */
+async function turns(count: number) {
+  for (let i = 0; i < count; i++) await new Promise<void>((resolve) => setImmediate(resolve));
+}
+
+/** Runs the fake clock in small steps, giving the async work real turns after each. */
+async function runClock(totalMs: number, stepMs: number) {
+  for (let done = 0; done < totalMs; done += stepMs) {
+    await vi.advanceTimersByTimeAsync(stepMs);
+    await turns(3);
+  }
+}
+
 async function started() {
   const w = await adapterWorld();
   const gw = w.gateway();
@@ -87,14 +100,16 @@ describe("the drain limit of a released gateway", () => {
   it("an action that signed nothing at the limit is cancelled", async () => {
     const s = await started();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const hold = s.w.net.hold(["getAccounts", "getClock", "getAccount"]);
+    // Every read is held: a read that times out on the fake clock is repeated by the SDK, and a
+    // repeat that got through would let the action go on to sign before the limit.
+    const hold = s.w.net.hold(["getAccounts", "getClock", "getAccount"], Number.POSITIVE_INFINITY);
     const asked = s.a.asked();
     const running = rejection(
       s.gw.commit({ bounty: s.bounty, solution: SOLUTION }, { signer: s.a.signer }),
     );
     await hold.reached;
     const release = s.index.releaseChainGateway("devnet");
-    await vi.advanceTimersByTimeAsync(s.index.DRAIN_LIMIT_MS + 1_000);
+    await runClock(s.index.DRAIN_LIMIT_MS + 1_000, 500);
     await release;
     hold.release();
     const error = await running;
@@ -105,14 +120,17 @@ describe("the drain limit of a released gateway", () => {
   it("an operation that finishes before the limit lets the gateway go at once, and nothing ends unknown", async () => {
     const s = await started();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const hold = s.w.net.hold(["sendTransaction"]);
+    // Every send is held: the SDK resends by itself while a transaction has not landed, and a
+    // resend that got through would end the operation although the first send is still held.
+    const hold = s.w.net.hold(["sendTransaction"], Number.POSITIVE_INFINITY);
     const running = s.gw.commit({ bounty: s.bounty, solution: SOLUTION }, { signer: s.a.signer });
     await hold.reached;
     let released = false;
     const release = s.index.releaseChainGateway("devnet").then(() => {
       released = true;
     });
-    await vi.advanceTimersByTimeAsync(5_000);
+    // Past the first-send wait and several status rounds, well short of the drain limit.
+    await runClock(20_000, 500);
     expect(released).toBe(false);
     hold.release();
     const result = await running;

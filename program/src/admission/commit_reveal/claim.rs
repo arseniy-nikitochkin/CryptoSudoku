@@ -10,39 +10,40 @@ use pinocchio::{
 
 use super::is_winner;
 use crate::{
-    accounts::{check_submission_address, load_bounty, load_submission, require_writable},
+    accounts::require_writable,
     admission::{require_mode, Mode},
     error::SudokuBountyError,
     instruction::ArgReader,
     settlement,
-    state::{Asset, SubmissionState},
+    state::{Asset, BountyAccount, SubmissionAccount, SubmissionState},
     token::{token_program_asset, TokenMint},
 };
 
 /// The checks of spec 5.3 for both variants, in the spec's order. The solver
 /// seed of the submission address is the payee account, never a stored field.
-pub(crate) fn check_claim(
+/// Returns the checked Bounty and Submission.
+pub(crate) fn check_claim<'a>(
     program_id: &Address,
     solver: &AccountView,
-    bounty_account: &AccountView,
-    submission_account: &AccountView,
+    bounty_account: &'a mut AccountView,
+    submission_account: &'a mut AccountView,
     asset: Asset,
     now: i64,
-) -> ProgramResult {
-    let bounty = load_bounty(bounty_account, program_id)?;
+) -> Result<(BountyAccount<'a>, SubmissionAccount<'a>), ProgramError> {
+    let bounty_account = BountyAccount::load(bounty_account, program_id)?;
+    let bounty = bounty_account.read()?;
     if bounty.asset() != asset as u8 {
         return Err(SudokuBountyError::WrongAsset.into());
     }
     require_mode(&bounty, Mode::CommitReveal)?;
 
-    let submission = load_submission(submission_account, program_id)?;
-    check_submission_address(
+    let submission_account = SubmissionAccount::load(
         submission_account,
-        bounty_account.address(),
+        bounty_account.view().address(),
         solver.address(),
-        submission.bump(),
         program_id,
     )?;
+    let submission = submission_account.read()?;
     if submission.state() != SubmissionState::Verified as u8 {
         return Err(SudokuBountyError::NotVerified.into());
     }
@@ -59,7 +60,10 @@ pub(crate) fn check_claim(
     if now < bounty.reveal_deadline() && seq >= u32::from(bounty.max_winners()) {
         return Err(SudokuBountyError::ClaimNotOpen.into());
     }
-    Ok(())
+    // The guards borrow the handles, which are returned.
+    drop(submission);
+    drop(bounty);
+    Ok((bounty_account, submission_account))
 }
 
 /// Accounts: solver (writable), bounty (writable), submission (writable).
@@ -78,7 +82,7 @@ pub fn claim_sol(program_id: &Address, accounts: &mut [AccountView], data: &[u8]
     require_writable(submission_account)?;
 
     let now = Clock::get()?.unix_timestamp;
-    check_claim(
+    let (mut bounty_account, submission_account) = check_claim(
         program_id,
         solver,
         bounty_account,
@@ -87,8 +91,8 @@ pub fn claim_sol(program_id: &Address, accounts: &mut [AccountView], data: &[u8]
         now,
     )?;
 
-    settlement::pay_one_prize_sol(bounty_account, solver)?;
-    settlement::close_program_account(submission_account, solver, program_id)
+    settlement::pay_one_prize_sol(&mut bounty_account, solver)?;
+    settlement::close_submission_account(submission_account, solver, program_id)
 }
 
 /// Accounts: solver (writable), bounty (writable), submission (writable),
@@ -120,7 +124,7 @@ pub fn claim_token(
     let asset = token_program_asset(token_program)?;
 
     let now = Clock::get()?.unix_timestamp;
-    check_claim(
+    let (mut bounty_account, submission_account) = check_claim(
         program_id,
         solver,
         bounty_account,
@@ -129,10 +133,7 @@ pub fn claim_token(
         now,
     )?;
 
-    let token = {
-        let bounty = load_bounty(bounty_account, program_id)?;
-        TokenMint::for_bounty(token_program, mint, vault, &bounty)?
-    };
+    let token = TokenMint::for_bounty(token_program, mint, vault, &*bounty_account.read()?)?;
     token.check_destination(destination, vault, solver.address())?;
     // A third party sending the claim may only pay the account the solver
     // watches: the solver's associated token account (spec 6, row 26).
@@ -140,6 +141,6 @@ pub fn claim_token(
         token.check_associated_destination(destination, solver.address())?;
     }
 
-    settlement::pay_one_prize_token(bounty_account, &token, vault, destination)?;
-    settlement::close_program_account(submission_account, solver, program_id)
+    settlement::pay_one_prize_token(&mut bounty_account, &token, vault, destination)?;
+    settlement::close_submission_account(submission_account, solver, program_id)
 }
