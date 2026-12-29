@@ -10,7 +10,7 @@ import { spawn } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Instruction } from "@solana/kit";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   AbortedError,
   BountyExistsError,
@@ -84,16 +84,39 @@ describe("N1: the exported landTransaction repeats failed reads by itself (Landi
     },
   );
 
-  it(
-    "a plain transport whose reads fail for good: the call ends as unknown after readTimeoutMs",
+  // Spec 7.2 "Failed reads": pauses of 500 ms doubling, at most 10 s, each lengthened by a random
+  // share of up to one half; the repeating goes on up to the limit (30 s here), so it stops once
+  // the next pause no longer fits. It may thus end up to one largest pause (10 s) before the limit
+  // (lower bound 20 s), never after it. The share is fixed at both ends so the test is not luck.
+  //   share 0:      pauses taken 0.5, 1, 2, 4, 8, 10 s -> 25.5 s spent; the next 10 s would pass 30 s.
+  //   share ~1 (x1.5): pauses taken 0.75, 1.5, 3, 6, 10 s -> 21.25 s spent; the next 10 s would pass 30 s.
+  const LIMIT_S = 30;
+  const MAX_PAUSE_S = 10;
+  it.each([
+    { name: "no random share", share: 0, expectedS: 25.5 },
+    { name: "a random share just below 1", share: 0.999999, expectedS: 21.25 },
+  ])(
+    "a plain transport whose reads fail for good: the call ends as unknown after readTimeoutMs ($name)",
     NO_HANG,
-    async () => {
+    async ({ share, expectedS }) => {
       const s = await scenario();
       s.world.failReads("always", { methods: ["getSignatureStatuses"] });
-      const error = await rejection(land(s, s.world, 30_000));
-      expect(error).toBeInstanceOf(OutcomeUnknownError);
-      expect(s.world.now / 1000).toBeGreaterThanOrEqual(25);
-      expect(s.world.now / 1000).toBeLessThanOrEqual(60);
+      // Constant only around the call under test: vitest needs a working Math.random elsewhere.
+      const spy = vi.spyOn(Math, "random").mockReturnValue(share);
+      let outcome: unknown;
+      try {
+        outcome = await rejection(land(s, s.world, LIMIT_S * 1000));
+      } finally {
+        spy.mockRestore();
+      }
+      expect(outcome).toBeInstanceOf(OutcomeUnknownError);
+      const endedS = s.world.now / 1000;
+      // Goes on until no further pause fits: at least limit minus the largest pause ...
+      expect(endedS).toBeGreaterThanOrEqual(LIMIT_S - MAX_PAUSE_S);
+      // ... and, with the share fixed, at least the sum of the pauses taken, derived above (the call's own time is small).
+      expect(endedS).toBeGreaterThanOrEqual(expectedS);
+      // Never past the limit by more than the call's own time.
+      expect(endedS).toBeLessThanOrEqual(LIMIT_S + 1);
     },
   );
 
