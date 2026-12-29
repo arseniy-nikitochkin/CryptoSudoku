@@ -2183,8 +2183,9 @@ fn close_submission_with_instruction_data_fails() {
 // ===========================================================================
 // unsafe length boundaries
 //
-// `Bounty::from_bytes` and `Submission::from_bytes` cast account data in place
-// after a length check. For every instruction that reads either account, one
+// The checked account handles in `program/src/state/account.rs` cast account
+// data in place, through `Bounty` and `Submission` in `state.rs`, after a
+// length check. For every instruction that reads either account, one
 // byte short and one byte long must be refused with InvalidAccountSize, and the
 // exact length must work.
 // ===========================================================================

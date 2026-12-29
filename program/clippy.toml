@@ -1,0 +1,24 @@
+# Raw access to accounts. A Bounty or a Submission is read and written through
+# the handles in `src/state/account.rs`, and a mint or token account is read
+# through `borrow_owned` in `src/token.rs` after its owner check. The methods
+# that change an account (lamports, owner, close) are called by the handles,
+# and by the statement in `settlement::move_lamports` that credits a wallet.
+# Those places allow the lint, each with its reason. Only Pinocchio's
+# entrypoint builds an `AccountView`. The paths are the methods of
+# `AccountView` in the pinned `solana-account-view` 3.0.0, which Pinocchio
+# re-exports.
+disallowed-methods = [
+    { path = "solana_account_view::AccountView::try_borrow", reason = "borrow account data through a checked handle (state/account.rs) or token::borrow_owned" },
+    { path = "solana_account_view::AccountView::try_borrow_mut", reason = "borrow account data through a checked handle (state/account.rs)" },
+    { path = "solana_account_view::AccountView::borrow_unchecked", reason = "unchecked borrow of account data; use a checked handle (state/account.rs)" },
+    { path = "solana_account_view::AccountView::borrow_unchecked_mut", reason = "unchecked borrow of account data; use a checked handle (state/account.rs)" },
+    { path = "solana_account_view::AccountView::data_ptr", reason = "raw pointer to account data; use a checked handle (state/account.rs)" },
+    { path = "solana_account_view::AccountView::data_mut_ptr", reason = "raw pointer to account data; use a checked handle (state/account.rs)" },
+    { path = "solana_account_view::AccountView::account_ptr", reason = "raw pointer to the runtime account and its data; use a checked handle (state/account.rs)" },
+    { path = "solana_account_view::AccountView::account_mut_ptr", reason = "raw pointer to the runtime account and its data; use a checked handle (state/account.rs)" },
+    { path = "solana_account_view::AccountView::set_lamports", reason = "lamports move only in the settlement routines, through a handle or settlement::move_lamports" },
+    { path = "solana_account_view::AccountView::assign", reason = "the program never reassigns an account directly" },
+    { path = "solana_account_view::AccountView::close", reason = "close a Bounty or Submission through settlement::close_bounty_account or close_submission_account" },
+    { path = "solana_account_view::AccountView::close_unchecked", reason = "unchecked close; close through settlement::close_bounty_account or close_submission_account" },
+    { path = "solana_account_view::AccountView::new_unchecked", reason = "builds a view from a raw pointer; only Pinocchio's entrypoint creates account views" },
+]

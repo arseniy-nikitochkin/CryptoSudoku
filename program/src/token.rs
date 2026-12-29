@@ -302,6 +302,10 @@ impl<'a> TokenMint<'a> {
 
 /// Borrows the data of a mint or token account after checking that the token
 /// program owns it. Fails with `InvalidAccountOwner`.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "reads a mint or token account only after checking that the token program owns it"
+)]
 fn borrow_owned<'b>(
     account: &'b AccountView,
     token_program: &AccountView,

@@ -3,7 +3,10 @@
 //!
 //! A Bounty or Submission exists when its account is owned by this program and
 //! starts with the expected discriminator. An existing account whose `version`
-//! is not 1 is an error, never treated as absent. Errors:
+//! is not 1 is an error, never treated as absent. The checks of a Bounty or a
+//! Submission run in the constructors of [`BountyAccount`] and
+//! [`SubmissionAccount`]; the `state` module says what the compiler and clippy
+//! enforce about access to their data, and what is left to review. Errors:
 //!
 //! - signer missing: `MissingRequiredSignature`;
 //! - writable flag missing: `AccountNotWritable`;
@@ -13,20 +16,38 @@
 //! - wrong version: `UnsupportedVersion`;
 //! - wrong data length: `InvalidAccountSize`;
 //! - address is not the expected PDA: `InvalidSeeds`.
+//!
+//! [`BountyAccount`]: crate::state::BountyAccount
+//! [`SubmissionAccount`]: crate::state::SubmissionAccount
 
-use pinocchio::{account::Ref, error::ProgramError, AccountView, Address, ProgramResult};
+use pinocchio::{error::ProgramError, AccountView, Address, ProgramResult};
 
 use crate::{
     error::SudokuBountyError,
-    state::{
-        Bounty, Submission, BOUNTY_DISCRIMINATOR, BOUNTY_SEED, LAYOUT_VERSION,
-        SUBMISSION_DISCRIMINATOR, SUBMISSION_SEED,
-    },
+    state::{BOUNTY_SEED, SUBMISSION_SEED},
 };
 
-pub fn require_signer(account: &AccountView) -> ProgramResult {
+/// An account that signed the transaction. Only [`require_signer`] makes one,
+/// so a function that takes it gets a checked signer.
+#[derive(Clone, Copy)]
+pub struct SignerAccount<'a> {
+    account: &'a AccountView,
+}
+
+impl<'a> SignerAccount<'a> {
+    /// The account, for its address, its flags and calls to other programs.
+    pub fn view(&self) -> &'a AccountView {
+        self.account
+    }
+
+    pub fn address(&self) -> &'a Address {
+        self.account.address()
+    }
+}
+
+pub fn require_signer(account: &AccountView) -> Result<SignerAccount<'_>, ProgramError> {
     if account.is_signer() {
-        Ok(())
+        Ok(SignerAccount { account })
     } else {
         Err(ProgramError::MissingRequiredSignature)
     }
@@ -55,17 +76,6 @@ pub fn is_unused(account: &AccountView) -> bool {
     account.owned_by(&pinocchio_system::ID) && account.is_data_empty()
 }
 
-/// Checks the discriminator, then the version, of data owned by this program.
-fn check_type(data: &[u8], discriminator: u8) -> ProgramResult {
-    if data.first() != Some(&discriminator) {
-        return Err(ProgramError::InvalidAccountData);
-    }
-    if data.get(1) != Some(&LAYOUT_VERSION) {
-        return Err(SudokuBountyError::UnsupportedVersion.into());
-    }
-    Ok(())
-}
-
 /// The Bounty address for `(creator, id)` and its canonical bump.
 pub fn find_bounty_address(
     creator: &Address,
@@ -88,117 +98,4 @@ pub fn find_submission_address(
         program_id,
     )
     .ok_or(ProgramError::InvalidSeeds)
-}
-
-/// Checks a Bounty's address against its own `(creator, id)` and stored bump.
-fn check_bounty_address(
-    account: &AccountView,
-    bounty: &Bounty,
-    program_id: &Address,
-) -> ProgramResult {
-    let id = bounty.id().to_le_bytes();
-    let expected = Address::derive_address(
-        &[BOUNTY_SEED, bounty.creator().as_ref(), &id],
-        Some(bounty.bump()),
-        program_id,
-    );
-    if account.address() == &expected {
-        Ok(())
-    } else {
-        Err(ProgramError::InvalidSeeds)
-    }
-}
-
-/// Checks a Submission's address against `(bounty, solver)` and the bump stored
-/// in it. The caller supplies `bounty` and `solver`; the solver is never taken
-/// from the account's own fields.
-pub fn check_submission_address(
-    account: &AccountView,
-    bounty: &Address,
-    solver: &Address,
-    bump: u8,
-    program_id: &Address,
-) -> ProgramResult {
-    let expected = Address::derive_address(
-        &[SUBMISSION_SEED, bounty.as_ref(), solver.as_ref()],
-        Some(bump),
-        program_id,
-    );
-    if account.address() == &expected {
-        Ok(())
-    } else {
-        Err(ProgramError::InvalidSeeds)
-    }
-}
-
-/// Type, version and size of a Bounty owned by this program, then its address.
-fn read_bounty<'a>(
-    account: &'a AccountView,
-    program_id: &Address,
-) -> Result<Ref<'a, Bounty>, ProgramError> {
-    let data = account.try_borrow()?;
-    check_type(&data, BOUNTY_DISCRIMINATOR)?;
-    let bounty = Ref::try_map(data, Bounty::from_bytes).map_err(|(_, error)| error)?;
-    check_bounty_address(account, &bounty, program_id)?;
-    Ok(bounty)
-}
-
-/// Loads a Bounty that must exist: owner, type, version, size and address.
-pub fn load_bounty<'a>(
-    account: &'a AccountView,
-    program_id: &Address,
-) -> Result<Ref<'a, Bounty>, ProgramError> {
-    if !account.owned_by(program_id) {
-        return Err(ProgramError::InvalidAccountOwner);
-    }
-    read_bounty(account, program_id)
-}
-
-/// Loads a Bounty that may be absent. `None` if the account is not owned by
-/// this program or does not start with the Bounty discriminator. An existing
-/// Bounty gets the version, size and address checks of [`load_bounty`].
-pub fn load_bounty_if_exists<'a>(
-    account: &'a AccountView,
-    program_id: &Address,
-) -> Result<Option<Ref<'a, Bounty>>, ProgramError> {
-    if !account.owned_by(program_id) {
-        return Ok(None);
-    }
-    if account.try_borrow()?.first() != Some(&BOUNTY_DISCRIMINATOR) {
-        return Ok(None);
-    }
-    read_bounty(account, program_id).map(Some)
-}
-
-/// Loads a Submission that must exist: owner, type, version and size. The
-/// caller checks its address, because the seeds depend on the instruction.
-pub fn load_submission<'a>(
-    account: &'a AccountView,
-    program_id: &Address,
-) -> Result<Ref<'a, Submission>, ProgramError> {
-    if !account.owned_by(program_id) {
-        return Err(ProgramError::InvalidAccountOwner);
-    }
-    let data = account.try_borrow()?;
-    check_type(&data, SUBMISSION_DISCRIMINATOR)?;
-    Ref::try_map(data, Submission::from_bytes).map_err(|(_, error)| error)
-}
-
-/// For an address that may hold a Submission (spec 5.3 `commit`): `true` if a
-/// valid Submission exists there, `false` if nothing has been created there.
-/// Anything else is an error: an account of this program that is not a
-/// Submission, a Submission of another version or size, or an address in use.
-pub fn submission_exists(
-    account: &AccountView,
-    program_id: &Address,
-) -> Result<bool, ProgramError> {
-    if account.owned_by(program_id) {
-        load_submission(account, program_id)?;
-        return Ok(true);
-    }
-    if is_unused(account) {
-        Ok(false)
-    } else {
-        Err(ProgramError::AccountAlreadyInitialized)
-    }
 }
