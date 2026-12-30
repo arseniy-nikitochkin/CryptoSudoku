@@ -135,9 +135,9 @@ const NO_HINTS: readonly HoodHint[] = [];
 
 /** What a not-reached drawing's reason means, by the reason's words. */
 const NOT_REACHED_TEXT: Readonly<Record<string, string>> = {
-  "Not reached: the prover stopped at the trace.":
+  "Not reached: the browser stopped at the trace.":
     "A wrong solution breaks a rule in the trace. The browser has no valid trace, so it never gets this far.",
-  "Not reached: the prover made no proof.":
+  "Not reached: the browser made no proof.":
     "A wrong solution breaks a rule in the trace, so the browser stops before any proof exists.",
   "Not reached: there is no proof to upload.":
     "The browser made no proof, so nothing is uploaded and no transaction is sent.",
@@ -573,7 +573,7 @@ export function modeFor(run: { readonly prover: unknown } | null, has: boolean):
 }
 
 /** Why a stage was not reached, by default. */
-export const NOT_REACHED_REASON = "Not reached: the prover stopped at the trace.";
+export const NOT_REACHED_REASON = "Not reached: the browser stopped at the trace.";
 
 /** A thin note at the foot of a drawing. */
 export function Foot({
@@ -744,7 +744,7 @@ export function eventHint(key: string): HoodHint {
     ],
     "tx-zeta": [
       "Point ζ",
-      "A random point drawn after both roots. It lies outside the trace domain and the coset, and every committed curve is read there.",
+      "A random point drawn after both roots. It is neither a trace point nor an extended point, and every committed curve is read there.",
     ],
     "tx-ood": [
       "Out-of-domain values absorbed",
@@ -834,7 +834,7 @@ function ribbonWords(e: TranscriptEvent): { top: string; bottom: string } {
   const short: Record<string, string> = {
     "trace root": "Trace root",
     "quotient root": "Quot. root",
-    "out-of-domain values": "OOD values",
+    "out-of-domain values": "Values at ζ",
     "final layer": "Final",
     "grinding nonce": "Nonce",
   };

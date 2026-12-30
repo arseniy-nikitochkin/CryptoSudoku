@@ -303,7 +303,7 @@ export function VerdictDrawing(props: StarkDrawingProps) {
         ]
       : outcome === "refused"
         ? [
-            `The prover stopped at trace row ${run.refusal?.row ?? ""}: “${run.refusal?.constraint.label ?? ""}” fails.`,
+            `The browser stopped at trace row ${run.refusal?.row ?? ""}: “${run.refusal?.constraint.label ?? ""}” fails.`,
             "A wrong solution has no valid trace, so no valid proof can exist.",
           ]
         : [
@@ -320,7 +320,7 @@ export function VerdictDrawing(props: StarkDrawingProps) {
           id: "verdict",
           name: heading,
           text: good
-            ? "The verifier accepted the proof, so the program records the winner and pays."
+            ? "The proof was accepted, so the program records the winner and pays."
             : "Nothing is recorded and nobody is paid.",
         },
       ]

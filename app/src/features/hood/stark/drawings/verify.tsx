@@ -105,7 +105,7 @@ function divergenceLayout(run: NonNullable<StarkDrawingProps["run"]>, fr: Frame)
   const pairs = (d?.challenges ?? [])
     .slice(0, 4)
     .map((c) => `${c.symbol} ${c.prover} vs ${c.verifier}`);
-  const made = `Made for ${shortenAddress(run.statement.wallet.address, 4)}, checked with ${shortenAddress(run.statement.verifierWallet.address, 4)}: the transcripts part at the wallet.`;
+  const made = `Made for ${shortenAddress(run.statement.wallet.address, 4)}, checked with ${shortenAddress(run.statement.verifierWallet.address, 4)}: the transcripts split at the wallet.`;
   const inner = fr.w - 20;
   const oneLine =
     !fr.narrow &&
@@ -284,8 +284,8 @@ function verifyHints(
       id: "compute",
       name: "Compute",
       text: run
-        ? "The step's compute, the stub's placeholder, against the 1.2 million units a step may use and the 1.4 million a transaction allows."
-        : "The compute the stub's transaction reported, a placeholder, against 1.2 million units per step and 1.4 million per transaction.",
+        ? "The step's compute in compute units (CU), the stub's placeholder, against the 1.2 million a step may use and the 1.4 million a transaction (tx) allows."
+        : "The compute the stub's transaction reported, in compute units (CU), a placeholder, against 1.2 million per step and 1.4 million per transaction (tx).",
     },
   ];
   if (!run || !s) return out;
@@ -319,13 +319,13 @@ function verifyHints(
         out.push({
           id,
           name: c.label,
-          text: "The proof's bytes split into the fixed layout with every field element in range, so each part is read where it belongs.",
+          text: "The proof's bytes split into the fixed layout with every number in range, so each part is read where it belongs.",
         });
     }
     if (run.divergence)
       out.push({
         id: "divergence",
-        name: "Transcripts part",
+        name: "Transcripts split",
         text: "The proof was made for another wallet. Hashing in the signer's wallet instead changes every challenge drawn after it.",
         links: ["check-out-of-domain"],
       });
@@ -404,6 +404,18 @@ export function VerifyDrawing(props: VerifyDrawingProps) {
   const firstFail = s ? s.checks.findIndex((c) => !c.pass) : -1;
   const ran = (c: StarkCheck) => firstFail < 0 || (s?.checks.indexOf(c) ?? 0) <= firstFail;
 
+  // The transaction limit in full where it fits beside the step's compute at its final figure.
+  const computeWords = `compute units${fr.narrow ? "" : " · placeholder"}`;
+  const limitFull = "1.4M per transaction";
+  const computeFinal =
+    units > 0 ? `${formatInteger(units)} ${computeWords}` : "Compute not reported";
+  const limitFits =
+    X0 +
+      textWidth(computeFinal, fr.detail, { mono: true }) +
+      10 +
+      textWidth(limitFull, fr.detail, { mono: true }) <=
+    fr.right;
+
   const body = (
     <g>
       <Eyebrow x={X0} y={30}>
@@ -462,7 +474,7 @@ export function VerifyDrawing(props: VerifyDrawingProps) {
           />
           <Label x={X0} y={barY + 22} size={9} className="fill-ink-muted" mono>
             {units > 0
-              ? `${formatInteger(Math.round(units * bar))} CU${fr.narrow ? "" : " · placeholder"}`
+              ? `${formatInteger(Math.round(units * bar))} ${computeWords}`
               : "Compute not reported"}
           </Label>
           <Label
@@ -476,7 +488,7 @@ export function VerifyDrawing(props: VerifyDrawingProps) {
             1.2M per step
           </Label>
           <Label x={fr.right} y={barY + 22} size={9} anchor="end" className="fill-ink-faint" mono>
-            {fr.narrow ? "1.4M per tx" : "1.4M per transaction"}
+            {limitFits ? limitFull : "1.4M per tx"}
           </Label>
         </g>
       </Part>

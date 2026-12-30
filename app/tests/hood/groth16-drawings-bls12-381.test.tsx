@@ -12,6 +12,7 @@ import { act, mountApp } from "../helpers/app.tsx";
 import {
   advance,
   control,
+  drawingText,
   fakeFrames,
   railButton,
   setReducedMotion,
@@ -118,7 +119,7 @@ describe("the proof drawing", () => {
 });
 
 describe("the drawings name no BN254", () => {
-  it("every Groth16 stage's drawing text, title and description says nothing of BN254, and the polynomials name BLS12-381's scalar field", async () => {
+  it("every Groth16 stage's drawing text, title and description says nothing of BN254, and the polynomials stage still names the curve, in its hint", async () => {
     await open();
     for (const s of groth16Track.stages) {
       await startAt(s.id);
@@ -128,7 +129,10 @@ describe("the drawings name no BN254", () => {
     }
     await startAt("polynomials");
     await settle();
-    expect(svgText()).toMatch(/BLS12-381's scalar field/);
+    // The drawn note carries the qualifier without the curve; the stage's hint, read in the text
+    // equivalent, names BLS12-381.
+    expect(svgText()).toMatch(/A real proof uses every constraint, with far larger numbers\./);
+    expect(drawingText()?.desc).toMatch(/with the far larger numbers that BLS12-381 works in/);
   });
 });
 
