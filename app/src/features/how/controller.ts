@@ -263,6 +263,7 @@ export class Walkthrough {
       const gateway = await createSimulatedGateway({
         persist: false,
         bots: false,
+        isolated: true,
         solutionStore: createMemorySolutionStore({ namespace: "how" }),
       });
       if (this.disposed) {

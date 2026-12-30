@@ -24,6 +24,7 @@ import {
   type SudokuBountyApi,
   WrongPhaseError,
 } from "@sudoku-bounty/sdk";
+import { markMemoryHeld } from "../../lib/memoryHeld.ts";
 import { findBountyAddress, findSubmissionAddress } from "../addresses.ts";
 import { ChainError, NotWiredError } from "../errors.ts";
 import type { ChainEventInput, EventParams, OperationKind } from "../events.ts";
@@ -33,6 +34,7 @@ import type {
   ClaimResult,
   CloseBountyResult,
   CloseSubmissionResult,
+  CommitOptions,
   CommitResult,
   CreateBountyInput,
   CreateBountyOptions,
@@ -42,7 +44,7 @@ import type {
 } from "../gateway.ts";
 import { withLockIfFree, withQueuedLock } from "../locks.ts";
 import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "../program.ts";
-import { askToPersist } from "../solution-store.ts";
+import { askToPersist, probeStorage } from "../solution-store.ts";
 import type { Signer } from "../types.ts";
 import { afterSend } from "./after-send.ts";
 import { type ErrorContext, failureDetail, toChainError } from "./error-map.ts";
@@ -474,21 +476,29 @@ export class DevnetActions {
 
   // ---------------------------------------------------------------- commit
 
-  commit(
+  async commit(
     input: {
       readonly bounty: Address;
       readonly solution: Uint8Array;
       readonly replaces?: Uint8Array | null;
     },
-    options: ActionOptions,
+    options: CommitOptions,
   ): Promise<CommitResult> {
     const { bounty } = input;
+    // Asked before any lock is taken and before the operation starts, so that an answer that
+    // never comes holds up no other action, and a cancelled question leaves no operation behind.
+    // The question is about this call's own account, bounty and solution (spec 8 "Warnings").
+    const kind = probeStorage(this.deps.session.storage);
+    if (options.onStorage) {
+      try {
+        await options.onStorage(kind);
+      } catch {
+        throw new ChainError({ kind: "cancelled" });
+      }
+      if (options.signal?.aborted) throw new ChainError({ kind: "cancelled" });
+    }
     const replace: { replace?: boolean | Uint8Array } =
-      input.replaces === undefined
-        ? { replace: true }
-        : input.replaces === null
-          ? {}
-          : { replace: input.replaces };
+      input.replaces === undefined || input.replaces === null ? {} : { replace: input.replaces };
     return this.run<CommitResult>({
       kind: "commit",
       options,
@@ -502,10 +512,22 @@ export class DevnetActions {
         ),
       body: async ({ operationId, sdk, onProgress, signal }) => {
         askToPersist();
-        const result = await sdk().commit(
-          { bounty, solution: input.solution, allowMemoryOnly: true, ...replace },
-          { onProgress, signal },
-        );
+        // From here the solution may be kept in memory only, whatever the outcome (spec 8 "After a deploy").
+        if (kind === "memory") markMemoryHeld();
+        let result: Awaited<ReturnType<ReturnType<typeof sdk>["commit"]>>;
+        try {
+          result = await sdk().commit(
+            { bounty, solution: input.solution, allowMemoryOnly: kind === "memory", ...replace },
+            { onProgress, signal },
+          );
+        } catch (error) {
+          // A failed or unknown commit may have put its solution or pending record in memory when
+          // the write was refused: the probe is longer than any entry, so it refuses then too.
+          if (probeStorage(this.deps.session.storage) === "memory") markMemoryHeld();
+          throw error;
+        }
+        if (result.storage === "memory" || probeStorage(this.deps.session.storage) === "memory")
+          markMemoryHeld();
         const tx = result.transaction;
         if (tx !== null) this.deps.reads.noteLanded(bounty, tx.slot);
         if (result.seq !== null && tx !== null) {

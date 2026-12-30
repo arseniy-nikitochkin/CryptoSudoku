@@ -1,6 +1,7 @@
 import { formatAmount } from "../../chain/amounts.ts";
 import type { Asset, BountyPhase, BountyView } from "../../chain/types.ts";
 import { Badge, type BadgeTone, PHASE_LABELS } from "../../ui/Badge.tsx";
+import { CopyButton } from "../../ui/CopyButton.tsx";
 
 /** An amount in an asset's own units with its symbol: "0.5 SOL". */
 export function amountText(amount: bigint, asset: Asset, maxFractionDigits?: number): string {
@@ -86,4 +87,22 @@ export function keyDeadline(view: BountyView): { label: string; deadline: number
     default:
       return { label: "Commits close", deadline: s.commitDeadline };
   }
+}
+
+/**
+ * The whole mint address of a token that is not well known, wrapped to the
+ * width it has, with a button that copies it (spec 8 "Tokens"). A shortened
+ * address can be imitated. Nothing for SOL or a well-known token.
+ */
+export function FullMint({ asset }: { asset: Asset }) {
+  if (asset.kind === "sol" || asset.wellKnown) return null;
+  return (
+    <div className="flex min-w-0 flex-col items-start gap-1.5" data-full-mint="">
+      <p className="text-ink-muted text-xs">Token mint address</p>
+      <p className="select-all break-all font-mono text-ink text-xs" data-mint={asset.mint}>
+        {asset.mint}
+      </p>
+      <CopyButton value={asset.mint} label="Copy mint address" />
+    </div>
+  );
 }

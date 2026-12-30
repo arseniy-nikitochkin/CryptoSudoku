@@ -46,9 +46,12 @@ export function RepeatCommitWarning({
           ? opener
           : document.querySelector<HTMLElement>(`[${COMMIT_CONTROL}]`);
       // After this render, so that the commit control exists again; not when the warning came
-      // straight back (a remount), which keeps the focus it took.
+      // straight back (a remount), or when another dialog took the focus meanwhile, as the
+      // memory-only question does.
       window.setTimeout(() => {
-        if (keep.current === null && target?.isConnected) target.focus();
+        const active = document.activeElement;
+        const free = active === null || active === document.body;
+        if (keep.current === null && free && target?.isConnected) target.focus();
       }, 0);
     };
   }, []);

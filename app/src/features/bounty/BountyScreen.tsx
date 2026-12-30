@@ -1,7 +1,7 @@
 import { Suspense, useEffect, useEffectEvent, useRef, useState } from "react";
 import { fromHex, toHex } from "../../chain/commitment.ts";
 import { ChainError } from "../../chain/errors.ts";
-import type { BountyView } from "../../chain/types.ts";
+import type { BountyView, SolutionStorageKind } from "../../chain/types.ts";
 import { Section, Split } from "../../layout/Page.tsx";
 import { cn } from "../../lib/cn.ts";
 import { formatBoardSize, formatInteger } from "../../lib/format.ts";
@@ -33,9 +33,19 @@ import { useBoardCheck } from "./boardCheck.ts";
 import { CreatorAction } from "./CreatorPanel.tsx";
 import { ErrorNotice } from "./ErrorNotice.tsx";
 import { useSolverStatus } from "./hooks.ts";
+import { CommitMemoryOnlyWarning } from "./MemoryOnlyWarning.tsx";
 import { PhaseTimeline } from "./PhaseTimeline.tsx";
 import { LiveProof, ProveAction } from "./ProveAction.tsx";
-import { allPaid, amountText, keyDeadline, PhaseBadge, PreviewMark } from "./present.tsx";
+import {
+  allPaid,
+  amountText,
+  FullMint,
+  keyDeadline,
+  NotWellKnownMark,
+  PhaseBadge,
+  PreviewMark,
+  submissionDeadline,
+} from "./present.tsx";
 import { RepeatCommitWarning } from "./RepeatCommitWarning.tsx";
 import { SignerGate } from "./SignerGate.tsx";
 import { SolverAction, SolverActionSkeleton, SolverNotices, SolverResult } from "./SolverPanel.tsx";
@@ -120,6 +130,13 @@ export function BountyScreen({ view }: { view: BountyView }) {
       // No stored solution: the board is typed in, and the commitment has no salt (spec 5.5).
       (next.kind === "reveal" && !solver.data?.solutionStored)
     : status.phase === "commit" || status.phase === "open";
+
+  // Whether a commit is still offered, by the chain's clock. The memory-only question is
+  // answered no as soon as it is not: its buttons are not shown any more (spec 8 "Warnings").
+  const commitOffered = next
+    ? (next.kind === "commit" && now < next.closesAt) ||
+      (next.kind === "wait" && next.commitAgainUntil !== null && now < next.commitAgainUntil)
+    : status.phase === "commit" && now < submissionDeadline(view);
 
   // Runs in the engine's worker; it reports "no solution" and "gave up" apart (spec 8).
   const runAutofill = async () => {
@@ -225,8 +242,37 @@ export function BountyScreen({ view }: { view: BountyView }) {
       signer: signer.address,
       bounty: account.address,
     };
-    await actions.commit.run(solution, replaces);
+    await actions.commit.run(solution, replaces, askMemoryOnly);
   };
+  // When the solution would stay in this page's memory only, the person is asked before anything
+  // is signed (spec 8 "Warnings"). A change of account, bounty or page cancels the question.
+  const [memoryAsk, setMemoryAsk] = useState<{ answer: (go: boolean) => void } | null>(null);
+  const memoryAsking = useRef<{ answer: (go: boolean) => void } | null>(null);
+  const askMemoryOnly = (storage: SolutionStorageKind): Promise<void> | undefined => {
+    if (storage !== "memory") return undefined;
+    return new Promise<void>((resolve, reject) => {
+      const entry = {
+        answer: (go: boolean) => {
+          if (memoryAsking.current === entry) memoryAsking.current = null;
+          setMemoryAsk(null);
+          if (go) resolve();
+          else reject(new ChainError({ kind: "cancelled" }));
+        },
+      };
+      memoryAsking.current = entry;
+      setMemoryAsk(entry);
+    });
+  };
+  // The question ends as answered no whenever no commit is offered: also one that opens after
+  // commits closed by the chain's clock, while the status has not been read again.
+  const dropMemoryQuestion = useEffectEvent(() => memoryAsking.current?.answer(false));
+  useEffect(() => {
+    if (!commitOffered && memoryAsk !== null) dropMemoryQuestion();
+  }, [commitOffered, memoryAsk]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a change of account or bounty is what cancels the question
+  useEffect(() => {
+    return () => memoryAsking.current?.answer(false);
+  }, [signer?.address, account.address]);
   // `submission-changed` can come when the read lagged, also with no warning shown: ask for the
   // commitment the error carries, and send only after the solver confirms that one (spec 8).
   const commitState = actions.commit.state;
@@ -349,12 +395,16 @@ export function BountyScreen({ view }: { view: BountyView }) {
           <Surface padding="lg" className="flex flex-col gap-7">
             <div className="flex flex-col gap-2">
               <p className="eyebrow">Prize per winner</p>
-              <p
-                className="tabular font-light font-mono text-3xl text-ink tracking-tight"
-                data-prize=""
-              >
-                {amountText(account.prizePerWinner, view.asset)}
-              </p>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                <p
+                  className="tabular min-w-0 break-words font-light font-mono text-3xl text-ink tracking-tight"
+                  data-prize=""
+                >
+                  {amountText(account.prizePerWinner, view.asset)}
+                </p>
+                <NotWellKnownMark asset={view.asset} />
+              </div>
+              <FullMint asset={view.asset} />
               {account.maxWinners > 1 ? (
                 <p className="text-ink-muted text-xs">
                   {amountText(status.prize.total, view.asset)} in total, deposited in the program.
@@ -399,8 +449,14 @@ export function BountyScreen({ view }: { view: BountyView }) {
                       asking ? (
                         <RepeatCommitWarning
                           seq={asking.seq}
+                          found={asking.found}
                           onConfirm={() => void confirmRepeat()}
                           onCancel={() => setRepeat(null)}
+                        />
+                      ) : memoryAsk ? (
+                        <CommitMemoryOnlyWarning
+                          onConfirm={() => memoryAsk.answer(true)}
+                          onCancel={() => memoryAsk.answer(false)}
                         />
                       ) : null
                     }

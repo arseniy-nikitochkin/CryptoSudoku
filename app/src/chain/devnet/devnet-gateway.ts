@@ -36,6 +36,7 @@ import type {
   ClaimResult,
   CloseBountyResult,
   CloseSubmissionResult,
+  CommitOptions,
   CommitResult,
   CreateBountyInput,
   CreateBountyOptions,
@@ -490,7 +491,7 @@ export class DevnetGateway implements ChainGateway {
       readonly solution: Uint8Array;
       readonly replaces?: Uint8Array | null;
     },
-    options: ActionOptions,
+    options: CommitOptions,
   ): Promise<CommitResult> {
     return this.actions.commit(input, options);
   }

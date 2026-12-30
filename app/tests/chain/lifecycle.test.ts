@@ -6,6 +6,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { computeCommitment } from "../../src/chain/commitment.ts";
 import { type Address, type ChainError, isChainError, type Signer } from "../../src/chain/index.ts";
 import { solved } from "../helpers/boards.ts";
 import { boot, createSol, puzzle, type Sim } from "../helpers/sim.ts";
@@ -300,8 +301,25 @@ describe("a bounty from creation to close, SOL", () => {
     expect(
       await sim.gw.commit({ bounty: made.bounty, solution: p.solution }, { signer: a }),
     ).toMatchObject({ seq: 0, alreadyCommitted: true, signatures: [] });
-    // Another solution replaces the commitment and takes the next number, behind every commit made since.
-    const recommit = await sim.gw.commit({ bounty: made.bounty, solution: other }, { signer: a });
+    // Another solution is refused unless the caller asks to replace: an omitted `replaces` is refused like null.
+    for (const replaces of [undefined, null]) {
+      await expect(
+        sim.gw.commit(
+          { bounty: made.bounty, solution: other, ...(replaces === null ? { replaces } : {}) },
+          { signer: a },
+        ),
+      ).rejects.toMatchObject({ detail: { kind: "submission-changed" } });
+    }
+    expect((await sim.gw.getBountyStatus(made.bounty))?.commits).toBe(2);
+    // Asking to replace the commitment held replaces it and takes the next number, behind every commit made since.
+    const recommit = await sim.gw.commit(
+      {
+        bounty: made.bounty,
+        solution: other,
+        replaces: await computeCommitment(made.bounty, a.address, p.solution),
+      },
+      { signer: a },
+    );
     expect(recommit).toMatchObject({ seq: 2, alreadyCommitted: false });
     await sim.gw.simulation.jumpTo(made.bounty, "reveal-opens");
     // The earlier solution gives the earlier commitment, which the Submission no longer holds.
