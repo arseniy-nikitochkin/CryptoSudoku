@@ -74,7 +74,7 @@ function statementHints(computed: boolean, ribbon: readonly RibbonItem[]): HoodH
     {
       id: "givens",
       name: "Givens, a public input",
-      text: "The numbers the puzzle starts with. The verifier knows them too, and the proof shows the solution keeps every one.",
+      text: "The numbers the puzzle starts with. The program knows them too, and the proof shows the solution keeps every one.",
       links: ["absorb-givens", "tx-givens"],
     },
     {

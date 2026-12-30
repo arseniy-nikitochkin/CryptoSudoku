@@ -61,7 +61,7 @@ function chipLevels(positions: readonly number[]): number[] {
 export function describeQueries(props: StarkDrawingProps): string {
   const pr = props.run?.prover;
   if (!pr) {
-    if (props.run) return "Not reached: the prover stopped at the trace.";
+    if (props.run) return "Not reached: the browser stopped at the trace.";
     return "Query positions are drawn from the transcript; at each, the prover opens every committed tree with its authentication path. Drawn, not computed.";
   }
   const q = pr.queries;
@@ -104,7 +104,7 @@ function queriesHints(
     {
       id: "strip",
       name: "Extended points",
-      text: "Every point of the coset, by index. The queries pick a few, and every commitment is opened there.",
+      text: "Every extended point, by index. The queries pick a few, and every commitment is opened there.",
     },
     ...queries,
     ...treeHints,
@@ -181,9 +181,11 @@ export function QueriesDrawing(props: StarkDrawingProps) {
           <Label x={X0} y={STRIP_Y + 18} size={9} className="fill-ink-faint">
             0
           </Label>
-          <Label x={X1} y={STRIP_Y + 18} size={9} anchor="end" className="fill-ink-faint">
-            63
-          </Label>
+          {pr ? (
+            <Label x={X1} y={STRIP_Y + 18} size={9} anchor="end" className="fill-ink-faint">
+              {LDE_SIZE - 1}
+            </Label>
+          ) : null}
         </g>
       </Part>
       {positions.map((pos, q) => {
@@ -320,17 +322,19 @@ export function QueriesDrawing(props: StarkDrawingProps) {
           >
             {tree.label}
           </Label>
-          <Label
-            x={x0 + TREE_W / 2}
-            y={TREE_BASE + 26}
-            size={8.5}
-            anchor="middle"
-            className="fill-ink-faint"
-            mono
-            opacity={span(p, 0.2, 0.34)}
-          >
-            {`${tree.leaves} leaves`}
-          </Label>
+          {pr ? (
+            <Label
+              x={x0 + TREE_W / 2}
+              y={TREE_BASE + 26}
+              size={8.5}
+              anchor="middle"
+              className="fill-ink-faint"
+              mono
+              opacity={span(p, 0.2, 0.34)}
+            >
+              {`${tree.leaves} leaves`}
+            </Label>
+          ) : null}
         </Part>
       </g>
     );

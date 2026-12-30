@@ -59,7 +59,7 @@ const SCHEMATIC: readonly GrindingAttempt[] = Array.from({ length: 12 }, (_, non
 export function describeGrinding(props: StarkDrawingProps): string {
   const g = props.run?.prover?.grinding;
   if (!g) {
-    if (props.run) return "Not reached: the prover stopped at the trace.";
+    if (props.run) return "Not reached: the browser stopped at the trace.";
     return "The prover tries nonces until the hash of the transcript state and the nonce starts with enough zero bits. Drawn, not computed.";
   }
   return `The prover hashes the transcript state ${shortHex(g.state)} with nonce 0, 1, 2 and on, until SHA-256 starts with ${g.bits} zero bits. Nonce ${g.nonce} is the first that does, after ${g.attempts} attempts, about 2 to the ${g.bits}, ${2 ** g.bits}, expected: its hash begins ${g.hash.slice(0, 8)}. The verifier checks it with one hash; a forger must redo the work for every attempt. The nonce is absorbed into the transcript before the query positions are drawn.`;
@@ -97,7 +97,7 @@ function grindingHints(computed: boolean, ribbon: readonly RibbonItem[]): HoodHi
           {
             id: "nonce",
             name: "Nonce found",
-            text: "The first nonce whose hash meets the target. The verifier checks it with one hash and then absorbs it.",
+            text: "The first nonce whose hash meets the target. The program checks it with one hash and then hashes it into the transcript.",
             links: ["tx-grind", "tx-nonce"],
           },
         ]
@@ -278,7 +278,7 @@ export function GrindingDrawing(props: StarkDrawingProps) {
             </Chip>
             <CheckMark x={X1 - 108} y={170} s={10} t={win} className="stroke-success" />
             <Label x={X1} y={198} size={9.5} anchor="end" className="fill-ink-faint">
-              The verifier checks it
+              The program checks it
             </Label>
             <Label x={X1} y={211} size={9.5} anchor="end" className="fill-ink-faint">
               with one hash

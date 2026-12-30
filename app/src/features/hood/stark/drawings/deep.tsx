@@ -43,7 +43,7 @@ const NOTE_X = SUM[0] + 40;
 const NOTE_Y = SUM[1] + 62;
 const NOTE_W = X1 - 4 - NOTE_X;
 const DEEP_NOTE =
-  "If an opened value were wrong, its quotient would not be a polynomial, and FRI would catch it.";
+  "If a claimed value were wrong, its division would leave a remainder, and FRI would catch it.";
 
 /**
  * The openings' chips at the size their text renders: as wide as the widest,
@@ -86,7 +86,7 @@ const SCHEMATIC_LABELS = [
 export function describeDeep(props: StarkDrawingProps): string {
   const deep = props.run?.prover?.deep;
   if (!deep) {
-    if (props.run) return "Not reached: the prover stopped at the trace.";
+    if (props.run) return "Not reached: the browser stopped at the trace.";
     return "Every opened value is tied to its committed polynomial by a quotient (f(x) − f(z)) / (x − z), and the quotients are combined with powers of a challenge into one polynomial for FRI. Drawn, not computed.";
   }
   return `FRI starts by combining. With λ = ${deep.lambda} from the transcript, ${deep.formula}, over the ${deep.terms.length} openings: ${deep.terms.map((t) => `${t.label} = ${t.opened} with weight ${t.coefficient}`).join("; ")}. Each quotient is a polynomial only if the opened value is right, so D has degree ${deep.polynomial.degree}, below ${deep.polynomial.degreeBound}, and FRI tests that degree on its ${deep.polynomial.onLde.length} values.`;
@@ -98,12 +98,12 @@ function deepHints(computed: boolean, ribbon: readonly RibbonItem[]): HoodHint[]
     {
       id: "formula",
       name: "DEEP combination",
-      text: "Each opened value f(z) is turned into a division, (f(x) − f(z)) / (x − z). The results are added up, weighted by powers of λ.",
+      text: "Each claimed value f(z) is turned into a division, (f(x) − f(z)) / (x − z). The results are added up, weighted by powers of λ.",
       links: ["openings", "weights", "d"],
     },
     {
       id: "openings",
-      name: "Opened values",
+      name: "Claimed values",
       text: computed
         ? "The values claimed at ζ and its shifts, computed with toy parameters. A division ties each one back to its committed curve."
         : "The values claimed at ζ and its shifts, drawn, not computed. A division ties each one back to its committed curve.",
@@ -124,7 +124,7 @@ function deepHints(computed: boolean, ribbon: readonly RibbonItem[]): HoodHint[]
     {
       id: "d",
       name: "Polynomial D",
-      text: "D has a degree below the trace length only if every opened value is true. FRI then tests this one curve.",
+      text: "D has a degree below the trace length only if every claimed value is true. FRI then tests this one curve.",
       links: ["sum"],
     },
     ...transcriptHints(ribbon, { "tx-lambda": ["weights"] }),
@@ -160,7 +160,7 @@ export function DeepDrawing(props: StarkDrawingProps) {
   const head = (
     <g>
       <Eyebrow x={X0} y={30}>
-        FRI, first step · combine the openings
+        FRI, first step · combine the claims
       </Eyebrow>
       <Part hint="formula" shown={span(p, 0, 0.08) > 0}>
         <Label x={X0} y={48} size={9.5} className="fill-ink-muted" mono opacity={span(p, 0, 0.08)}>
@@ -316,7 +316,7 @@ export function DeepDrawing(props: StarkDrawingProps) {
         className="fill-ink-faint"
         opacity={span(out, 0.7, 1)}
       >
-        16 coefficient slots
+        {deep ? "16 numbers define D" : "Numbers that define D"}
       </Label>
       <Para
         x={NOTE_X}

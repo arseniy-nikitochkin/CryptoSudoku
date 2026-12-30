@@ -262,8 +262,8 @@ describe("the PLONK drawings on a narrow screen", () => {
     }
   });
 
-  it("the pairing stage's minor labels, the names of the G2 points, are left out when narrow and drawn when wide", async () => {
-    const labels = ["[x]₂: the setup's τ, in G2", "[1]₂: G2's generator"];
+  it("the pairing stage's minor labels, the names of the curve points, are left out when narrow and drawn when wide", async () => {
+    const labels = ["[x]₂: the setup's τ, as a curve point", "[1]₂: a fixed curve point"];
     const texts = async (width: number) => {
       await openPlonk(width);
       await jump("pairing");

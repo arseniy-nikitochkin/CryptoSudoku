@@ -45,8 +45,8 @@ const BAR_BASE = 238;
 const BAR_H = 42;
 
 const HEAD_BOX = [16, 18, 300, 70] as const;
-const PICTURE_NOTE = "A picture over the real numbers, not to scale";
-const PICTURE_NOTE_SHORT = "Over the reals, not to scale";
+const PICTURE_NOTE = "Drawn with ordinary numbers, not to scale";
+const PICTURE_NOTE_SHORT = "Ordinary numbers, not to scale";
 
 /** x of the element with discrete log d: the multiplicative group unrolled. */
 const xOf = (d: number) => X0 + 6 + (d / 256) * (X1 - X0 - 12);
@@ -55,7 +55,7 @@ const yOf = (v: number) => AXIS_Y - 14 - v * 18;
 export function describeExtension(props: StarkDrawingProps): string {
   const lde = props.run?.prover?.lde;
   if (!lde) {
-    if (props.run) return "Not reached: the prover stopped at the trace, so nothing was extended.";
+    if (props.run) return "Not reached: the browser stopped at the trace, so nothing was extended.";
     const n = (props.live?.boxSide ?? 2) ** 4;
     return `Each trace column, ${n} values, is interpolated into one polynomial and evaluated at ${BLOWUP} times as many points of a coset that misses the trace domain. Drawn, not computed.`;
   }
@@ -69,28 +69,28 @@ function extensionHints(computed: boolean): HoodHint[] {
   return [
     {
       id: "h",
-      name: "Trace domain H",
+      name: "Trace points",
       text: "The points the trace rows sit on. A column's values at these points fix its curve.",
       links: ["curve"],
     },
     {
       id: "coset",
-      name: "Extension coset",
+      name: "Extended points",
       text: "The new points, shifted so that none of them is a trace point. Each column's curve is read and committed here.",
       links: ["curve", "values"],
     },
     {
       id: "curve",
       name: "Column polynomial",
-      text: "The one curve through column v's values on H. It is drawn with ordinary numbers as a picture, not to scale.",
+      text: "The one curve through column v's values at the trace points. It is drawn with ordinary numbers as a picture, not to scale.",
       links: ["h", "coset"],
     },
     {
       id: "values",
       name: computed ? "Values in the field" : "Extended values",
       text: computed
-        ? "The same curve read at the coset points, computed with toy parameters in a field of 257 elements. There the values look scattered."
-        : "The curve's values at the coset points. The stub computes none, so the bars are drawn, not computed.",
+        ? "The same curve read at the extended points, computed with toy parameters in a field of 257 numbers. There the values look scattered."
+        : "The curve's values at the extended points. The stub computes none, so the bars are drawn, not computed.",
       links: ["coset"],
     },
     ...(computed
@@ -98,7 +98,7 @@ function extensionHints(computed: boolean): HoodHint[] {
           {
             id: "row",
             name: "Extended row 0",
-            text: "Every column's value at the first coset point. This one row of the extension becomes one Merkle leaf.",
+            text: "Every column's value at the first extended point. This one row of the extension becomes one Merkle leaf.",
             links: ["salt"],
           },
           {
@@ -132,8 +132,8 @@ export function ExtensionDrawing(props: StarkDrawingProps) {
   // The legend: under the head when narrow; wide, at the right of the picture's
   // caption, which shortens when both do not fit on the line.
   const headSize = textAt(9.5, usePanelScale(HEAD_BOX));
-  const hText = run ? `H, ${n} points` : "H, the trace rows";
-  const cText = run ? `Coset, ${n * BLOWUP}` : `Coset, ${BLOWUP}×`;
+  const hText = run ? `Trace points, ${n}` : "Trace points";
+  const cText = run ? `Extended points, ${n * BLOWUP}` : `Extended points, ${BLOWUP}×`;
   const hW = textWidth(hText, headSize);
   const cW = textWidth(cText, headSize);
   const legendC = narrow ? X0 + 3 + 7 + hW + 14 + 2.4 : X1 - 7 - cW;
@@ -151,8 +151,8 @@ export function ExtensionDrawing(props: StarkDrawingProps) {
     <g>
       <Eyebrow x={X0} y={30}>
         {run && !narrow
-          ? `Low-degree extension · ${n} points to ${n * BLOWUP}, blowup ${BLOWUP}`
-          : `Low-degree extension · blowup ${BLOWUP}`}
+          ? `Low-degree extension · from ${n} points to ${n * BLOWUP}`
+          : `Low-degree extension · ${BLOWUP}× the points`}
       </Eyebrow>
       <Part tags={["curve"]}>
         <Label x={X0} y={48} size={9.5} className="fill-ink-faint">
@@ -242,7 +242,7 @@ export function ExtensionDrawing(props: StarkDrawingProps) {
   const caption = lde ? (
     <Part hint="values" shown={span(sample, 0, 0.1) > 0}>
       <Para x={X0} y={186} width={narrow ? 272 : X1 - X0} size={9.5} opacity={span(sample, 0, 0.1)}>
-        {`v at the ${LDE_SIZE} coset points, computed in F₂₅₇: in a finite field the values look scattered`}
+        {`v at the ${LDE_SIZE} extended points, computed in the toy field: there the values look scattered`}
       </Para>
     </Part>
   ) : null;
