@@ -45,7 +45,7 @@ import {
 /** Default limit of the repeating of one read, in milliseconds. */
 export const DEFAULT_READ_TIMEOUT_MS = 120_000;
 
-const FIRST_PAUSE_MS = 500;
+export const FIRST_PAUSE_MS = 500;
 /** The longest pause of the growing schedule (spec 7.2 "Failed reads"). */
 export const MAX_PAUSE_MS = 10_000;
 const MAX_ASKED_PAUSE_MS = 60_000;

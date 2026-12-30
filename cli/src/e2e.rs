@@ -111,6 +111,7 @@ struct Ctx<'a> {
     creator_path: PathBuf,
     cap: u64,
     asset: AssetArg,
+    genesis: String,
     state: Mutex<State>,
 }
 
@@ -186,6 +187,7 @@ pub fn run(run: &Run<'_>, a: args::E2e) -> Result<(), Fail> {
             .max_priority_fee
             .map_or(FEE_CAP, |c| c.min(FEE_CAP)),
         asset: a.asset,
+        genesis: genesis.clone(),
         state: Mutex::new(State::default()),
     };
     let mut layout = None;
@@ -197,6 +199,8 @@ pub fn run(run: &Run<'_>, a: args::E2e) -> Result<(), Fail> {
 /// Where the run keeps its files.
 struct Layout {
     dir: PathBuf,
+    /// What `--store` is given in the commands that finish the run: `store` is under it.
+    store_base: PathBuf,
     store: PathBuf,
     solution: PathBuf,
     solvers: Vec<Solver>,
@@ -713,10 +717,9 @@ impl Ctx<'_> {
             }
         }
         let dir = dir.ok_or_else(|| failed("every directory name of this run is taken"))?;
-        let store = dir.join("solutions");
+        // The same directory `--store <dir>` names in the commands that finish the run.
+        let store = commands::store_path(&dir, &self.genesis)?;
         let solution = dir.join("solution.txt");
-        // Made here, so that it is private too: the store would create it with the umask's mode.
-        create_private_dir(&store).map_err(failed)?;
         let mut solvers = Vec::new();
         for name in ["solver-a", "solver-b"] {
             let key = Keypair::new();
@@ -733,6 +736,7 @@ impl Ctx<'_> {
         sync_dir(&dir).map_err(failed)?;
         sync_dir(&parent).map_err(failed)?;
         Ok(Layout {
+            store_base: dir.clone(),
             dir,
             store,
             solution,
@@ -864,7 +868,7 @@ impl Ctx<'_> {
         let mut lines: Vec<String> = Vec::new();
         let url = self.endpoint.option();
         let cap = format!(" --max-priority-fee {FEE_CAP}");
-        let store = quote(&layout.store.display().to_string());
+        let store = quote(&layout.store_base.display().to_string());
         let creator = quote(&self.creator_path.display().to_string());
         let solution = quote(&layout.solution.display().to_string());
         // The directory is printed as `directory` already. Its path is repeated only when it holds

@@ -90,6 +90,17 @@ export interface CreateBountyOptions extends ActionOptions {
   readonly onRecorded?: (record: CreateRecorded) => void | Promise<void>;
 }
 
+/** Options of `commit`. */
+export interface CommitOptions extends ActionOptions {
+  /**
+   * Called before anything is signed, with where the solution would be kept.
+   * The commit waits for what it returns; a rejection ends it with
+   * "cancelled", with nothing signed or sent (spec 8 "Warnings"). The app
+   * asks the person when the answer is "memory".
+   */
+  readonly onStorage?: (storage: SolutionStorageKind) => void | Promise<void>;
+}
+
 /** The prize (spec 7.3): SOL or a mint, in base units per winner. */
 export type PrizeInput =
   | { readonly asset: "SOL"; readonly perWinner: bigint }
@@ -361,7 +372,12 @@ export interface ChainGateway {
    *   repeat-commit warning, or null when they saw no Committed Submission.
    *   When the Submission holds another commitment than both, nothing is
    *   stored or sent, and the commit is refused with "submission-changed".
-   *   Absent, no confirmation is checked (simulated actors, tests).
+   *   Absent, it counts as null: a Committed Submission with another
+   *   commitment refuses the commit. The simulation skips the whole guard
+   *   for a call with its testing option `unchecked`: nothing is checked
+   *   against an earlier Submission, and the commit is always sent, also for
+   *   the commitment already held. Every other call, and the simulated
+   *   solvers, go through it.
    *   On devnet the commitment is passed on to the SDK, which reads the
    *   Submission after any earlier commit has settled (spec 7.2).
    * - A repeat commit that is sent replaces the commitment and takes a later
@@ -375,7 +391,7 @@ export interface ChainGateway {
       readonly solution: Uint8Array;
       readonly replaces?: Uint8Array | null;
     },
-    options: ActionOptions,
+    options: CommitOptions,
   ): Promise<CommitResult>;
   /**
    * Sends `reveal`, with `claim_*` in the same transaction when seq < N

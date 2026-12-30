@@ -154,6 +154,11 @@ function CreatorStep({
               The refund is done. Paying the winners lets the bounty close.
             </p>
           )}
+          {asset.kind === "sol" ? null : (
+            <p className="text-ink-muted text-xs" data-pay-rent="">
+              You also pay the rent of a winner's token account if it does not exist yet.
+            </p>
+          )}
           <div role="status">
             {pay.state.status === "failed" ? <ErrorNotice error={pay.state.error} /> : null}
           </div>

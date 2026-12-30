@@ -71,7 +71,7 @@ export function SolverAction({
   /** The proof-mode control, for a "prove" action: `ProveAction`. */
   proof: ReactNode;
   boardProblem: string | null;
-  /** The repeat-commit warning while it asks for confirmation, else null. */
+  /** The repeat-commit warning, or the memory-only question, while one asks for confirmation, else null. */
   repeatWarning: ReactNode;
   /** Why actions cannot run on this network, or null. */
   unavailable: string | null;
@@ -188,7 +188,9 @@ export function SolverAction({
           <Note>
             {next.waitsFor === "reveal"
               ? status.solutionStored
-                ? "You committed. Come back when reveals open: this browser keeps your solution."
+                ? status.solutionStorage === "memory"
+                  ? "You committed. Come back when reveals open. Your solution is only in this page's memory: if you close or reload the page, it is lost."
+                  : "You committed. Come back when reveals open: this browser keeps your solution."
                 : "You committed. Come back when reveals open. This browser has no stored solution, so have it ready to type or paste."
               : "You hold a winner slot, but it can still be displaced until reveals end."}
           </Note>
@@ -367,10 +369,10 @@ export function SolverNotices({
         shownCommit.alreadyCommitted ? (
           <p className="text-ink-muted text-sm" data-already-committed="">
             This solution is already committed
-            {shownCommit.seq === null ? "" : `, as number ${shownCommit.seq}`}. Nothing was sent. It
-            is stored in this browser
-            {shownCommit.storage === "memory" ? ", in this tab's memory only," : ""} until you
-            reveal it.
+            {shownCommit.seq === null ? "" : `, as number ${shownCommit.seq}`}. Nothing was sent.{" "}
+            {shownCommit.storage === "memory"
+              ? "It is only in this page's memory. If you close or reload the page, it is lost."
+              : "It is stored in this browser until you reveal it."}
           </p>
         ) : (
           <p className="text-ink-muted text-sm" data-committed="">
@@ -378,7 +380,10 @@ export function SolverNotices({
             {shownCommit.seq === null
               ? ". Its commit number could not be read back yet"
               : ` as number ${shownCommit.seq}`}
-            . The solution is stored only in this browser until you reveal it.
+            .{" "}
+            {shownCommit.storage === "memory"
+              ? "Your solution is only in this page's memory. If you close or reload the page, it is lost."
+              : "The solution is stored only in this browser until you reveal it."}
           </p>
         )
       ) : null}

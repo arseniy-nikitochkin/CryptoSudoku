@@ -17,7 +17,6 @@ import {
 } from "@solana/kit";
 import { rpcConnection } from "@solana/kit-plugin-rpc";
 import { SUDOKU_BOUNTY_PROGRAM_ADDRESS } from "@sudoku-bounty/client";
-import { type BountyAccount, decodeBounty } from "./accounts.ts";
 import {
   type ActionResult,
   type ClaimInput,
@@ -33,10 +32,12 @@ import {
   type RecoverRentResult,
   type RevealInput,
   type RevealResult,
+  readBountyForReveal,
+  recoverChecks,
   recoverRent,
   reveal,
 } from "./actions.ts";
-import { type AssetDescription, readSnapshot } from "./assets.ts";
+import type { AssetDescription } from "./assets.ts";
 import { assertValidSolution } from "./board.ts";
 import { bytesEqual } from "./bytes.ts";
 import { readBounty, readClock, readSubmission } from "./chain.ts";
@@ -95,7 +96,10 @@ export interface SudokuBountyConfig {
   readonly scheduler?: Scheduler;
   /**
    * Where solutions are kept between commit and reveal. Default: browser
-   * storage where `localStorage` exists, else memory (lost when the process ends).
+   * storage where `localStorage` exists, else memory (lost when the process ends). One store must
+   * hold the solutions of one cluster only: the default browser store is the same one for every
+   * cluster, so with more than one cluster pass each client its own
+   * `createBrowserSolutionStore({ prefix })`, with prefixes that do not begin with one another.
    */
   readonly store?: SolutionStore;
   /** Milliseconds between status polls. Default 1,000. */
@@ -159,6 +163,8 @@ export interface SudokuBountyApi {
   /**
    * Deletes stored solutions that spec 8 allows deleting, judged on one finalized read of the
    * clock, the Bounty and the Submission answered at or after the entry's `created_slot`.
+   * One store must hold the solutions of one cluster only: a bounty of another cluster does not
+   * exist on the one the client is connected to, so its entries would be deleted.
    */
   pruneSolutions(
     filter?: { bounty?: Address; solver?: Address },
@@ -249,7 +255,7 @@ function buildInstructionApi(root: SdkContext): SudokuBountyInstructions {
     async reveal(input) {
       const ctx = fresh();
       const { payer, identity } = ctx.signers();
-      const bounty = await readBounty(ctx, input.bounty, "finalized");
+      const bounty = await readBountyForReveal(ctx, input.bounty, false, undefined);
       const clock = await readClock(ctx, "finalized");
       const opensAt = bounty.commitDeadline + REVEAL_GAP;
       if (clock.now < opensAt || clock.now >= bounty.revealDeadline) {
@@ -298,19 +304,7 @@ function buildInstructionApi(root: SdkContext): SudokuBountyInstructions {
     async recoverRent(input) {
       const ctx = fresh();
       const { identity } = ctx.signers();
-      const { submission } = await readSubmission(ctx, input.bounty, identity.address, "confirmed");
-      if (submission === null) {
-        throw new InvalidStateError("no-submission", "This solver has no submission here.", null);
-      }
-      const decoded = decodeBounty(
-        input.bounty,
-        await readSnapshot(ctx.transport, input.bounty, "confirmed"),
-        ctx.program,
-      );
-      // Only a truly absent Bounty is absent (spec 5.3, 7.2); any other account is the typed error.
-      let bounty: BountyAccount | null = null;
-      if (decoded.ok) bounty = decoded.account;
-      else if (decoded.error.reason !== "not-found") throw decoded.error;
+      const { submission, bounty } = await recoverChecks(ctx, input.bounty, identity.address);
       return buildCloseSubmission(ctx, identity, submission, bounty?.boxSide ?? 2);
     },
   };

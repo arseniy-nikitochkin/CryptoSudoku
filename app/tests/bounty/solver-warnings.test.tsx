@@ -108,14 +108,19 @@ describe("the warnings under 'Worth knowing'", () => {
     expect(warning("solution-mismatch")).toBeNull();
   });
 
-  it("the browser refused storage: held in this tab's memory only, and closing or reloading loses it", async () => {
+  it("the browser refused storage: held in this page's memory only, and closing or reloading the page loses it", async () => {
     storage.refuse = true;
     const { view } = await committedBounty();
     render(<BountyScreen view={view} />);
     await waitFor(() => expect(warning("solution-memory-only")).not.toBeNull());
-    expect(warning("solution-memory-only")?.textContent).toMatch(
-      /held only in this tab\. Closing or reloading the tab loses it/,
-    );
+    // Spec 8: "kept only in this page's memory, and closing or reloading the page loses it".
+    const said = warning("solution-memory-only")?.textContent ?? "";
+    expect(said).toMatch(/only in this page/);
+    expect(said).toMatch(/Closing or reloading the page loses it/);
+    expect(said).not.toMatch(/\btab\b/);
+    // A solution in memory is not also "stored in this browser".
+    expect(warning("solution-stored-locally")).toBeNull();
+    expect(document.body.textContent).not.toMatch(/stored only in this browser/i);
   });
 
   it("no stored solution matches the commitment on-chain: the mismatch warning, and no 'stored' warning", async () => {

@@ -28,6 +28,7 @@ use sudoku_bounty_sdk::{
     LatestBlockhash, Read, ReadError, ReadFailure, ReadOptions, Scheduler, SendError, SendOptions,
     SignatureStatus, SignatureStatuses, TransactionFailure, Transport, PROGRAM_ID,
 };
+use sudoku_bounty_sdk::{Request, Waited};
 
 pub const NOW: i64 = 1_700_000_000;
 pub const SLOT: u64 = 1_000;
@@ -466,6 +467,18 @@ pub struct Chain {
     gate: Mutex<Option<Gate>>,
     forward_lock: Mutex<()>,
     pub reads_down: AtomicBool,
+    /// Reads also fail while the chain's unix time is below this (0: no such limit).
+    pub reads_down_until: std::sync::atomic::AtomicI64,
+    /// The next this many account reads that ask for `hang_for` (any read when it is `None`)
+    /// never answer, until `release_hung` is set or a minute of real time has passed.
+    pub hang_next: std::sync::atomic::AtomicU32,
+    pub hang_for: Mutex<Option<Address>>,
+    pub release_hung: AtomicBool,
+    /// Reads that are hanging now.
+    pub hung_now: Arc<std::sync::atomic::AtomicU32>,
+    /// Hanging reads whose wait has not timed out yet: a scheduler gives its wait the time out
+    /// of one of them, once.
+    pub unclaimed: Arc<std::sync::atomic::AtomicU32>,
     pub statuses_down: AtomicBool,
     first_send_fault: Mutex<Option<Refusal>>,
     processed_only: Mutex<Vec<Signature>>,
@@ -526,6 +539,51 @@ fn slot_now(svm: &LiteSVM) -> u64 {
 }
 
 impl Chain {
+    /// Blocks a read that is to hang: a node that never answers.
+    fn maybe_hang(&self, addresses: &[Address]) {
+        let wanted = *lock(&self.hang_for);
+        if wanted.is_some_and(|w| !addresses.contains(&w)) {
+            return;
+        }
+        let mut left = self.hang_next.load(Ordering::SeqCst);
+        loop {
+            if left == 0 {
+                return;
+            }
+            match self.hang_next.compare_exchange(
+                left,
+                left - 1,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => break,
+                Err(now) => left = now,
+            }
+        }
+        self.hung_now.fetch_add(1, Ordering::SeqCst);
+        self.unclaimed.fetch_add(1, Ordering::SeqCst);
+        let start = std::time::Instant::now();
+        while !self.release_hung.load(Ordering::SeqCst)
+            && start.elapsed() < std::time::Duration::from_secs(60)
+        {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        self.hung_now.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    /// Whether reads fail now: `reads_down` is set, or the clock has not reached `reads_down_until`.
+    fn reads_are_down(&self) -> bool {
+        if self.reads_down.load(Ordering::SeqCst) {
+            return true;
+        }
+        let until = self.reads_down_until.load(Ordering::SeqCst);
+        until != 0
+            && lock(&self.svm)
+                .get_sysvar::<solana_clock::Clock>()
+                .unix_timestamp
+                < until
+    }
+
     fn down(&self, _what: &str) -> ReadError {
         ReadError::new(
             ReadFailure::Unavailable,
@@ -588,6 +646,12 @@ impl Chain {
             gate: Mutex::default(),
             forward_lock: Mutex::default(),
             reads_down: AtomicBool::new(false),
+            reads_down_until: std::sync::atomic::AtomicI64::new(0),
+            hang_next: std::sync::atomic::AtomicU32::new(0),
+            hang_for: Mutex::new(None),
+            release_hung: AtomicBool::new(false),
+            hung_now: Arc::default(),
+            unclaimed: Arc::default(),
             statuses_down: AtomicBool::new(false),
             first_send_fault: Mutex::default(),
             processed_only: Mutex::default(),
@@ -727,8 +791,9 @@ impl Transport for Chain {
         addresses: &[Address],
         options: ReadOptions,
     ) -> Result<Read<Vec<Option<AccountSnapshot>>>, ReadError> {
+        self.maybe_hang(addresses);
         let mut answer = (|| {
-            if self.reads_down.load(Ordering::SeqCst) {
+            if self.reads_are_down() {
                 return Err(self.down("accounts"));
             }
             if self.wrong_accounts.load(Ordering::SeqCst) {
@@ -798,14 +863,14 @@ impl Transport for Chain {
         filters: &[AccountFilter],
         options: ReadOptions,
     ) -> Result<Read<Vec<AccountSnapshot>>, ReadError> {
-        if self.reads_down.load(Ordering::SeqCst) {
+        if self.reads_are_down() {
             return Err(self.down("program accounts"));
         }
         self.inner.get_program_accounts(program, filters, options)
     }
 
     fn get_latest_blockhash(&self, commitment: Commitment) -> Result<LatestBlockhash, ReadError> {
-        if self.reads_down.load(Ordering::SeqCst) {
+        if self.reads_are_down() {
             return Err(self.down("blockhash"));
         }
         self.hinted("blockhash")?;
@@ -819,7 +884,7 @@ impl Transport for Chain {
     }
 
     fn get_finalized_block(&self) -> Result<FinalizedBlock, ReadError> {
-        if self.reads_down.load(Ordering::SeqCst) {
+        if self.reads_are_down() {
             return Err(self.down("finalized block"));
         }
         if let Some((block, _)) = *lock(&self.frozen) {
@@ -948,7 +1013,7 @@ impl Transport for Chain {
         &self,
         signatures: &[Signature],
     ) -> Result<SignatureStatuses, ReadError> {
-        if self.reads_down.load(Ordering::SeqCst) || self.statuses_down.load(Ordering::SeqCst) {
+        if self.reads_are_down() || self.statuses_down.load(Ordering::SeqCst) {
             return Err(self.down("signature statuses"));
         }
         self.hinted("statuses")?;
@@ -990,7 +1055,7 @@ impl Transport for Chain {
     }
 
     fn get_recent_prioritization_fees(&self, accounts: &[Address]) -> Result<Vec<u64>, ReadError> {
-        if self.reads_down.load(Ordering::SeqCst) {
+        if self.reads_are_down() {
             return Err(self.down("fees"));
         }
         let fees = lock(&self.recent_fees).clone();
@@ -1008,6 +1073,23 @@ pub struct ClockScheduler {
     svm: Arc<Mutex<LiteSVM>>,
     inner: LiteSvmScheduler,
     sleeps: AtomicU64,
+    /// The chain's count of reads that hang: a wait for a request while one does is a wait for
+    /// a request that never answers.
+    pub hung: Mutex<Option<Arc<std::sync::atomic::AtomicU32>>>,
+    /// The simulated time that waits for hanging requests have used.
+    pub lost_waiting: AtomicU64,
+}
+
+/// Takes one off a counter that is above zero; false when it is zero.
+fn take_one(counter: &std::sync::atomic::AtomicU32) -> bool {
+    let mut left = counter.load(Ordering::SeqCst);
+    while left > 0 {
+        match counter.compare_exchange(left, left - 1, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => return true,
+            Err(now) => left = now,
+        }
+    }
+    false
 }
 
 const MAX_SLEEPS: u64 = 20_000;
@@ -1018,6 +1100,8 @@ impl ClockScheduler {
             inner: LiteSvmScheduler::new(svm.clone()),
             svm,
             sleeps: AtomicU64::new(0),
+            hung: Mutex::new(None),
+            lost_waiting: AtomicU64::new(0),
         }
     }
     pub fn sleeps(&self) -> u64 {
@@ -1026,6 +1110,31 @@ impl ClockScheduler {
 }
 
 impl Scheduler for ClockScheduler {
+    /// A request that answers is waited for as it is. One that hangs times out after `limit` on
+    /// the simulated clock, which moves by `limit` as in `sleep`.
+    fn wait(&self, request: &Request, limit: Duration, abort: &AbortSignal) -> Waited {
+        let begun = std::time::Instant::now();
+        loop {
+            match request.wait(Duration::from_millis(20), abort) {
+                Waited::TimedOut => {}
+                done => return done,
+            }
+            let hanging = lock(&self.hung).as_ref().is_some_and(|n| take_one(n));
+            if hanging {
+                let mut svm = lock(&self.svm);
+                let mut clock = svm.get_sysvar::<solana_clock::Clock>();
+                clock.unix_timestamp += i64::try_from(limit.as_secs().max(1)).unwrap_or(i64::MAX);
+                svm.set_sysvar(&clock);
+                self.lost_waiting
+                    .fetch_add(limit.as_secs().max(1), Ordering::SeqCst);
+                return Waited::TimedOut;
+            }
+            if begun.elapsed() >= limit {
+                return Waited::TimedOut;
+            }
+        }
+    }
+
     fn sleep(&self, duration: Duration, abort: &AbortSignal) -> Result<(), Aborted> {
         if self.sleeps.fetch_add(1, Ordering::SeqCst) >= MAX_SLEEPS {
             return Err(Aborted);
@@ -1371,6 +1480,7 @@ impl Fx {
         let svm = Arc::new(Mutex::new(svm));
         let chain = Arc::new(Chain::new(svm.clone()));
         let sched = Arc::new(ClockScheduler::new(svm.clone()));
+        *lock(&sched.hung) = Some(chain.unclaimed.clone());
         let home = tmp.join("home");
         std::fs::create_dir_all(&home).unwrap();
         let host = TestHost {

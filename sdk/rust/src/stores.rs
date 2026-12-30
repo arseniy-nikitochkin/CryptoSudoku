@@ -9,7 +9,6 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use serde_json::Value;
@@ -124,12 +123,13 @@ impl MemorySolutionStore {
 /// A store of one JSON file per entry in a directory, which is created when needed. The files
 /// are those of the TypeScript SDK's file store, so either SDK can read what the other wrote.
 ///
-/// They contain the solutions in the clear: protect the directory. A write reaches the disk
-/// whole or not at all. An entry is never written over another one, and a file that is not an
-/// entry is moved aside, never deleted. Saves and updates run one after another within a
-/// process, across all stores, so one of several saves of an identity creates the entry and the
-/// others find it. Without hard links the entry's file is visible to other processes while it is
-/// written, so a file that is not an entry is read again for up to half a second before it is
+/// They contain the solutions in the clear: protect the directory. The directories the store
+/// creates have mode 0700, and one store must hold the solutions of one cluster only. A write
+/// reaches the disk whole or not at all. An entry is never written over another one, and a file
+/// that is not an entry is moved aside, never deleted. Saves and updates run one after another
+/// within a process, across all stores, so one of several saves of an identity creates the entry
+/// and the others find it. Without hard links the entry's file is visible to other processes while
+/// it is written, so a file that is not an entry is read again for up to half a second before it is
 /// moved aside. Of two processes that update the same entry at the same time, one update can be
 /// lost. An operation that never ends (a network mount that hangs) holds up the other saves and
 /// updates of the process.
@@ -337,20 +337,44 @@ fn store_error(operation: StoreOperation, error: &io::Error) -> StoreError {
     }
 }
 
-/// A name no other write of this process or another one is likely to pick.
-fn unique(target: &Path, tag: &str) -> PathBuf {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let mut random = [0u8; 4];
-    // Without randomness the process id and the counter still keep the names of one process apart.
-    let _ = getrandom::fill(&mut random);
+/// Creates `directory` and the parents that are missing, each readable and writable by its owner
+/// only, whatever the umask is. A directory that is there already is not changed. Platforms
+/// without modes get the plain `create_dir_all`.
+fn create_private_dirs(directory: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let mut missing: Vec<&Path> = directory
+            .ancestors()
+            .take_while(|path| !path.as_os_str().is_empty() && !path.exists())
+            .collect();
+        missing.reverse();
+        for path in missing {
+            match fs::DirBuilder::new().mode(0o700).create(path) {
+                // The mode given above is cut by the umask; this one is not.
+                Ok(()) => fs::set_permissions(path, fs::Permissions::from_mode(0o700))?,
+                // Made by another process in the meantime: not ours to change.
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists && path.is_dir() => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir_all(directory)
+    }
+}
+
+/// A name nobody can guess, so that a link placed there by another user is not followed: 12
+/// random bytes. A system without randomness is an error of the write, never a name without them.
+fn unique(target: &Path, tag: &str) -> io::Result<PathBuf> {
+    let mut random = [0u8; 12];
+    getrandom::fill(&mut random)
+        .map_err(|_| io::Error::other("the system has no source of randomness"))?;
     let mut name = target.as_os_str().to_owned();
-    name.push(format!(
-        ".{tag}-{}-{}-{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed),
-        hex(&random)
-    ));
-    PathBuf::from(name)
+    name.push(format!(".{tag}-{}-{}", std::process::id(), hex(&random)));
+    Ok(PathBuf::from(name))
 }
 
 /// Writes `text` to a new file and forces it to disk, so that what is renamed or linked into place
@@ -424,7 +448,18 @@ impl FileSolutionStore {
         let target = self.path(&entry.id);
         // A name of its own: two writers of one entry never share a temporary file, and a
         // leftover one has no `.json` extension, so it is never read as an entry.
-        let temporary = unique(&target, "tmp");
+        let temporary = unique(&target, "tmp")?;
+        self.replace_via(&target, &temporary, entry)
+    }
+
+    /// [`replace`](Self::replace) with the temporary file's name chosen by the caller.
+    fn replace_via(
+        &self,
+        target: &Path,
+        temporary: &Path,
+        entry: &StoredSolution,
+    ) -> io::Result<()> {
+        let (target, temporary) = (target.to_path_buf(), temporary.to_path_buf());
         if let Err(error) = write_durably(&temporary, &serialize(entry), true) {
             let _ = fs::remove_file(&temporary);
             return Err(error);
@@ -438,7 +473,12 @@ impl FileSolutionStore {
 
     /// Links a whole new file to `target`; `false` when the name is taken.
     fn create(target: &Path, text: &str) -> io::Result<bool> {
-        let temporary = unique(target, "new");
+        Self::create_via(target, text, &unique(target, "new")?)
+    }
+
+    /// [`create`](Self::create) with the temporary file's name chosen by the caller.
+    fn create_via(target: &Path, text: &str, temporary: &Path) -> io::Result<bool> {
+        let temporary = temporary.to_path_buf();
         if let Err(error) = write_durably(&temporary, text, true) {
             let _ = fs::remove_file(&temporary);
             return Err(error);
@@ -467,7 +507,7 @@ impl FileSolutionStore {
         // One save at a time in this process, for every store: a file that another save of this
         // process is still writing is then never taken for a damaged one.
         let _saving = lock(&TURN);
-        fs::create_dir_all(&self.directory)?;
+        create_private_dirs(&self.directory)?;
         let target = self.path(&entry.id);
         let text = serialize(entry);
         'attempts: for _ in 0..3 {
@@ -491,7 +531,7 @@ impl FileSolutionStore {
                 }
             }
             // The name is taken by a file that is not an entry: keep its bytes, make room.
-            match fs::rename(&target, unique(&target, "unreadable")) {
+            match fs::rename(&target, unique(&target, "unreadable")?) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error),
@@ -582,3 +622,7 @@ impl SolutionStore for FileSolutionStore {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/stores.rs"]
+mod tests;

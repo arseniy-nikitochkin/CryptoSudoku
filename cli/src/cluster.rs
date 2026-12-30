@@ -80,6 +80,12 @@ impl Endpoint {
     pub fn scrub(&self, text: &str) -> String {
         scrub_secrets(text, &self.secrets(), &self.shown)
     }
+
+    /// [`scrub`](Self::scrub) for text from a node or an SDK error, on one line: a line break in
+    /// it must not start a line of its own, where it could pass for a line of the CLI's.
+    pub fn scrub_line(&self, text: &str) -> String {
+        self.scrub(text).replace(['\r', '\n'], " ")
+    }
 }
 
 /// Replaces each of `secrets`, longest first, with `shown`.

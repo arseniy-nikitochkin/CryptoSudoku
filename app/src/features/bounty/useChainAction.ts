@@ -3,6 +3,7 @@ import { ChainError } from "../../chain/errors.ts";
 import type { ActionOptions, ChainGateway } from "../../chain/gateway.ts";
 import type { Signer } from "../../chain/types.ts";
 import { activityDock } from "../../layout/activityDock.ts";
+import { beginAction } from "../../lib/runningActions.ts";
 import { getNetwork, loadGateway } from "../wallet/gateway.ts";
 import { useSigner } from "../wallet/signer.ts";
 import { NoSignerError } from "./errors.ts";
@@ -70,6 +71,8 @@ export function useChainAction<A extends unknown[], R>(
       return undefined;
     }
     busy.current = signer.address;
+    // Counted until the run settles, also when the screen that started it is gone.
+    const endAction = beginAction();
     // The action belongs to the network it was pressed on.
     const network = getNetwork();
     setState({ status: "running" });
@@ -96,6 +99,7 @@ export function useChainAction<A extends unknown[], R>(
       return undefined;
     } finally {
       busy.current = null;
+      endAction();
     }
   };
 

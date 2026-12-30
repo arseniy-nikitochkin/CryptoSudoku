@@ -16,6 +16,7 @@ import type {
   SubmissionAccount as SdkSubmission,
 } from "@sudoku-bounty/sdk";
 import { shortAddress } from "../addresses.ts";
+import { sameBoard } from "../same-board.ts";
 import { bountyWarnings, nextPhaseOf, solverWarnings } from "../status.ts";
 import type {
   Asset,
@@ -91,16 +92,14 @@ export function statusClock(status: SdkStatus, base: ChainClock, observedAt: num
   };
 }
 
-/** Other open bounties with the same board that still take commits (spec 8 warnings). */
+/** Other open bounties with the same board (one contains the other's filled cells) that still take commits (spec 8 warnings). */
 export function sameBoardInCommit(account: SdkBounty, listing: readonly SdkStatus[]): Address[] {
   return listing
     .filter(
       (other) =>
         other.bounty !== account.address &&
         other.phase === "commit" &&
-        other.account.boxSide === account.boxSide &&
-        other.account.cells.length === account.cells.length &&
-        other.account.cells.every((cell, i) => cell === account.cells[i]),
+        sameBoard(account, other.account),
     )
     .map((other) => other.bounty);
 }

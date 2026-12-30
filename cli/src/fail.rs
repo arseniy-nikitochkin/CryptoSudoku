@@ -49,7 +49,7 @@ pub fn failed(text: impl Into<String>) -> Fail {
 fn unknown_text(unknown: &OutcomeUnknown, endpoint: &Endpoint) -> String {
     let mut text = format!(
         "the outcome is unknown: {}\n",
-        endpoint.scrub(&unknown.cause.to_string())
+        endpoint.scrub_line(&unknown.cause.to_string())
     );
     text.push_str("A transaction this command signed may still land. Its signatures:\n");
     for attempt in &unknown.attempts {
@@ -86,12 +86,12 @@ pub fn from_sdk(error: &Error, endpoint: &Endpoint) -> Fail {
         Error::InvalidInput { field, message }
             if matches!(*field, "winners" | "prize") && message != "not a token" =>
         {
-            usage(endpoint.scrub(&error.to_string()))
+            usage(endpoint.scrub_line(&error.to_string()))
         }
-        Error::InvalidInput { .. } => failed(endpoint.scrub(&error.to_string())),
-        Error::InvalidSchedule(_) => usage(endpoint.scrub(&error.to_string())),
+        Error::InvalidInput { .. } => failed(endpoint.scrub_line(&error.to_string())),
+        Error::InvalidSchedule(_) => usage(endpoint.scrub_line(&error.to_string())),
         Error::Aborted => failed("the call was aborted"),
-        Error::Network { .. } => failed(endpoint.scrub(&error.to_string())),
+        Error::Network { .. } => failed(endpoint.scrub_line(&error.to_string())),
         Error::TransactionFailed(failure) => {
             let stage = match failure.stage {
                 FailureStage::Simulation => "the simulation failed, nothing was sent to the chain",
@@ -100,7 +100,7 @@ pub fn from_sdk(error: &Error, endpoint: &Endpoint) -> Fail {
             };
             failed(format!(
                 "{}\n{stage}\nsignature: {}",
-                endpoint.scrub(&failure.message),
+                endpoint.scrub_line(&failure.message),
                 failure.signature
             ))
         }
@@ -133,6 +133,6 @@ pub fn from_sdk(error: &Error, endpoint: &Endpoint) -> Fail {
             "{}; wait for it, then run the command again",
             error
         )),
-        other => failed(endpoint.scrub(&other.to_string())),
+        other => failed(endpoint.scrub_line(&other.to_string())),
     }
 }

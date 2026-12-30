@@ -143,10 +143,18 @@ reads. `wait_for_finalization: true` makes the action wait itself. `ClientBuilde
 
 The store holds the solution between commit and reveal. `MemorySolutionStore` is the default, lost
 when the process ends. `FileSolutionStore::new(directory)` writes one JSON file per entry, mode
-0600, with the same names and fields as the TypeScript SDK's file store, so a solution committed
-through one SDK can be revealed through the other. A store that refuses the solution stops the
-commit, unless `allow_memory_only` is set. `prune_solutions` deletes entries only when finalized
-state shows they are no longer needed. `Debug` and error text never show a solution.
+0600, in directories it creates with mode 0700, with the same names and fields as the TypeScript
+SDK's file store, so a solution committed through one SDK can be revealed through the other. A
+store that refuses the solution stops the commit, unless `allow_memory_only` is set.
+`prune_solutions` deletes entries only when finalized state shows they are no longer needed.
+
+Give each cluster a store of its own, because the SDK does not check it: a bounty of another
+cluster does not exist on the one the client is connected to, so `prune_solutions` would delete
+its entries. A stored solution is used only when it gives the Submission's commitment. `Debug` and
+error text never show a solution.
+
+The RPC endpoint is trusted (spec 14.1): one that lies about the clock or the bounty can have a
+solution revealed while commits are open. Use an endpoint you trust.
 
 ## Errors
 
