@@ -109,5 +109,5 @@ Every remaining survivor is a check that another check of the same instruction r
 
 ### Not tested in the program
 
-- Row 3 (SDK clock), row 20 (per-account compute cap), row 23 (upgrade authority), and the client side of rows 17 and 21 are outside what the test runtimes model.
+- Row 3 (SDK clock), row 20 (per-account compute cap), row 23 (upgrade authority), and the client side of rows 17 and 21 are outside what the test runtimes model. Rows 29 to 32 concern clients only: 29 and 30 are covered by the app's tests and the review of CI, 31 by the tests of both SDKs, and 32 is accepted (spec 14.1).
 - The bump seed stored at creation is exercised by the success paths; a stored bump that differs from the canonical one cannot be produced by any instruction.

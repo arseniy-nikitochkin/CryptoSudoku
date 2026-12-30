@@ -3,7 +3,8 @@
  * Browser bundles never import this module.
  */
 
-import { link, mkdir, open, readdir, readFile, rename, unlink } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { chmod, link, mkdir, open, readdir, readFile, rename, unlink } from "node:fs/promises";
 import type { Signature } from "@solana/kit";
 import { type SignedAttempt, SolutionStoreError } from "./errors.ts";
 import {
@@ -37,7 +38,7 @@ const sleep = (milliseconds: number) =>
  * Writes `text` to `temporary` and forces it to disk, so that what is renamed or linked into place
  * is whole: a crash leaves the old file or the new one, never half of one.
  */
-async function writeDurably(temporary: string, text: string, flags = "w"): Promise<void> {
+async function writeDurably(temporary: string, text: string, flags = "wx"): Promise<void> {
   const handle = await open(temporary, flags, 0o600);
   try {
     await handle.writeFile(text, "utf8");
@@ -45,6 +46,31 @@ async function writeDurably(temporary: string, text: string, flags = "w"): Promi
   } finally {
     await handle.close();
   }
+}
+
+/**
+ * Creates `directory` and the parents that are missing, each with mode 0700 whatever the umask is.
+ * A directory that exists already is not changed. Platforms without modes (Windows) are left alone.
+ */
+async function makeDirectories(directory: string): Promise<void> {
+  if (process.platform === "win32") {
+    await mkdir(directory, { recursive: true });
+    return;
+  }
+  try {
+    await mkdir(directory, { mode: 0o700 });
+  } catch (error) {
+    if (isCode(error, "EEXIST")) return;
+    const cut = directory.lastIndexOf("/");
+    if (!isCode(error, "ENOENT") || cut <= 0) throw error;
+    // The parent is missing: make it first, then this one. One level at a time, because a
+    // directory made with a mode the umask cut could not hold the next one.
+    await makeDirectories(directory.slice(0, cut));
+    await makeDirectories(directory);
+    return;
+  }
+  // The umask can only remove bits from the mode given to `mkdir`: set it again.
+  await chmod(directory, 0o700);
 }
 
 /**
@@ -64,13 +90,16 @@ async function writeDurably(temporary: string, text: string, flags = "w"): Promi
  * never ends (a network mount that hangs) holds up the other saves and updates of the process.
  * Entries contain the plaintext solution: protect the directory.
  *
+ * The directories it creates have mode 0700, whatever the umask is; one that exists is not
+ * changed. One store must hold the solutions of one cluster only.
+ *
  * @param directory Where the files go.
  */
 export function createFileSolutionStore(directory: string): SolutionStore {
   const path = (identity: SolutionIdentity) => `${directory}/${identityKey(identity)}.json`;
-  let counter = 0;
+  // Random bytes, so that a name cannot be guessed and planted as a link by another user.
   const unique = (target: string, tag: string) =>
-    `${target}.${tag}-${process.pid}-${Date.now()}-${counter++}`;
+    `${target}.${tag}-${process.pid}-${randomBytes(12).toString("hex")}`;
   const wrap = <T>(
     operation: SolutionStoreError["operation"],
     action: () => Promise<T>,
@@ -133,7 +162,7 @@ export function createFileSolutionStore(directory: string): SolutionStore {
     put: (entry) =>
       wrap("write", () =>
         inTurn(async () => {
-          await mkdir(directory, { recursive: true });
+          await makeDirectories(directory);
           const target = path(entry);
           const text = serializeEntry(entry);
           attempts: for (let attempt = 0; attempt < 3; attempt++) {

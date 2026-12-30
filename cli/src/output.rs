@@ -25,9 +25,34 @@ pub struct Out {
     signed: Arc<AtomicBool>,
 }
 
+/// The text with every control character replaced by a visible stand-in, so that a text from
+/// outside, such as a node's error message, cannot move the cursor, change what is on the screen
+/// or reach the clipboard: C0 characters by their control picture (U+2400 and after), DEL by
+/// U+2421, and C1 characters by U+FFFD. The same stand-in replaces the characters that set the
+/// direction of text and the Unicode line and paragraph separators. A tab stays; the line end
+/// stays when `keep_line_ends` is set and is a space otherwise.
+fn clean(text: &str, keep_line_ends: bool) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\t' => c,
+            '\n' if keep_line_ends => c,
+            '\r' | '\n' => ' ',
+            '\u{0}'..='\u{1f}' => char::from_u32(0x2400 + u32::from(c)).unwrap_or('\u{fffd}'),
+            '\u{7f}' => '\u{2421}',
+            '\u{80}'..='\u{9f}'
+            | '\u{61c}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}' => '\u{fffd}',
+            _ => c,
+        })
+        .collect()
+}
+
 /// The text of a line: one line, whatever was put in.
 fn single_line(text: &str) -> String {
-    text.replace(['\r', '\n'], " ")
+    clean(text, false)
 }
 
 impl Out {
@@ -57,7 +82,7 @@ impl Out {
 
     /// Text for the standard output as it is: help and the version.
     pub fn text(&self, text: &str) {
-        let mut text = text.to_owned();
+        let mut text = clean(text, true);
         if !text.ends_with('\n') {
             text.push('\n');
         }

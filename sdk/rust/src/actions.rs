@@ -30,7 +30,7 @@ use crate::instructions::{
 use crate::landing::{land, report, Actor, Hooks, Prepared, Spec};
 use crate::progress::{Action, Outcome, Progress, TransactionLabel};
 use crate::reads::find_stored_solution;
-use crate::retry::Call;
+use crate::retry::{Call, FIRST_PAUSE, MAX_PAUSE};
 use crate::schedule::REVEAL_GAP;
 use crate::stores::{SolutionId, SolutionStore, StoredSolution};
 use crate::transport::Commitment;
@@ -700,6 +700,52 @@ pub(crate) fn reveal(
     finish(options, Action::Reveal, result, |r| r.transaction.as_ref())
 }
 
+/// The Bounty at finalized commitment, for a reveal (spec 7.2 "Chain time, not local time"). One
+/// that is absent at finalized and present at confirmed was created moments ago, so reveals cannot
+/// be open: a reveal that waits reads again, with the usual growing pauses, for as long as failed
+/// reads are repeated or until it is aborted, and fails with `RevealNotOpen` when the Bounty is
+/// still not finalized then, as one that does not wait does at once. Nothing is decided from the
+/// confirmed read but that.
+fn read_bounty_finalized_for_reveal(
+    call: &Call,
+    bounty_address: &Address,
+    wait_for_opening: bool,
+) -> Result<BountyAccount> {
+    let limit = call.env.read_timeout;
+    let mut pause = FIRST_PAUSE;
+    let mut waited = Duration::ZERO;
+    loop {
+        let read = call.accounts(&[*bounty_address], Commitment::Finalized, None)?;
+        let absent =
+            match decode_bounty(bounty_address, read.value.first().and_then(Option::as_ref)) {
+                Ok(bounty) => return Ok(bounty),
+                Err(refused) if is_absent(&refused) => refused,
+                Err(refused) => return Err(refused.into()),
+            };
+        let confirmed = call.accounts(&[*bounty_address], Commitment::Confirmed, None)?;
+        let Ok(created) = decode_bounty(
+            bounty_address,
+            confirmed.value.first().and_then(Option::as_ref),
+        ) else {
+            return Err(absent.into());
+        };
+        if !wait_for_opening || waited >= limit {
+            let clock = call.clock(Commitment::Finalized)?;
+            return Err(wrong_phase(
+                ProgramError::RevealNotOpen,
+                "Reveals are not open yet: the bounty was created moments ago and is not finalized.",
+                clock.now,
+                Some(created.commit_deadline.saturating_add(REVEAL_GAP)),
+                None,
+            ));
+        }
+        let step = pause.min(limit - waited);
+        call.sleep(step)?;
+        waited += step;
+        pause = pause.saturating_mul(2).min(MAX_PAUSE);
+    }
+}
+
 /// The gate: nothing containing the solution is built, simulated or sent until the Clock sysvar,
 /// read at finalized commitment, is at or past `commit_deadline + REVEAL_GAP` (spec 6, row 3).
 /// Returns the Bounty as read after the wait, the call to go on with, and whether it waited.
@@ -712,7 +758,7 @@ fn reveal_gate(
     // time. After that, reads that fail are repeated until the reveal deadline by the last clock
     // read plus the time since, or until an abort: a reveal that is only waiting for its time goes
     // on.
-    let mut bounty = read_bounty(call, bounty_address, Commitment::Finalized, None)?;
+    let mut bounty = read_bounty_finalized_for_reveal(call, bounty_address, wait_for_opening)?;
     let mut waiting = call.clone();
     let mut waited = false;
     let gate_clock = loop {
@@ -762,6 +808,7 @@ fn solution_for(
     input: &Reveal<'_>,
     solver: &Address,
     submission: &SubmissionAccount,
+    cells: usize,
 ) -> Result<Vec<u8>> {
     match input.solution {
         Some(given) => {
@@ -770,7 +817,7 @@ fn solution_for(
             }
             Ok(given.to_vec())
         }
-        None => find_stored_solution(shared, submission)?
+        None => find_stored_solution(shared, submission, cells)?
             .map(|(entry, _)| entry.solution)
             .ok_or(Error::SolutionNotFound {
                 commitment: submission.commitment,
@@ -814,7 +861,13 @@ fn run_reveal(
     let finalized_verified = submission.state == SubmissionState::Verified;
     let mut solution = Vec::new();
     if !finalized_verified {
-        solution = solution_for(shared, input, &solver, &submission)?;
+        solution = solution_for(
+            shared,
+            input,
+            &solver,
+            &submission,
+            bounty.board.cells().len(),
+        )?;
         bounty.board.check_solution(&solution)?;
         if !can_still_win(&bounty, submission.seq) {
             return Err(invalid_state(
@@ -1415,7 +1468,13 @@ pub(crate) fn built_reveal(shared: &Shared, input: &Reveal<'_>) -> Result<BuiltI
             "The submission is revealed already.",
         ));
     }
-    let solution = solution_for(shared, input, &actor.address, &submission)?;
+    let solution = solution_for(
+        shared,
+        input,
+        &actor.address,
+        &submission,
+        bounty.board.cells().len(),
+    )?;
     bounty.board.check_solution(&solution)?;
     if !can_still_win(&bounty, submission.seq) {
         return Err(invalid_state(

@@ -61,6 +61,7 @@ import {
   type TxLabel,
 } from "./landing.ts";
 import { findStoredSolution } from "./reads.ts";
+import { FIRST_PAUSE_MS, MAX_PAUSE_MS } from "./retry.ts";
 import type {
   SolutionIdentity,
   SolutionStore,
@@ -779,6 +780,58 @@ class EarlierReveal extends Error {
   }
 }
 
+/**
+ * The Bounty at finalized commitment, for a reveal (spec 7.2 "Chain time, not local time"). One
+ * that is absent at finalized and present at confirmed was created moments ago, so reveals cannot
+ * be open: a reveal that waits reads again, with the usual growing pauses, for as long as failed
+ * reads are repeated or until it is aborted, and fails with `RevealNotOpen` when the Bounty is
+ * still not finalized then, as one that does not wait does at once. Nothing is decided from the
+ * confirmed read but that.
+ */
+export async function readBountyForReveal(
+  ctx: SdkContext,
+  address: Address,
+  waitForOpening: boolean,
+  signal: AbortSignal | undefined,
+): Promise<BountyAccount> {
+  let pause = FIRST_PAUSE_MS;
+  let waited = 0;
+  for (;;) {
+    const finalized = decodeBounty(
+      address,
+      await readSnapshot(ctx.transport, address, "finalized"),
+      ctx.program,
+    );
+    if (finalized.ok) return finalized.account;
+    if (finalized.error.reason !== "not-found") throw finalized.error;
+    const confirmed = decodeBounty(
+      address,
+      await readSnapshot(ctx.transport, address, "confirmed"),
+      ctx.program,
+    );
+    if (!confirmed.ok) throw finalized.error;
+    if (!waitForOpening || waited >= ctx.readTimeoutMs) {
+      const clock = await readClock(ctx, "finalized");
+      throw new WrongPhaseError(
+        "reveal",
+        "RevealNotOpen",
+        "Reveals are not open yet: the bounty was created moments ago and is not finalized.",
+        clock.now,
+        confirmed.account.commitDeadline + REVEAL_GAP,
+        null,
+      );
+    }
+    const step = Math.min(pause, ctx.readTimeoutMs - waited);
+    try {
+      await ctx.scheduler.sleep(step, signal);
+    } catch (cause) {
+      throw new AbortedError({ cause });
+    }
+    waited += step;
+    pause = Math.min(pause * 2, MAX_PAUSE_MS);
+  }
+}
+
 async function runReveal(
   initial: SdkContext,
   input: RevealInput,
@@ -793,7 +846,12 @@ async function runReveal(
   // fail are repeated until the reveal deadline by the last clock read plus the time since, or
   // until an abort: a reveal that is only waiting for its time goes on.
   let waiting = scope(initial, options.signal);
-  let bounty: BountyAccount = await readBounty(waiting, input.bounty, "finalized");
+  let bounty: BountyAccount = await readBountyForReveal(
+    waiting,
+    input.bounty,
+    input.waitForOpening !== false,
+    options.signal,
+  );
   let waited = false;
   let gateClock = 0;
   for (;;) {
@@ -874,7 +932,7 @@ async function runReveal(
       if (!bytesEqual(given, submission.commitment)) throw new SolutionMismatchError();
       solution = input.solution;
     } else {
-      const found = await findStoredSolution(ctx, submission);
+      const found = await findStoredSolution(ctx, submission, bounty.cells.length);
       if (found === null) throw new SolutionNotFoundError(submission.commitment);
       solution = found.entry.solution;
     }
@@ -1336,6 +1394,41 @@ export function recoverableReason(
 }
 
 /**
+ * The checks of `recoverRent`, shared with the instruction-level function: the solver's
+ * Submission, the Bounty it belongs to (null when absent), and the refusal of one that can
+ * still be revealed or paid.
+ */
+export async function recoverChecks(
+  ctx: SdkContext,
+  bountyAddress: Address,
+  solver: Address,
+): Promise<{ readonly submission: SubmissionAccount; readonly bounty: BountyAccount | null }> {
+  const { submission } = await readSubmission(ctx, bountyAddress, solver, "confirmed");
+  if (submission === null) {
+    throw new InvalidStateError(
+      "no-submission",
+      "This solver has no submission on this bounty: either no commit was made, or the Submission was paid or closed.",
+      null,
+    );
+  }
+  const snapshot = await readSnapshot(ctx.transport, bountyAddress, "confirmed");
+  const decoded = decodeBounty(bountyAddress, snapshot, ctx.program);
+  let bounty: BountyAccount | null = null;
+  if (decoded.ok) bounty = decoded.account;
+  else if (decoded.error.reason !== "not-found") throw decoded.error;
+  const clock = await readClock(ctx, "confirmed");
+  const reason = recoverableReason(bounty, submission, clock.now);
+  if (reason === null) {
+    throw new InvalidStateError(
+      "not-recoverable",
+      "This submission can still be revealed or paid, so its rent cannot be recovered yet.",
+      null,
+    );
+  }
+  return { submission, bounty };
+}
+
+/**
  * Closes the caller's Submission that will never be paid and returns its rent
  * (spec 5.3 `close_submission`). Refuses one that can still be revealed or paid.
  *
@@ -1351,28 +1444,7 @@ export async function recoverRent(
   }
   const ctx = scope(root, options.signal);
   const { payer, identity } = ctx.signers();
-  const { submission } = await readSubmission(ctx, input.bounty, identity.address, "confirmed");
-  if (submission === null) {
-    throw new InvalidStateError(
-      "no-submission",
-      "This solver has no submission on this bounty: either no commit was made, or the Submission was paid or closed.",
-      null,
-    );
-  }
-  const snapshot = await readSnapshot(ctx.transport, input.bounty, "confirmed");
-  const decoded = decodeBounty(input.bounty, snapshot, ctx.program);
-  let bounty: BountyAccount | null = null;
-  if (decoded.ok) bounty = decoded.account;
-  else if (decoded.error.reason !== "not-found") throw decoded.error;
-  const clock = await readClock(ctx, "confirmed");
-  const reason = recoverableReason(bounty, submission, clock.now);
-  if (reason === null) {
-    throw new InvalidStateError(
-      "not-recoverable",
-      "This submission can still be revealed or paid, so its rent cannot be recovered yet.",
-      null,
-    );
-  }
+  const { submission, bounty } = await recoverChecks(ctx, input.bounty, identity.address);
   return finish("close-submission", options, async () => {
     const landed = await landTransaction(
       ctx.env,

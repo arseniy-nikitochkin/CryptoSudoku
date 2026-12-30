@@ -9,6 +9,7 @@
     "@codama/nodes-from-anchor": "1.5.6",
     "@codama/renderers-js": "2.9.1",
     "@codama/renderers-rust": "3.2.0",
+    "@solana-program/program-metadata": "0.11.2",
     "codama": "1.11.0"
   },
   "scripts": {

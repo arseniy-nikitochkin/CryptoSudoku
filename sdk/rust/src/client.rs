@@ -172,7 +172,7 @@ impl ClientBuilder {
     }
 
     /// Where solutions are kept between commit and reveal. Default: in memory, lost when the
-    /// process ends.
+    /// process ends. One store must hold the solutions of one cluster only.
     pub fn store(self, store: Arc<dyn SolutionStore>) -> Self {
         Self {
             store: Some(store),
@@ -460,6 +460,9 @@ impl SudokuBountyClient {
     /// or is past its reveal deadline, or, once commits have closed, that this solver's Submission
     /// no longer holds that commitment (it was replaced, revealed, paid or closed). One whose
     /// commit is pending stays (`docs/spec.md` 8, "Stored solutions").
+    ///
+    /// One store must hold the solutions of one cluster only: a bounty of another cluster does not
+    /// exist on the one this client is connected to, so its entries would be deleted.
     pub fn prune_solutions(&self, filter: &SolutionFilter) -> Result<Vec<StoredSolution>> {
         self.prune_solutions_with(filter, &AbortSignal::new())
     }

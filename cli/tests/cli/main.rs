@@ -3,7 +3,9 @@
 mod world;
 
 mod amounts;
+mod authorities;
 mod cluster;
+mod deposit;
 mod e2e;
 mod e2e_fail;
 mod e2e_gate;
@@ -13,4 +15,6 @@ mod output;
 mod secrets;
 mod singles;
 mod store;
+mod store_clusters;
+mod terminal;
 mod unknown;

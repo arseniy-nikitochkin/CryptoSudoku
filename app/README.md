@@ -1,6 +1,6 @@
 # Sudoku Bounty web app
 
-The browser client of spec section 8: TanStack Start with React, server-rendered on a Cloudflare Worker named `sudoku` and served at https://sudoku.chainworks.workers.dev. Until the TypeScript SDK (M7) and the devnet deployment (M8) land, chain actions run against a simulation of the program in the browser, and every screen says so.
+The browser client of spec section 8: TanStack Start with React, server-rendered on a Cloudflare Worker named `sudoku` and served at https://sudoku.chainworks.workers.dev. It reads and acts on the deployed program on devnet through the TypeScript SDK (`@sudoku-bounty/sdk`); a first visit opens devnet. A network switch also offers a simulation of the program in the browser, which needs no wallet or SOL. Every screen says which of the two it shows. The app refuses an RPC endpoint whose genesis hash is not devnet's.
 
 ## Layout
 
@@ -23,30 +23,34 @@ app/
     layout/                     app shell: header, navigation, tab bar, menu, banner, activity dock, page layout
     lib/                        preloading, formatting, theme, security headers, head tags, class names
     sudoku/                     board engine: solver, generator, checks (owned by the board work)
-    chain/                      ChainGateway and the in-browser simulation of the program (owned by the chain work)
+    chain/                      ChainGateway; devnet/ is its adapter over the SDK, simulated/ the in-browser simulation of the program
     features/board/             the board input component
     features/activity/          narrator, transaction pipeline, program checks; ActivityPanel.tsx is the dock's content
     features/proof/             mode switch, scheme menu, proof pipeline, chunked upload
     features/bounty/            create form, lists, bounty page
+    features/devnet/            endpoint check, funding and faucet notes
+    features/wallet/            wallet menu, Wallet Standard client, the devnet demo key
+    features/hood/              the Proof lab (`/lab`) and the live stage views
+    features/how/               the How it works page (`/how`)
+  tests/                        Vitest tests by area; helpers/ holds the fake devnet and the shared setup
 ```
 
 ## Scripts
 
-Run with `pnpm --filter @sudoku-bounty/app run <script>`. CI calls `lint`, `typecheck`, `test`, `build` and `deploy` by these names.
+Run from the repository root with `pnpm --filter @sudoku-bounty/app run <script>`. CI calls `lint`, `typecheck`, `test` and `build` by these names. Its deploy job does not call a script: it runs Wrangler on `dist/server/wrangler.json`, which `build` writes.
 
 | Script       | Does                                                |
 | ------------ | --------------------------------------------------- |
 | `dev`        | Vite dev server, with the Worker running in workerd |
 | `build`      | Client and Worker bundles into `dist/`              |
 | `preview`    | Serves the built Worker in workerd                  |
-| `deploy`     | `build`, then `wrangler deploy`. Run by CI only     |
-| `typecheck`  | `tsc --noEmit`                                      |
+| `typecheck`  | `tsc -b`                                            |
 | `lint`       | `biome check .`                                     |
 | `format`     | `biome format --write .`                            |
-| `test`       | `vitest run`; passes with no tests                  |
+| `test`       | `vitest run`, in happy-dom                          |
 | `cf-typegen` | `wrangler types`                                    |
 
-Configuration, read at build time: `VITE_RPC_URL` (default `https://api.devnet.solana.com`; https only, http for localhost). The canonical URL is `SITE_URL` in `src/config.ts`.
+Configuration, read at build time: `VITE_RPC_URL` (default `https://api.devnet.solana.com`; https only, http for localhost), which must name a devnet endpoint. CI sets none, so the deployed app uses the default. The canonical URL is `SITE_URL` in `src/config.ts`. Hosting and the CI deploy are described in the repository README.
 
 ## Rules for new screens
 
@@ -75,4 +79,4 @@ Configuration, read at build time: `VITE_RPC_URL` (default `https://api.devnet.s
 - **Colour meaning.** Red (`danger`) is for errors and board conflicts only. Phases use `phase-commit`, `phase-gap`, `phase-reveal`, `phase-settlement`, `phase-closed`; proof systems use `proof-groth16`, `proof-plonk`, `proof-stark`, each with a `-soft` wash. Use `toneClasses` from `ui/Badge.tsx` rather than writing the class names again.
 - **Decoration** is geometric and comes from the subject: grid lines, large thin numerals, dots and ticks for slots and confirmations, lines that draw. Never washi, brush strokes, ink, kanji or kana, enso, waves or other traditional patterns, blossoms, stamps, torii or vertical text.
 - **Touch.** Targets are at least 44 px on coarse pointers. Every control works by keyboard and shows a focus ring.
-- **Simulation.** Every screen marks the chain as simulated; the banner and the network switch do this in the shell.
+- **Network.** Every screen marks which chain it acts on, devnet or the simulation; the banner and the network switch do this in the shell.

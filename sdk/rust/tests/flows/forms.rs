@@ -595,3 +595,173 @@ fn the_forms_need_a_wallet_and_check_what_the_actions_check() {
         ProgramError::CommitClosed,
     );
 }
+
+// ---- recover_rent: the instruction form applies the rule of the action (spec 7.2) ----
+
+/// The action and the form refuse the same way: one typed error, with the same text, and nothing
+/// is sent by either.
+#[track_caller]
+fn recover_refused_by_both(s: &Scene, solver: &Solver, bounty: &Address, what: &str) {
+    let sent = s.sent();
+    let action = solver.client.recover_rent(bounty).map(|_| ()).unwrap_err();
+    let form = solver
+        .client
+        .instructions()
+        .recover_rent(bounty)
+        .map(|_| ())
+        .unwrap_err();
+    for error in [&action, &form] {
+        match error {
+            Error::InvalidState { reason, .. } => assert_eq!(
+                *reason,
+                StateReason::NotRecoverable,
+                "{what}: another reason"
+            ),
+            other => panic!("{what}: expected InvalidState(NotRecoverable), got {other:?}"),
+        }
+    }
+    assert_eq!(
+        format!("{action:?}"),
+        format!("{form:?}"),
+        "{what}: the form refuses with another error than the action"
+    );
+    assert_eq!(s.sent(), sent, "{what}: nothing was sent");
+    assert!(
+        s.w.has_submission(bounty, &solver.address()),
+        "{what}: the Submission is still there"
+    );
+}
+
+/// The form builds, and what it builds closes the Submission and returns its rent.
+#[track_caller]
+fn recover_allowed_by_form(s: &Scene, solver: &Solver, bounty: &Address, what: &str) {
+    let w = &s.w;
+    let built = solver.client.instructions().recover_rent(bounty).unwrap();
+    let before = w.snapshot(&s.track(bounty, &[&solver.address()]));
+    let fee = i128::from(send_ok(w, &solver.p, &built, &[]));
+    let rent = i128::from(s.rent_submission());
+    w.assert_changes(
+        what,
+        &before,
+        &[
+            (solver.address(), sol(rent - fee)),
+            (submission_pda(bounty, &solver.address()).0, sol(-rent)),
+        ],
+    );
+    assert!(
+        !w.has_submission(bounty, &solver.address()),
+        "{what}: closed"
+    );
+}
+
+fn recover_form_refuses_what_can_still_be_revealed_or_paid(asset: Asset) {
+    let s = Scene::new(asset);
+    let w = &s.w;
+    let created = s.create(2, 40);
+    let bounty = created.bounty;
+    let (a, b) = (s.solver("a"), s.solver("b"));
+    a.client.commit(&bounty, &solution(2)).unwrap();
+    b.client.commit(&bounty, &solution(2)).unwrap();
+    for (what, t) in [
+        ("commit phase", NOW),
+        ("last commit second", CD - 1),
+        ("the commit deadline", CD),
+        ("the gap", OPENS - 1),
+        ("reveals open", OPENS),
+    ] {
+        w.warp_to(t.max(w.unix()));
+        recover_refused_by_both(&s, &a, &bounty, what);
+        recover_refused_by_both(&s, &b, &bounty, what);
+    }
+    // A verified winner, before the claim and after the refund of the unwon prize.
+    a.client
+        .reveal_with(
+            Reveal {
+                claim: false,
+                ..Reveal::new(bounty)
+            },
+            &ActionOptions::default(),
+        )
+        .unwrap();
+    // Two places and one winner: B can still take the other.
+    w.warp_to(RD - 1);
+    recover_refused_by_both(&s, &b, &bounty, "last reveal second");
+    recover_refused_by_both(&s, &a, &bounty, "verified winner");
+    w.warp_to(RD);
+    recover_refused_by_both(&s, &a, &bounty, "verified winner at the reveal deadline");
+    let refund = s.client.close_bounty(&bounty).unwrap();
+    assert!(!refund.closed, "a winner is unpaid: the bounty stays");
+    recover_refused_by_both(&s, &a, &bounty, "verified winner after the refund");
+    // The other Submission never revealed and the window is over: allowed now.
+    recover_allowed_by_form(&s, &b, &bounty, "recover after the refund");
+}
+per_asset!(
+    recover_form_refuses,
+    recover_form_refuses_what_can_still_be_revealed_or_paid
+);
+
+fn recover_form_allows_what_will_never_be_paid(asset: Asset) {
+    let s = Scene::new(asset);
+    let w = &s.w;
+    // Cannot win: one place, A takes it while reveals are open.
+    let created = s.create(1, 41);
+    let bounty = created.bounty;
+    let (a, b) = (s.solver("a"), s.solver("b"));
+    a.client.commit(&bounty, &solution(2)).unwrap();
+    b.client.commit(&bounty, &solution(2)).unwrap();
+    w.warp_to(OPENS);
+    a.client
+        .reveal_with(
+            Reveal {
+                claim: false,
+                ..Reveal::new(bounty)
+            },
+            &ActionOptions::default(),
+        )
+        .unwrap();
+    assert!(w.unix() < RD);
+    recover_allowed_by_form(&s, &b, &bounty, "cannot win");
+}
+per_asset!(
+    recover_form_allows,
+    recover_form_allows_what_will_never_be_paid
+);
+
+fn recover_form_allows_after_the_bounty_is_gone(asset: Asset) {
+    let s = Scene::new(asset);
+    let w = &s.w;
+    let created = s.create(2, 42);
+    let gone = created.bounty;
+    let c = s.solver("c");
+    c.client.commit(&gone, &solution(2)).unwrap();
+    w.warp_to(RD);
+    s.client.close_bounty(&gone).unwrap();
+    assert!(!w.exists(&gone));
+    recover_allowed_by_form(&s, &c, &gone, "the bounty is gone");
+}
+per_asset!(
+    recover_form_gone,
+    recover_form_allows_after_the_bounty_is_gone
+);
+
+fn recover_form_allows_a_submission_of_an_earlier_instance(asset: Asset) {
+    let s = Scene::new(asset);
+    let w = &s.w;
+    let created = s.create(2, 43);
+    let bounty = created.bounty;
+    let old = s.solver("old");
+    old.client.commit(&bounty, &solution(2)).unwrap();
+    w.warp_to(RD);
+    s.client.close_bounty(&bounty).unwrap();
+    let again = s.create(2, 43);
+    assert_eq!(again.bounty, bounty);
+    // A Submission of the new instance is refused, the leftover of the old one is not.
+    let fresh = s.solver("fresh");
+    fresh.client.commit(&bounty, &solution(2)).unwrap();
+    recover_refused_by_both(&s, &fresh, &bounty, "this instance");
+    recover_allowed_by_form(&s, &old, &bounty, "an earlier instance");
+}
+per_asset!(
+    recover_form_stale,
+    recover_form_allows_a_submission_of_an_earlier_instance
+);

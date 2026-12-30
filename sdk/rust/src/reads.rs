@@ -15,6 +15,7 @@ use crate::admission::{
 };
 use crate::assets::read_mint;
 use crate::client::Shared;
+use crate::commitment::compute_commitment;
 use crate::error::{Error, Result};
 use crate::programs::CLOCK;
 use crate::retry::{clock_of, Call};
@@ -55,9 +56,12 @@ fn compute_status(account: BountyAccount, now: i64, context_slot: u64) -> Bounty
 
 /// The stored solution that matches a Submission: same bounty, solver, commitment and
 /// `bounty_created_slot` (spec 8 "Stored solutions"), and the kind of the store that holds it.
+/// The solution has `cells` cells and gives the commitment; an entry where it does not is skipped,
+/// as if it were absent, and the other stores are still looked at (spec 7.2 "Solution storage").
 pub(crate) fn find_stored_solution(
     shared: &Shared,
     submission: &SubmissionAccount,
+    cells: usize,
 ) -> Result<Option<(StoredSolution, StoreKind)>> {
     let filter = SolutionFilter {
         bounty: Some(submission.bounty),
@@ -66,6 +70,9 @@ pub(crate) fn find_stored_solution(
     let matching = |entry: &StoredSolution| {
         entry.id.created_slot == submission.bounty_created_slot
             && entry.id.commitment == submission.commitment
+            && entry.solution.len() == cells
+            && compute_commitment(&submission.bounty, &submission.solver, &entry.solution)
+                == submission.commitment
     };
     // A store that cannot be listed does not hide a match in another one: a solution kept in
     // memory because the directory is broken must stay revealable. The error is returned only
@@ -130,10 +137,12 @@ pub(crate) fn status(
         .as_ref()
         .is_some_and(|s| belongs_to(&status.account, s));
     let solution_stored = match &submission {
-        Some(s) if own && s.state == SubmissionState::Committed => find_stored_solution(shared, s)
-            .ok()
-            .flatten()
-            .map(|(_, kind)| kind),
+        Some(s) if own && s.state == SubmissionState::Committed => {
+            find_stored_solution(shared, s, status.account.board.cells().len())
+                .ok()
+                .flatten()
+                .map(|(_, kind)| kind)
+        }
         _ => None,
     };
     status.solver = Some(SolverStatus {
