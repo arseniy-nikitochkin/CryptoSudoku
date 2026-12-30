@@ -84,7 +84,8 @@ What to expect:
 - The first `cargo build-sbf` downloads platform-tools v1.57 into `~/.cache/solana`, which takes a few minutes.
 - `cargo build-sbf` writes `target/deploy/sudoku_bounty.so` and a throwaway keypair next to it. Both are git-ignored. The keypair is not the program's key: do not use or copy it.
 - `cargo build-sbf` prints a warning that it was installed with the Solana CLI and suggests `cargo install cargo-build-sbf`. Ignore it: newer versions default to platform-tools v1.58, which has no Intel Mac build.
-- The generated client's tests are 73 in 4 files and run in seconds. The SDK's tests are about a thousand and take under a minute. The app's tests take several minutes and use every core: on a loaded machine some of the larger interface tests (`tests/hood/`) can hit their time limit. Run such a file alone, `pnpm --filter @sudoku-bounty/app exec vitest run tests/hood/live-theatre.test.tsx`, before treating it as a failure.
+- `pnpm install` says that it ignored the build scripts of `esbuild` and `workerd`. Leave it at that: the commands above pass without them.
+- The generated client's tests are 73 in 4 files and run in seconds. The SDK's tests are about a thousand and take one to two minutes. The app's tests are about 2,500 and take about ten minutes on a laptop. They use every core, and `VITEST_MAX_WORKERS=6` in the environment keeps some free. On a loaded machine the three `tests/hood/*live-theatre.test.tsx` files, and sometimes others there, hit their time limits. Run such a file alone, `pnpm --filter @sudoku-bounty/app exec vitest run tests/hood/live-theatre.test.tsx`, before treating it as a failure. CI passes them in the full run.
 - The CLI reads nothing from the Solana CLI's configuration; it signs only with the key file given as `--keypair`.
 
 ### Generated code
@@ -99,7 +100,7 @@ The first run installs `shank-cli` 0.4.9 into `target/tools/` (it compiles, a fe
 
 ## Run the program on a local validator
 
-Make a key for yourself, outside the repository, and start a validator with the program loaded at the address in the code. `--bpf-program` takes an address or a keypair file; the address is enough, and the program's keypair is not needed. Run the validator in its own terminal; it keeps running until stopped. `test-ledger/` is git-ignored.
+Make a key for yourself, outside the repository, and start a validator with the program loaded at the address in the code. `--bpf-program` takes an address or a keypair file; the address is enough, and the program's keypair is not needed. Run the validator from the root of the repository, in its own terminal; it keeps running until stopped, and writes `test-ledger/` there, which is git-ignored.
 
 ```sh
 mkdir -p ~/keys
@@ -107,7 +108,7 @@ solana-keygen new --no-bip39-passphrase -o ~/keys/me.json
 solana-test-validator --reset --bpf-program Eby5azNebEU1Cpx5vuDmHf54T81soAH5yQL3MMRod18a target/deploy/sudoku_bounty.so
 ```
 
-In another terminal, fund the key and check the program. A new `solana-keygen` key file is a secret: keep it out of the repository.
+In another terminal, fund the key and check the program. A `solana-keygen` key file is a secret, and so is the seed phrase that `solana-keygen new` prints, which gives the same key: keep both out of the repository. `--silent` leaves the phrase out, for a key that needs no backup.
 
 ```sh
 solana airdrop 20 --keypair ~/keys/me.json --url localhost
@@ -124,7 +125,7 @@ echo 1234341221434321 > ~/keys/solution.txt
 target/release/sudoku-bounty create --url localhost --keypair ~/keys/me.json --board 1200340021430321 --prize 0.01 --winners 1 --commit-for 90s --reveal-for 1h
 ```
 
-`create` prints the bounty's address on its `bounty:` line. Put it in the next command, and run `commit` and then `reveal` as shown. `reveal` waits for the commit window and the one-minute gap to pass (about two and a half minutes) and then reveals and claims.
+`create` prints the bounty's address on its `bounty:` line. Put it in the next command, and run `commit` at once: commits close 90 seconds after the create (`--commit-for 90s`). `commit` keeps the solution for the reveal in `~/.sudoku-bounty/<genesis hash>/solutions`, readable by you only; `--store DIR` keeps it elsewhere. Then run `reveal`. `reveal` waits for the commit window and the one-minute gap to pass (about two and a half minutes) and then reveals and claims.
 
 ```sh
 BOUNTY=address-from-create
