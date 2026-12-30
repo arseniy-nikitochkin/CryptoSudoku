@@ -1,6 +1,8 @@
 /**
  * The verdict (spec 8), shared by every track: accepted, or the check that
- * failed. In a live run it waits for the transaction's result.
+ * failed. In a live run it waits for the transaction's result, and names what
+ * ended a run in which no check failed. When it is not known whether a
+ * transaction landed, it is neither accepted nor failed.
  */
 
 import { shortenAddress } from "../../../lib/format.ts";
@@ -38,6 +40,8 @@ type Kind =
   | "cancelled"
   | "not-landed"
   | "stopped"
+  | "unknown"
+  | "unknown-step"
   | "waiting";
 
 function kindOf(ctx: HoodContext<unknown>, failed: boolean, waiting: boolean): Kind {
@@ -60,6 +64,8 @@ const HEADLINE: Readonly<Record<Kind, string>> = {
   cancelled: "Cancelled",
   "not-landed": "Transaction expired",
   stopped: "Not completed",
+  unknown: "Outcome not known",
+  "unknown-step": "Outcome not known",
   waiting: "Waiting for the result",
 };
 
@@ -81,8 +87,13 @@ const SUBLINE: Readonly<Record<Kind, string>> = {
   cancelled: "The run was cancelled before it finished",
   "not-landed": "It did not land on-chain in time",
   stopped: "The run ended before a winner was recorded",
+  unknown: "Not known whether the transaction landed",
+  "unknown-step": "Not known whether an earlier step landed",
   waiting: "The verdict follows the transaction's result",
 };
+
+/** Neither accepted nor failed: it is not known whether a transaction landed. */
+const isUnknown = (kind: Kind) => kind === "unknown" || kind === "unknown-step";
 
 /** The endings in which the proof reached the program. */
 const REACHED: ReadonlySet<Kind> = new Set(["accepted", "rejected", "refused", "refused-after"]);
@@ -108,6 +119,7 @@ function VerdictDrawing({ ctx, frame }: DrawingProps<unknown>) {
     frame.status === "failed" || (frame.status === "active" && ctx.outcome.failure !== null);
   const kind = kindOf(ctx, failed, waiting);
   const ok = kind === "accepted";
+  const unknown = isUnknown(kind);
   const tone = TONE[ctx.system];
   const p = waiting ? 0 : frame.progress;
   const { givens } = ctx.input;
@@ -120,7 +132,7 @@ function VerdictDrawing({ ctx, frame }: DrawingProps<unknown>) {
   const pulse = span(p, 0.55, 0.9);
   const toWinner = span(p, 0.6, 0.74);
   const toPrize = span(p, 0.7, 0.84);
-  const stroke = ok ? "stroke-success" : "stroke-danger";
+  const stroke = ok ? "stroke-success" : unknown ? "stroke-warning" : "stroke-danger";
 
   // The puzzle: its givens, and a closed tile over every cell of the solution.
   const side = Math.round(Math.sqrt(givens.length));
@@ -218,14 +230,18 @@ function VerdictDrawing({ ctx, frame }: DrawingProps<unknown>) {
         cx={SEAL.x}
         cy={SEAL.y}
         r={SEAL.r}
-        data-verdict-seal={waiting || ring <= 0 ? "open" : ok ? "accepted" : "failed"}
+        data-verdict-seal={
+          waiting || ring <= 0 ? "open" : ok ? "accepted" : unknown ? "unknown" : "failed"
+        }
         strokeWidth={1.2}
         className={
           waiting || ring <= 0
             ? "fill-sunken stroke-line-strong"
             : ok
               ? "fill-success-soft stroke-success"
-              : "fill-danger-soft stroke-danger"
+              : unknown
+                ? "fill-warning-soft stroke-warning"
+                : "fill-danger-soft stroke-danger"
         }
       />
       {waiting ? (
@@ -241,9 +257,11 @@ function VerdictDrawing({ ctx, frame }: DrawingProps<unknown>) {
           ))}
         </g>
       ) : mark > 0 ? (
-        <g data-verdict-mark={ok ? "check" : "cross"}>
+        <g data-verdict-mark={ok ? "check" : unknown ? "question" : "cross"}>
           {ok ? (
             <CheckMark x={SEAL.x} y={SEAL.y} s={32} t={mark} className="stroke-success" />
+          ) : unknown ? (
+            <QuestionMark x={SEAL.x} y={SEAL.y} t={mark} />
           ) : (
             <CrossMark x={SEAL.x} y={SEAL.y} s={24} t={mark} className="stroke-danger" />
           )}
@@ -334,14 +352,20 @@ function VerdictDrawing({ ctx, frame }: DrawingProps<unknown>) {
         WINNER_Y,
         "winner",
         "Winner record",
-        ok ? shortenAddress(ctx.input.sender, 4) : waiting ? "Pending" : "Not created",
+        ok
+          ? shortenAddress(ctx.input.sender, 4)
+          : waiting
+            ? "Pending"
+            : kind === "unknown"
+              ? "Not known"
+              : "Not created",
         toWinner,
       )}
       {effect(
         PRIZE_Y,
         "prize",
         "Prize",
-        ok ? "1 share paid" : waiting ? "Pending" : "Not paid",
+        ok ? "1 share paid" : waiting ? "Pending" : kind === "unknown" ? "Not known" : "Not paid",
         toPrize,
       )}
     </g>
@@ -381,9 +405,25 @@ function VerdictDrawing({ ctx, frame }: DrawingProps<unknown>) {
   );
 }
 
+/** A question mark, drawn stroke by stroke like the check and the cross. */
+function QuestionMark({ x, y, t }: { x: number; y: number; t: number }) {
+  return (
+    <>
+      <DrawPath
+        d={`M${n2(x - 8)} ${n2(y - 6)}A8 8 0 1 1 ${n2(x + 3.5)} ${n2(y + 1.2)}Q${n2(x)} ${n2(y + 3)} ${n2(x)} ${n2(y + 7)}`}
+        t={t * 1.25}
+        strokeWidth={3}
+        className="stroke-warning"
+      />
+      {t > 0.8 ? <circle cx={n2(x)} cy={n2(y + 13.5)} r={2} className="fill-warning" /> : null}
+    </>
+  );
+}
+
 function verdictHints(kind: Kind): readonly HoodHint[] {
   const ok = kind === "accepted";
   const waiting = kind === "waiting";
+  const unknown = kind === "unknown";
   return [
     {
       id: "puzzle",
@@ -397,7 +437,11 @@ function verdictHints(kind: Kind): readonly HoodHint[] {
         ? "The result shows here once the transaction's result is known."
         : ok
           ? "The proof was accepted, so the program records the winner and pays."
-          : "Nothing is recorded and nobody is paid.",
+          : unknown
+            ? "The transaction was signed, but the network has not said whether it landed."
+            : kind === "unknown-step"
+              ? "A step's transaction was signed, but the network has not said whether it landed. The final transaction was never signed, so nobody is paid."
+              : "Nothing is recorded and nobody is paid.",
       links: ["winner", "prize"],
     },
     {
@@ -407,7 +451,9 @@ function verdictHints(kind: Kind): readonly HoodHint[] {
         ? "A small account that marks this solver as one of the bounty's winners, so the same wallet cannot win twice."
         : waiting
           ? "Created only if the proof is accepted."
-          : "Not created. Only an accepted proof makes its sender a winner.",
+          : unknown
+            ? "Not known. It exists only if the transaction landed and the proof was accepted."
+            : "Not created. Only an accepted proof makes its sender a winner.",
     },
     {
       id: "prize",
@@ -416,7 +462,9 @@ function verdictHints(kind: Kind): readonly HoodHint[] {
         ? "One winner's share of the prize pool, paid in the same transaction."
         : waiting
           ? "Paid only if the proof is accepted."
-          : "Not paid. The share stays in the bounty.",
+          : unknown
+            ? "Not known. It was paid only if the transaction landed and the proof was accepted."
+            : "Not paid. The share stays in the bounty.",
     },
   ];
 }
@@ -427,6 +475,10 @@ function verdictDescribe(ctx: HoodContext<unknown>, kind: Kind): string {
       return "The puzzle, its solution hidden, beside a turning dial: the verdict waits for the transaction's result. The winner record and the prize are pending.";
     case "accepted":
       return `The puzzle, its solution hidden, beside a seal with a check mark: accepted. The winner record is created for ${shortenAddress(ctx.input.sender, 4)} and one prize is paid, in the same transaction.`;
+    case "unknown":
+      return "The puzzle, its solution hidden, beside a seal with a question mark: outcome not known. The transaction was signed, but the network has not said whether it landed. It is not known whether the winner record was created or the prize paid.";
+    case "unknown-step":
+      return "The puzzle, its solution hidden, beside a seal with a question mark: outcome not known. A step's transaction was signed, but the network has not said whether it landed. The final transaction was never signed, so no winner record is created and no prize is paid.";
     default:
       return `The puzzle, its solution hidden, beside a seal with a cross: ${HEADLINE[kind].toLowerCase()}. ${ctx.outcome.reason ?? ""} No winner record is created and no prize is paid.`;
   }
@@ -443,6 +495,10 @@ export function verdictStage<D>(): HoodStage<D> {
         return "The verdict appears once the transaction's result is known.";
       if (ctx.outcome.failure === null)
         return "Accepted. In the same transaction, the program records the solver as a winner and pays one prize.";
+      if (ctx.outcome.failure === "unknown")
+        return "The outcome is not known. The transaction was signed, but the network has not said whether it landed. The program may or may not have recorded the solver as a winner and paid the prize.";
+      if (ctx.outcome.failure === "unknown-step")
+        return "The outcome is not known. One of the transactions before the last was signed, but the network has not said whether it landed. The last one, which records the winner and pays, was never signed.";
       return ctx.outcome.reason ?? "The run failed.";
     },
     describe: (ctx) =>

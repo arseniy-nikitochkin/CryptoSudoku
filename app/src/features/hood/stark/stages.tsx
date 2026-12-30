@@ -43,8 +43,10 @@ export function shownRun(ctx: Ctx): StarkRun | null {
 /** How the run ended, as the drawings of a live run read it. */
 function liveOutcome(ctx: Ctx): { outcome: "accepted" | "rejected" | null; text: string | null } {
   const text = ctx.live?.result ?? null;
-  if (ctx.outcome.failure !== null)
-    return { outcome: "rejected", text: text ?? ctx.outcome.reason };
+  const failure = ctx.outcome.failure;
+  // Not known whether its transaction landed: neither accepted nor rejected.
+  if (failure === "unknown" || failure === "unknown-step") return { outcome: null, text };
+  if (failure !== null) return { outcome: "rejected", text: text ?? ctx.outcome.reason };
   return { outcome: text === null ? null : "accepted", text };
 }
 
@@ -78,8 +80,12 @@ export function finalProps(ctx: Ctx, stage?: string): StarkDrawingProps {
   return starkProps(ctx, { status: failed ? "failed" : "done", progress: 1 }, true);
 }
 
+/** A stage of which it is not known whether it happened is drawn as not begun. */
+const starkFrame = ({ status, progress }: Props["frame"]): StarkFrame =>
+  status === "unknown" ? { status: "upcoming", progress: 0 } : { status, progress };
+
 const adapt = (p: Props, finish?: LiveStarkFacts["finish"]) =>
-  starkProps(p.ctx, p.frame, p.reducedMotion, finish);
+  starkProps(p.ctx, starkFrame(p.frame), p.reducedMotion, finish);
 
 /** The final transaction's state in a live run, from its stage's frame. */
 function finishOf(frame: StarkFrame): LiveStarkFacts["finish"] {
@@ -158,5 +164,5 @@ export function VerifyFinalStageDrawing(p: Props) {
 }
 
 export function FinalTransactionStageDrawing(p: Props) {
-  return <FinalTransactionDrawing {...adapt(p, finishOf(p.frame))} />;
+  return <FinalTransactionDrawing {...adapt(p, finishOf(starkFrame(p.frame)))} />;
 }

@@ -31,7 +31,7 @@ export type HoodFailure = Exclude<HoodVariation, "valid">;
  * happen, such as the verifier's stages after a check made before the
  * verifier failed (spec 8), or every stage after a broken constraint.
  */
-export type StageStatus = "upcoming" | "active" | "done" | "failed" | "not-reached";
+export type StageStatus = "upcoming" | "active" | "done" | "failed" | "not-reached" | "unknown";
 
 /** One stage at one moment. */
 export interface StageFrame {
@@ -93,6 +93,11 @@ export interface HoodOutcome {
    * the verifier had accepted the proof. "declined", "cancelled" and
    * "not-landed": no check failed, but the wallet did not sign, the run was
    * cancelled, or its transaction expired. "other": anything else.
+   *
+   * Not failures, and never shown as one: "unknown", when it is not known
+   * whether the transaction that records the winner and pays landed, and
+   * "unknown-step", when that holds for an earlier transaction of a chunked
+   * proof and the last one was never signed, so nothing was recorded or paid.
    */
   readonly failure:
     | HoodFailure
@@ -101,6 +106,8 @@ export interface HoodOutcome {
     | "declined"
     | "cancelled"
     | "not-landed"
+    | "unknown"
+    | "unknown-step"
     | "other"
     | null;
   /** Why, in plain words, for the verdict. */
@@ -237,6 +244,7 @@ export const STATUS_WORDS: Readonly<Record<StageStatus, string>> = {
   done: "done",
   failed: "failed",
   "not-reached": "not reached",
+  unknown: "not known",
 };
 
 /** The index of a stage by id, or -1. */

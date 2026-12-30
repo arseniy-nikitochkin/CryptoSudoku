@@ -149,9 +149,19 @@ function programRefused(tx: TxView | null | undefined, op: OperationView): boole
   return (tx?.failure?.error ?? op.finished?.error)?.kind === "program";
 }
 
-/** What ended a run whose stages name no failing check, from the operation's error. */
-function endedBy(op: OperationView): "declined" | "cancelled" | "not-landed" | "other" {
+/** Whether a transaction was signed, in any of its attempts, so that it may have landed. */
+function wasSigned(tx: TxView): boolean {
+  return tx.signature !== null || tx.attempts.some((a) => a.signature !== null || a.sent !== null);
+}
+
+/**
+ * What ended a run whose stages name no failing check, from the operation's
+ * error. `last`: the transaction that records the winner and pays was signed.
+ */
+function endedBy(op: OperationView, last: boolean): NonNullable<HoodOutcome["failure"]> {
   const kind = op.finished?.error?.kind;
+  if (op.status === "unknown" || kind === "outcome-unknown")
+    return last ? "unknown" : "unknown-step";
   if (op.status === "cancelled" || kind === "cancelled") return "cancelled";
   if (kind === "wallet-rejected") return "declined";
   if (kind === "expired") return "not-landed";
@@ -202,6 +212,10 @@ export function liveFrames<D>(
   let verdictFrom: number | null = null;
   /** The verifier rejected the proof: drawn as a proof made for other public inputs. */
   let rejected = false;
+  /** The transaction that records the winner and pays was signed: inline, the only one. */
+  let lastSigned = true;
+  /** Chunked: the transactions of each stage that has its own. */
+  const stageTxs = new Map<number, readonly TxView[]>();
   const fail = (i: number | undefined, kind: NonNullable<HoodOutcome["failure"]>, p = 1) => {
     set(i, "failed", p);
     failedStage ??= i === undefined ? null : (stages[i]?.id ?? null);
@@ -278,11 +292,18 @@ export function liveFrames<D>(
     const map = track.chunked;
     const open = txs.find((t) => t.label === "open-proof-buffer") ?? null;
     const finish = txs.find((t) => t.label === "submit-buffered-proof") ?? null;
+    // Without its `tx.built` a transaction has no label, as when devnet reported no send for it: it
+    // may be the one that pays.
+    lastSigned = txs.some((t) => (t === finish || t.label === null) && wasSigned(t));
     const proof = op.proof;
     const chunkTotal = proof?.chunkTotal || generated?.chunks || 0;
     const counts = proof?.chunkCounts;
     facts.chunks = chunkTotal > 0 ? { confirmed: counts?.confirmed ?? 0, total: chunkTotal } : null;
     const upload = stages.findIndex((s) => s.id === map.upload);
+    stageTxs.set(
+      upload,
+      txs.filter((t) => t === open || t.chunkIndex !== null),
+    );
     if (upload >= 0 && (open || generated)) {
       const openPart = open ? (open.status === "succeeded" ? 1 : txProgress(open, now)) : 0;
       const p =
@@ -311,6 +332,10 @@ export function liveFrames<D>(
     for (const [id, list] of groups) {
       const i = stages.findIndex((s) => s.id === id);
       if (i < 0) continue;
+      stageTxs.set(
+        i,
+        txs.filter((t) => t.verifyIndex !== null && list.includes(t.verifyIndex)),
+      );
       let score = 0;
       let seen = false;
       let failedStep: CheckPlace | null = null;
@@ -331,6 +356,7 @@ export function liveFrames<D>(
       else if (seen) set(i, "active", p);
     }
     const fin = stages.findIndex((s) => s.id === map.finish);
+    stageTxs.set(fin, finish ? [finish] : []);
     if (fin >= 0 && finish) {
       if (finish.status === "succeeded") set(fin, "done", 1);
       else if (finish.status === "failed") {
@@ -410,14 +436,15 @@ export function liveFrames<D>(
   // A run that stopped in the browser, before any transaction, or for a reason not drawn above.
   if (!running && verdictFrom === null && (op.status !== "succeeded" || txs.length === 0))
     verdictFrom = op.finished?.at ?? op.lastAt;
-  const fails = op.status === "failed" || op.status === "cancelled" || failure !== null;
-  if (fails) failure ??= "other";
-  if (failure === "other") failure = endedBy(op);
+  if (!running && op.status !== "succeeded") failure ??= "other";
+  if (failure === "other") failure = endedBy(op, lastSigned);
+  const unknown = failure === "unknown" || failure === "unknown-step";
+  const fails = failure !== null && !unknown;
 
   // The verdict.
   if (verdictFrom !== null) {
     const p = (now - verdictFrom) / LIVE_VERDICT_MS;
-    if (p >= 1) set(verdict, fails ? "failed" : "done", 1);
+    if (p >= 1) set(verdict, unknown ? "unknown" : fails ? "failed" : "done", 1);
     else {
       set(verdict, "active", Math.max(0, p));
       moving = true;
@@ -431,37 +458,52 @@ export function liveFrames<D>(
     });
   }
 
-  const ended =
-    !running && (frames[verdict]?.status === "done" || frames[verdict]?.status === "failed");
+  // Not known whether a transaction landed: nor, then, whether its stages happened. Inline, that is
+  // every stage of the verifier, also those already played.
+  if (unknown) {
+    frames.forEach((f, i) => {
+      if (i === verdict || (f.status === "done" && !paced.has(i))) return;
+      const own = stageTxs.get(i);
+      const isOpen = (t: TxView) => wasSigned(t) && t.status !== "succeeded";
+      const open = !own || own.some(isOpen) || txs.some((t) => t.label === null && isOpen(t));
+      set(i, open ? "unknown" : "not-reached", 0);
+    });
+  }
+
+  const last = frames[verdict]?.status;
+  const ended = !running && (last === "done" || last === "failed" || last === "unknown");
   if (ended) moving = false;
 
   let focus = frames.findIndex((f) => f.status === "active");
   if (focus < 0) {
     focus = 0;
     frames.forEach((f, i) => {
-      if (f.status === "done" || f.status === "failed") focus = i;
+      if (f.status === "done" || f.status === "failed" || (i === verdict && ended)) focus = i;
     });
   }
 
   const error = op.finished?.error ?? null;
-  const reason = !fails
-    ? null
-    : witnessFailed
-      ? failureReason(track, "wrong-solution", null)
-      : error
-        ? failureText(error)
-        : "The run stopped before it finished.";
+  const reason =
+    failure === null
+      ? null
+      : witnessFailed
+        ? failureReason(track, "wrong-solution", null)
+        : error
+          ? failureText(error)
+          : unknown
+            ? "It is not known whether the transaction landed."
+            : "The run stopped before it finished.";
   facts.result = running
     ? null
-    : fails
-      ? reason
-      : "Accepted: the winner record is created and one prize is paid.";
+    : failure === null
+      ? "Accepted: the winner record is created and one prize is paid."
+      : reason;
 
   return {
     frames,
     focus,
     ended,
-    outcome: { failedStage, failure: fails ? failure : null, reason },
+    outcome: { failedStage: unknown ? null : failedStage, failure, reason },
     facts,
     variation: witnessFailed ? "wrong-solution" : rejected ? "copied-proof" : "valid",
     plan: livePlan(frames, verdict, fails),
@@ -473,13 +515,15 @@ export function liveFrames<D>(
 function livePlan(frames: readonly StageFrame[], verdict: number, fails: boolean): HoodPlan {
   const path: number[] = [];
   const notReached: number[] = [];
+  const notKnown: number[] = [];
   let failing: number | null = null;
   frames.forEach((f, i) => {
-    if (i === verdict) return;
+    if (f.status === "unknown") notKnown.push(i);
+    if (i === verdict || f.status === "unknown") return;
     if (f.status === "done" || f.status === "failed") path.push(i);
     else notReached.push(i);
     if (f.status === "failed" && failing === null) failing = i;
   });
   path.push(verdict);
-  return { path, failing, notReached, verdict, fails };
+  return { path, failing, notReached, notKnown, verdict, fails };
 }
