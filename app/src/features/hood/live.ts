@@ -292,7 +292,9 @@ export function liveFrames<D>(
     const map = track.chunked;
     const open = txs.find((t) => t.label === "open-proof-buffer") ?? null;
     const finish = txs.find((t) => t.label === "submit-buffered-proof") ?? null;
-    lastSigned = finish !== null && wasSigned(finish);
+    // Without its `tx.built` a transaction has no label, as when devnet reported no send for it: it
+    // may be the one that pays.
+    lastSigned = txs.some((t) => (t === finish || t.label === null) && wasSigned(t));
     const proof = op.proof;
     const chunkTotal = proof?.chunkTotal || generated?.chunks || 0;
     const counts = proof?.chunkCounts;
@@ -462,7 +464,8 @@ export function liveFrames<D>(
     frames.forEach((f, i) => {
       if (i === verdict || (f.status === "done" && !paced.has(i))) return;
       const own = stageTxs.get(i);
-      const open = !own || own.some((t) => wasSigned(t) && t.status !== "succeeded");
+      const isOpen = (t: TxView) => wasSigned(t) && t.status !== "succeeded";
+      const open = !own || own.some(isOpen) || txs.some((t) => t.label === null && isOpen(t));
       set(i, open ? "unknown" : "not-reached", 0);
     });
   }

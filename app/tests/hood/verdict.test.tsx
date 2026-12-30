@@ -1165,6 +1165,11 @@ interface UnknownCut {
   readonly alsoFinal?: TxStep;
   /** False: the outcome is unknown and no error is attached. */
   readonly error?: boolean;
+  /**
+   * The last transaction of the stream (the final one with `alsoFinal`, else the cut one) has no
+   * `tx.built`, as when devnet reported no send for it: the app cannot name it.
+   */
+  readonly unnamed?: boolean;
 }
 
 interface RawEvent {
@@ -1209,7 +1214,14 @@ function withUnknownEnding(run: ProofRun, cut: UnknownCut): ChainEvent[] {
       extra.push(stamp(e));
     }
   }
-  const all = [...kept, ...extra];
+  const lastTx = cut.alsoFinal
+    ? (raw.find(
+        (e, i) => mine(e, i) && e.type === "tx.built" && e.label === "submit-buffered-proof",
+      )?.txId as string)
+    : tx.txId;
+  const all = [...kept, ...extra].filter(
+    (e) => !(cut.unnamed && e.type === "tx.built" && (e as unknown as RawEvent).txId === lastTx),
+  );
   const signatures = (all as unknown as RawEvent[])
     .filter((e) => e.type === "tx.signed")
     .map((e) => e.signature as string);
@@ -1391,6 +1403,67 @@ const UNKNOWN_CASES: readonly UnknownCase[] = [
       "verify-final": "not-reached",
       "final-transaction": "unknown",
     },
+  },
+  {
+    name: "stark, every step landed and the final transaction was signed without a tx.built, no send reported",
+    track: STARK,
+    run: () => stark,
+    cut: { label: "submit-buffered-proof", upTo: "signed", unnamed: true },
+    kind: "unknown",
+    stages: {
+      upload: "done",
+      "verify-transcript": "done",
+      "verify-queries": "done",
+      "verify-final": "done",
+      "final-transaction": "unknown",
+    },
+  },
+  {
+    name: "stark, a step's result is open and a second transaction was signed without a tx.built",
+    track: STARK,
+    run: () => stark,
+    cut: { label: "verify-proof-step", nth: 2, upTo: "sent", alsoFinal: "signed", unnamed: true },
+    kind: "unknown",
+    stages: {
+      upload: "done",
+      "verify-transcript": "done",
+      "verify-queries": "unknown",
+      "verify-final": "unknown",
+      "final-transaction": "unknown",
+    },
+  },
+  {
+    name: "stark, a step's result is open and an unnamed transaction was never signed",
+    track: STARK,
+    run: () => stark,
+    cut: {
+      label: "verify-proof-step",
+      nth: 2,
+      upTo: "sent",
+      alsoFinal: "awaiting-signature",
+      unnamed: true,
+    },
+    kind: "unknown-step",
+    stages: {
+      upload: "done",
+      "verify-transcript": "done",
+      "verify-queries": "unknown",
+      ...STARK_FINAL_OPEN,
+    },
+  },
+  {
+    name: "groth16, the only transaction was signed without a tx.built",
+    track: G16,
+    run: () => g16.good,
+    cut: { label: "submit-proof", upTo: "signed", unnamed: true },
+    kind: "unknown",
+  },
+  {
+    name: "plonk, the only transaction was signed without a tx.built",
+    track: PLONK,
+    run: () => plonk,
+    cut: { label: "submit-proof", upTo: "signed", unnamed: true },
+    kind: "unknown",
   },
 ];
 
