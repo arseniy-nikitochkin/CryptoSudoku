@@ -164,9 +164,10 @@ export async function settle(): Promise<void> {
     if (control("Pause")) return;
     const stage = document.querySelector<HTMLElement>("[data-hood-stage-control]");
     if (stage?.dataset.hoodStageControl !== "moving") return;
-    // A stage that ends in failure is "failed" at its end, as one that succeeds is "done".
+    // A stage that ends in failure is "failed" at its end, as one that succeeds is "done", and one
+    // whose outcome is not known is "unknown".
     const status = document.querySelector<HTMLElement>("[data-hood-stage-view]")?.dataset.status;
-    if (status === "done" || status === "failed") {
+    if (status === "done" || status === "failed" || status === "unknown") {
       await act(async () => {
         fireEvent.click(stage);
       });
@@ -192,7 +193,7 @@ export async function jumpAndHold(id: string, toEnd = false): Promise<void> {
     // The stage plays to its end, where it is held.
     await waitFor(
       () =>
-        expect(["done", "failed"]).toContain(
+        expect(["done", "failed", "unknown"]).toContain(
           document.querySelector<HTMLElement>("[data-hood-stage-view]")?.dataset.status,
         ),
       60_000,

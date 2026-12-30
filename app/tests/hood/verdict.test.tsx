@@ -19,6 +19,7 @@ import { type ChainEvent, createMemorySolutionStore, schemeByKey } from "../../s
 import { createSimulatedGateway } from "../../src/chain/simulated/simulated-gateway.ts";
 import type { OperationView } from "../../src/features/activity/model.ts";
 import { HintLayer } from "../../src/features/hood/draw/hints.tsx";
+import LiveTheatre from "../../src/features/hood/LiveTheatre.tsx";
 import { liveFrames } from "../../src/features/hood/live.ts";
 import {
   type DrawingProps,
@@ -37,14 +38,20 @@ import { plonkTrack } from "../../src/features/hood/tracks/plonk/track.ts";
 import { act, mountApp } from "../helpers/app.tsx";
 import { createInput, puzzle } from "../helpers/sim.ts";
 import {
+  advance,
   BASE,
+  control,
   fakeFrames,
   lastProveOp,
   type ProofRun,
   proofRun,
   railButton,
+  railStatuses,
   SPACING,
   setReducedMotion,
+  settle,
+  shownStage,
+  shownStatus,
   shownSvg,
   waitFor,
 } from "./helpers.tsx";
@@ -415,14 +422,14 @@ const part = (hint: string) => svg().querySelector<SVGElement>(`[data-hint="${hi
 const partText = (hint: string) => labels(part(hint) as SVGElement).join(" | ");
 
 /** The seal's state, from its hook: open (no verdict yet), accepted or failed. */
-function seal(): "accepted" | "failed" | "open" | "none" {
+function seal(): "accepted" | "failed" | "unknown" | "open" | "none" {
   const v = document.querySelector("[data-verdict-seal]")?.getAttribute("data-verdict-seal");
-  return v === "accepted" || v === "failed" || v === "open" ? v : "none";
+  return v === "accepted" || v === "failed" || v === "unknown" || v === "open" ? v : "none";
 }
 /** The mark in the seal, from its hook; "none" until one is drawn. */
-function mark(): "check" | "cross" | "waiting" | "none" {
+function mark(): "check" | "cross" | "question" | "waiting" | "none" {
   const v = document.querySelector("[data-verdict-mark]")?.getAttribute("data-verdict-mark");
-  return v === "check" || v === "cross" || v === "waiting" ? v : "none";
+  return v === "check" || v === "cross" || v === "question" || v === "waiting" ? v : "none";
 }
 /** The mark really is drawn: a path of its own sits under the hook, one stroke for a check, two for a cross. */
 function markStrokes(): number {
@@ -1125,5 +1132,801 @@ describe("with reduced motion the stage arrives whole", () => {
       /accepted(?<! not accepted)/i.test(root.textContent ?? "") ? /$^/ : /$^/,
     );
     expect(root.querySelector("[data-hint=winner]")).not.toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------- 7. an outcome that is not known
+
+/*
+ * Spec 8, "In a live run": a run that ends while it is not known whether a transaction it signed landed
+ * (`OutcomeUnknown`) is shown neither as accepted nor as a failure. The simulation never ends a run so,
+ * so each ending is a real run cut at an exact event, with the SDK's ending written after it (an
+ * `operation.finished` with outcome "unknown" and an `outcome-unknown` error), as the other endings the
+ * simulation cannot produce are.
+ *
+ * - The transaction that records the winner and pays was signed: the verdict says it is not known
+ *   whether the winner was recorded and paid. It was never signed: it says that neither happened.
+ * - Stages that happen partly or wholly in the transaction in question are "unknown" (inline, every
+ *   stage of the verifier); stages whose transactions were all never signed are "not-reached"; the
+ *   others keep their state.
+ */
+
+type TxStep = "built" | "awaiting-signature" | "signed" | "sent";
+const TX_STEPS: readonly TxStep[] = ["built", "awaiting-signature", "signed", "sent"];
+
+interface UnknownCut {
+  /** The label of the transaction after whose event the run is cut. */
+  readonly label: string;
+  /** Which transaction of that label, from 0. */
+  readonly nth?: number;
+  /** The last event of it that was reported. */
+  readonly upTo: TxStep;
+  /** Also the final transaction of a chunked proof, as far as this event, though the run is cut earlier. */
+  readonly alsoFinal?: TxStep;
+  /** False: the outcome is unknown and no error is attached. */
+  readonly error?: boolean;
+  /**
+   * The last transaction of the stream (the final one with `alsoFinal`, else the cut one) has no
+   * `tx.built`, as when devnet reported no send for it: the app cannot name it.
+   */
+  readonly unnamed?: boolean;
+}
+
+interface RawEvent {
+  type: string;
+  txId?: string;
+  label?: string;
+  signature?: string;
+  seq: number;
+  at: number;
+}
+
+/** A real run cut where its transaction reached `upTo`, and then ended with an unknown outcome. */
+function withUnknownEnding(run: ProofRun, cut: UnknownCut): ChainEvent[] {
+  const raw = run.events as unknown as RawEvent[];
+  const mine = (e: RawEvent, i: number) => i >= run.start && e.type.startsWith("tx.");
+  const tx = raw.filter((e, i) => mine(e, i) && e.type === "tx.built" && e.label === cut.label)[
+    cut.nth ?? 0
+  ];
+  if (!tx) throw new Error(`the run has no ${cut.nth ?? 0}th ${cut.label} transaction`);
+  const at = raw.findIndex(
+    (e, i) => mine(e, i) && e.type === `tx.${cut.upTo}` && e.txId === tx.txId,
+  );
+  if (at < 0) throw new Error(`${cut.label} never reached ${cut.upTo}`);
+  const kept = run.events.slice(0, at + 1);
+  const last = kept[kept.length - 1] as ChainEvent;
+  let seq = last.seq;
+  let when = last.at;
+  const stamp = (e: object): ChainEvent => {
+    seq += 1;
+    when += SPACING;
+    return { ...e, seq, at: when } as unknown as ChainEvent;
+  };
+  const extra: ChainEvent[] = [];
+  if (cut.alsoFinal) {
+    const final = raw.find(
+      (e, i) => mine(e, i) && e.type === "tx.built" && e.label === "submit-buffered-proof",
+    );
+    if (!final) throw new Error("the run has no final transaction");
+    for (const step of TX_STEPS.slice(0, TX_STEPS.indexOf(cut.alsoFinal) + 1)) {
+      const e = raw.find((x, i) => mine(x, i) && x.type === `tx.${step}` && x.txId === final.txId);
+      if (!e) throw new Error(`the final transaction never reached ${step}`);
+      extra.push(stamp(e));
+    }
+  }
+  const lastTx = cut.alsoFinal
+    ? (raw.find(
+        (e, i) => mine(e, i) && e.type === "tx.built" && e.label === "submit-buffered-proof",
+      )?.txId as string)
+    : tx.txId;
+  const all = [...kept, ...extra].filter(
+    (e) => !(cut.unnamed && e.type === "tx.built" && (e as unknown as RawEvent).txId === lastTx),
+  );
+  const signatures = (all as unknown as RawEvent[])
+    .filter((e) => e.type === "tx.signed")
+    .map((e) => e.signature as string);
+  const body = {
+    seq: last.seq,
+    at: last.at,
+    slot: last.slot,
+    unixTimestamp: last.unixTimestamp,
+    operationId: last.operationId,
+    simulated: true,
+  };
+  return [
+    ...all,
+    stamp({
+      ...body,
+      type: "operation.finished",
+      kind: "prove-and-submit",
+      outcome: "unknown",
+      error:
+        cut.error === false
+          ? null
+          : { kind: "outcome-unknown", action: "prove-and-submit", signatures, bounty: run.bounty },
+      result: null,
+    }),
+  ];
+}
+
+type Expected = "done" | "unknown" | "not-reached";
+
+interface UnknownCase {
+  readonly name: string;
+  readonly track: Track;
+  readonly run: () => ProofRun;
+  readonly cut: UnknownCut;
+  /** "unknown": the transaction that records the winner and pays was signed. "unknown-step": it never was. */
+  readonly kind: "unknown" | "unknown-step";
+  /** The stages that are not simply done, of a chunked proof. Inline, the verifier's stages are unknown. */
+  readonly stages?: Readonly<Record<string, Expected>>;
+}
+
+/** The state each stage must have, by id: the spec's rule, written out for the case. */
+function expectedStages(c: UnknownCase): Record<string, Expected | readonly Expected[]> {
+  const out: Record<string, Expected | readonly Expected[]> = {};
+  for (const s of c.track.stages) {
+    if (s.side === "statement" || s.side === "prover" || s.side === "proof") out[s.id] = "done";
+    else if (s.side === "verdict") out[s.id] = "unknown";
+    else if (c.stages) out[s.id] = c.stages[s.id] as Expected;
+    // Inline: the verifier happens in the transaction. The stage that sends it is partly in it, or
+    // done: the spec lists the verifier's stages only.
+    else out[s.id] = s.side === "verifier" ? "unknown" : ["done", "unknown"];
+  }
+  return out;
+}
+
+const STARK_FINAL_OPEN = {
+  "verify-final": "not-reached",
+  "final-transaction": "not-reached",
+} as const;
+const UNKNOWN_CASES: readonly UnknownCase[] = [
+  {
+    name: "groth16, sent",
+    track: G16,
+    run: () => g16.good,
+    cut: { label: "submit-proof", upTo: "sent" },
+    kind: "unknown",
+  },
+  {
+    name: "groth16, signed and no send reported",
+    track: G16,
+    run: () => g16.good,
+    cut: { label: "submit-proof", upTo: "signed" },
+    kind: "unknown",
+  },
+  {
+    name: "plonk, sent",
+    track: PLONK,
+    run: () => plonk,
+    cut: { label: "submit-proof", upTo: "sent" },
+    kind: "unknown",
+  },
+  {
+    name: "plonk, signed and no send reported",
+    track: PLONK,
+    run: () => plonk,
+    cut: { label: "submit-proof", upTo: "signed" },
+    kind: "unknown",
+  },
+  {
+    name: "stark, in the upload",
+    track: STARK,
+    run: () => stark,
+    cut: { label: "write-proof-chunk", upTo: "sent" },
+    kind: "unknown-step",
+    stages: {
+      upload: "unknown",
+      "verify-transcript": "not-reached",
+      "verify-queries": "not-reached",
+      ...STARK_FINAL_OPEN,
+    },
+  },
+  {
+    name: "stark, in a middle verification step",
+    track: STARK,
+    run: () => stark,
+    cut: { label: "verify-proof-step", nth: 2, upTo: "sent" },
+    kind: "unknown-step",
+    stages: {
+      upload: "done",
+      "verify-transcript": "done",
+      "verify-queries": "unknown",
+      ...STARK_FINAL_OPEN,
+    },
+  },
+  {
+    name: "stark, in the final transaction, sent",
+    track: STARK,
+    run: () => stark,
+    cut: { label: "submit-buffered-proof", upTo: "sent" },
+    kind: "unknown",
+    stages: {
+      upload: "done",
+      "verify-transcript": "done",
+      "verify-queries": "done",
+      "verify-final": "done",
+      "final-transaction": "unknown",
+    },
+  },
+  {
+    name: "stark, in the final transaction, signed and no send reported",
+    track: STARK,
+    run: () => stark,
+    cut: { label: "submit-buffered-proof", upTo: "signed" },
+    kind: "unknown",
+    stages: {
+      upload: "done",
+      "verify-transcript": "done",
+      "verify-queries": "done",
+      "verify-final": "done",
+      "final-transaction": "unknown",
+    },
+  },
+  {
+    name: "stark, the final transaction built and never signed, every step landed",
+    track: STARK,
+    run: () => stark,
+    cut: { label: "submit-buffered-proof", upTo: "built" },
+    kind: "unknown-step",
+    stages: {
+      upload: "done",
+      "verify-transcript": "done",
+      "verify-queries": "done",
+      "verify-final": "done",
+      "final-transaction": "not-reached",
+    },
+  },
+  {
+    name: "stark, a step's result is open and the final transaction was built and never signed",
+    track: STARK,
+    run: () => stark,
+    cut: { label: "verify-proof-step", nth: 5, upTo: "sent", alsoFinal: "built" },
+    kind: "unknown-step",
+    stages: {
+      upload: "done",
+      "verify-transcript": "done",
+      "verify-queries": "unknown",
+      ...STARK_FINAL_OPEN,
+    },
+  },
+  {
+    name: "stark, a step's result is open and the final transaction was signed",
+    track: STARK,
+    run: () => stark,
+    cut: { label: "verify-proof-step", nth: 5, upTo: "sent", alsoFinal: "signed" },
+    kind: "unknown",
+    stages: {
+      upload: "done",
+      "verify-transcript": "done",
+      "verify-queries": "unknown",
+      "verify-final": "not-reached",
+      "final-transaction": "unknown",
+    },
+  },
+  {
+    name: "stark, every step landed and the final transaction was signed without a tx.built, no send reported",
+    track: STARK,
+    run: () => stark,
+    cut: { label: "submit-buffered-proof", upTo: "signed", unnamed: true },
+    kind: "unknown",
+    stages: {
+      upload: "done",
+      "verify-transcript": "done",
+      "verify-queries": "done",
+      "verify-final": "done",
+      "final-transaction": "unknown",
+    },
+  },
+  {
+    name: "stark, a step's result is open and a second transaction was signed without a tx.built",
+    track: STARK,
+    run: () => stark,
+    cut: { label: "verify-proof-step", nth: 2, upTo: "sent", alsoFinal: "signed", unnamed: true },
+    kind: "unknown",
+    stages: {
+      upload: "done",
+      "verify-transcript": "done",
+      "verify-queries": "unknown",
+      "verify-final": "unknown",
+      "final-transaction": "unknown",
+    },
+  },
+  {
+    name: "stark, a step's result is open and an unnamed transaction was never signed",
+    track: STARK,
+    run: () => stark,
+    cut: {
+      label: "verify-proof-step",
+      nth: 2,
+      upTo: "sent",
+      alsoFinal: "awaiting-signature",
+      unnamed: true,
+    },
+    kind: "unknown-step",
+    stages: {
+      upload: "done",
+      "verify-transcript": "done",
+      "verify-queries": "unknown",
+      ...STARK_FINAL_OPEN,
+    },
+  },
+  {
+    name: "groth16, the only transaction was signed without a tx.built",
+    track: G16,
+    run: () => g16.good,
+    cut: { label: "submit-proof", upTo: "signed", unnamed: true },
+    kind: "unknown",
+  },
+  {
+    name: "plonk, the only transaction was signed without a tx.built",
+    track: PLONK,
+    run: () => plonk,
+    cut: { label: "submit-proof", upTo: "signed", unnamed: true },
+    kind: "unknown",
+  },
+];
+
+const unknownEvents = (c: UnknownCase, error = true) =>
+  withUnknownEnding(c.run(), { ...c.cut, error });
+const unknownScene = (c: UnknownCase, error = true, afterMs = 60_000) =>
+  liveScene(c.track, c.run(), unknownEvents(c, error), afterMs);
+/** Every stage's frame, by id, at a time well after the run's end. */
+function stageStates(c: UnknownCase, error = true): Record<string, string> {
+  const events = unknownEvents(c, error);
+  const op = lastProveOp(events);
+  const r = liveFrames(c.track, op, c.run().scheme, op.lastAt + 60_000);
+  return Object.fromEntries(c.track.stages.map((s, i) => [s.id, r.frames[i]?.status as string]));
+}
+
+/** The text a hint shows when the pointer rests on one of the drawing's parts. */
+async function hintOf(hint: string): Promise<string> {
+  const el = part(hint) as Element;
+  await act(async () => {
+    fireEvent.pointerOver(el, { pointerType: "mouse", bubbles: true });
+  });
+  // The hint's name, then its text: only the text is read.
+  const box = document.querySelector("[data-hood-hint]");
+  const tip = box?.children[1]?.textContent ?? box?.textContent ?? "";
+  await act(async () => {
+    fireEvent.pointerOut(el, { pointerType: "mouse", bubbles: true });
+  });
+  return tip;
+}
+
+/** Words of a failure, of the ending of a run, of a wait: none may appear on an unknown outcome. */
+const FAILURE_WORDS =
+  /rejected|refused|declin|cancel|expired|not completed|no proof|failed|did not accept|stopped before|not signed|wrong|copied/i;
+
+describe("the cases are real cuts of real runs", () => {
+  it.each(UNKNOWN_CASES)(
+    "$name: the run ends unknown, with the transaction cut where it says",
+    (c) => {
+      const events = unknownEvents(c);
+      const op = lastProveOp(events);
+      expect(op.status).toBe("unknown");
+      expect(op.finished?.error).toMatchObject({
+        kind: "outcome-unknown",
+        action: "prove-and-submit",
+      });
+      const signed = events.filter((e) => e.type === "tx.signed").length;
+      const err = op.finished?.error as unknown as { signatures: string[] } | null;
+      expect(err?.signatures).toHaveLength(signed);
+    },
+  );
+});
+
+describe.each(UNKNOWN_CASES)("an unknown outcome: $name", (c) => {
+  it("is neither accepted nor a failure: the verdict stage is not known, not done and not failed", () => {
+    const s = unknownScene(c);
+    expect(s.frame.status).toBe("unknown");
+    expect(s.ctx.outcome.failedStage).toBeNull();
+    expect(s.ctx.outcome.failure).toBe(c.kind);
+    expect(s.ctx.live?.result).not.toBeNull();
+  });
+
+  it("draws a question in an unknown seal: no check, no cross, no wait", () => {
+    show(unknownScene(c));
+    expect(mark()).toBe("question");
+    expect(seal()).toBe("unknown");
+    expect(markStrokes()).toBeGreaterThan(0);
+    expect(visible()).not.toMatch(/waiting/i);
+  });
+
+  it("says in words that the outcome is not known, and never accepted or any failure", () => {
+    const s = unknownScene(c);
+    show(s);
+    expect(visible()).toMatch(/not known/i);
+    expect(visible()).not.toMatch(FAILURE_WORDS);
+    expect(desc()).toMatch(/not known/i);
+    expect(desc()).not.toMatch(/rejected|refused|declin|cancel|expired|did not accept|failed/i);
+    expectNoSuccessClaims(s);
+    const summary = verdictOf(s.track).summary(s.ctx);
+    expect(summary).toMatch(/not known/i);
+    expect(summary).not.toMatch(/^accepted/i);
+    expect(summary).not.toMatch(/rejected|refused|declin|cancel|expired|did not accept|failed/i);
+  });
+
+  it("the summary, the text equivalent and the drawing tell the same: the final transaction was signed, or it was never", () => {
+    const s = unknownScene(c);
+    show(s);
+    const summary = verdictOf(s.track).summary(s.ctx);
+    const never = /never signed|was not signed/i;
+    for (const [what, text] of [
+      ["summary", summary],
+      ["text equivalent", desc()],
+      ["describe", verdictOf(s.track).describe(s.ctx)],
+    ] as const) {
+      expect(text, what).toMatch(/not known/i);
+      if (c.kind === "unknown-step") expect(text, what).toMatch(never);
+      else expect(text, what).not.toMatch(never);
+    }
+    expect(visible()).toMatch(/not known/i);
+  });
+
+  if (c.kind === "unknown") {
+    it("the final transaction was signed: it is not known whether the winner was recorded and paid", async () => {
+      const s = unknownScene(c);
+      show(s);
+      for (const card of ["winner", "prize"]) {
+        expect(partText(card), card).toMatch(/not known/i);
+        expect(partText(card), card).not.toMatch(
+          /not created|not paid|share paid|created for|pending/i,
+        );
+      }
+      expect(desc()).not.toMatch(/no winner record is created|no prize is paid|nobody is paid/i);
+      expect(desc()).not.toMatch(/never signed|was not signed/i);
+      const summary = verdictOf(s.track).summary(s.ctx);
+      expect(summary).toMatch(/winner/i);
+      expect(summary).toMatch(/paid|pay/i);
+      expect(summary).not.toMatch(
+        /never signed|was not signed|nobody is paid|nothing (was|is) recorded/i,
+      );
+      // The hints agree.
+      for (const card of ["winner", "prize"]) {
+        const tip = await hintOf(card);
+        expect(tip, `${card} hint`).toMatch(/not known/i);
+        expect(tip, `${card} hint`).not.toMatch(
+          /not created\.|not paid\.|marks this solver|share of the prize pool, paid/i,
+        );
+      }
+      const verdictTip = await hintOf("verdict");
+      expect(verdictTip).toMatch(/not (said|known)|landed/i);
+      expect(verdictTip).not.toMatch(/was accepted|nobody is paid|never signed/i);
+    });
+  } else {
+    it("the final transaction was never signed: the verdict says neither happened", async () => {
+      const s = unknownScene(c);
+      show(s);
+      expectNothingCreatedOrPaid();
+      for (const card of ["winner", "prize"])
+        expect(partText(card), card).not.toMatch(/not known|pending/i);
+      expect(desc()).toMatch(/never signed|was not signed|not signed/i);
+      expect(desc()).toMatch(/no winner record|no prize|nobody|not created/i);
+      const summary = verdictOf(s.track).summary(s.ctx);
+      expect(summary).toMatch(/never signed|was not signed|not signed/i);
+      for (const card of ["winner", "prize"]) {
+        const tip = await hintOf(card);
+        expect(tip, `${card} hint`).toMatch(/\bnot\b|\bno\b/i);
+        expect(tip, `${card} hint`).not.toMatch(
+          /not known|marks this solver|share of the prize pool, paid/i,
+        );
+      }
+      const verdictTip = await hintOf("verdict");
+      expect(verdictTip).toMatch(/never signed|was not signed|not signed/i);
+      expect(verdictTip).toMatch(/nobody|not paid|nothing/i);
+      expect(verdictTip).not.toMatch(/was accepted/i);
+    });
+  }
+
+  it("the line from the puzzle to the seal is dashed: the run did not show that the proof reached the program", () => {
+    show(unknownScene(c));
+    expect(proofWire()).toBe("dashed");
+  });
+
+  it("the stages of the transaction in question are not known, those never signed are not reached, the others keep their state", () => {
+    const states = stageStates(c);
+    const want = expectedStages(c);
+    for (const s of c.track.stages) {
+      const w = want[s.id];
+      const got = states[s.id] as string;
+      if (Array.isArray(w)) expect(w, `${s.id}: ${got}`).toContain(got);
+      else expect(got, s.id).toBe(w);
+    }
+    expect(Object.values(states)).not.toContain("failed");
+  });
+
+  it("an unknown outcome with no error attached behaves the same", () => {
+    const withError = unknownScene(c);
+    const without = unknownScene(c, false);
+    expect(without.ctx.outcome.failure).toBe(c.kind);
+    expect(without.frame.status).toBe("unknown");
+    expect(stageStates(c, false)).toEqual(stageStates(c, true));
+    show(without);
+    expect(mark()).toBe("question");
+    expect(seal()).toBe("unknown");
+    const a = visible();
+    const d = desc();
+    cleanup();
+    show(withError);
+    expect(visible()).toBe(a);
+    expect(desc()).toBe(d);
+    expect(verdictOf(without.track).summary(without.ctx)).toBe(
+      verdictOf(withError.track).summary(withError.ctx),
+    );
+  });
+
+  it("while the verdict plays it never shows a check or a cross, a closed accepted or failed seal", () => {
+    const s = unknownScene(c);
+    const { again } = show(s, { status: "active", progress: 0 });
+    for (let k = 0; k <= 100; k += 5) {
+      again({ status: k < 100 ? "active" : "unknown", progress: k / 100 });
+      expect(["none", "question"], `mark at ${k}`).toContain(mark());
+      expect(["open", "unknown", "none"], `seal at ${k}`).toContain(seal());
+      expect(visible(), `at ${k}`).not.toMatch(FAILURE_WORDS);
+      expect(visible().replace(/\bnot known\b/gi, ""), `at ${k}`).not.toMatch(/\baccepted\b/i);
+    }
+  });
+
+  it("is told from every other ending: the headline differs from a failure's and from an accepted one", () => {
+    show(unknownScene(c));
+    const head = labels().join(" ");
+    cleanup();
+    show(liveScene(G16, g16.expired));
+    expect(labels().join(" ")).not.toBe(head);
+    cleanup();
+    show(labScene(G16, "valid"));
+    expect(labels().join(" ")).not.toBe(head);
+  });
+});
+
+describe("an unknown outcome with no send reported, inline, is the same as one sent", () => {
+  it.each([
+    ["groth16", G16, () => g16.good],
+    ["plonk", PLONK, () => plonk],
+  ] as const)(
+    "%s: every stage of the verifier is not known whichever way the transaction was cut",
+    (_n, track, run) => {
+      const at = (upTo: TxStep) => {
+        const events = withUnknownEnding(run(), { label: "submit-proof", upTo });
+        const op = lastProveOp(events);
+        return liveFrames(track, op, run().scheme, op.lastAt + 60_000).frames.map((f) => f.status);
+      };
+      const verifier = track.stages.flatMap((s, i) => (s.side === "verifier" ? [i] : []));
+      expect(verifier.length).toBeGreaterThan(0);
+      for (const upTo of ["signed", "sent"] as const)
+        for (const i of verifier)
+          expect(at(upTo)[i], `${upTo}: ${track.stages[i]?.id}`).toBe("unknown");
+    },
+  );
+
+  it("the verifier's stages are all not known too while the verifier would still have been playing", () => {
+    // Soon after the send, the stages would still be drawn as playing; an ending says they are not known.
+    const events = withUnknownEnding(g16.good, { label: "submit-proof", upTo: "sent" });
+    const op = lastProveOp(events);
+    const r = liveFrames(G16, op, g16.good.scheme, op.lastAt + 50);
+    const verifier = G16.stages.flatMap((s, i) => (s.side === "verifier" ? [i] : []));
+    for (const i of verifier) expect(r.frames[i]?.status, G16.stages[i]?.id).toBe("unknown");
+  });
+});
+
+describe("the endings that are not unknown are not turned into one", () => {
+  it.each(ENDINGS.map((e) => [e.name, e] as const))("%s", (_n, e) => {
+    const s = e.scene();
+    expect(s.ctx.outcome.failure).not.toBe("unknown");
+    expect(s.ctx.outcome.failure).not.toBe("unknown-step");
+    expect(s.frame.status).not.toBe("unknown");
+    show(s);
+    expect(mark()).toBe("cross");
+    expect(visible()).not.toMatch(/not known/i);
+  });
+
+  it("an accepted run is not turned into one", () => {
+    for (const [track, run] of [
+      [G16, g16.good],
+      [PLONK, plonk],
+      [STARK, stark],
+    ] as const) {
+      const s = liveScene(track, run);
+      expect(s.frame.status).toBe("done");
+      expect(s.ctx.outcome.failure).toBeNull();
+      cleanup();
+      show(s);
+      expect(seal()).toBe("accepted");
+      expect(mark()).toBe("check");
+    }
+  });
+});
+
+// ---------------------------------------------------------------- 7b. the line from the puzzle to the seal
+
+/**
+ * The wire from the puzzle to the seal, the horizontal curve between them: "solid" when it is drawn in
+ * with a stroke offset, "dashed" when it is a dashed line, "none" when it is not drawn.
+ */
+function proofWire(): "solid" | "dashed" | "none" {
+  const wires = [...svg().querySelectorAll<SVGPathElement>("path")].filter((p) => {
+    const m = /^M([\d.-]+) ([\d.-]+)C.* ([\d.-]+) ([\d.-]+)$/.exec(p.getAttribute("d") ?? "");
+    return m !== null && m[2] === m[4] && p.getAttribute("stroke-width") === "1.1";
+  });
+  if (wires.length === 0) return "none";
+  expect(wires, "one line from the puzzle to the seal").toHaveLength(1);
+  const w = wires[0] as SVGPathElement;
+  return w.hasAttribute("pathLength")
+    ? "solid"
+    : w.getAttribute("stroke-dasharray")
+      ? "dashed"
+      : "none";
+}
+
+describe("the line from the puzzle to the seal", () => {
+  const REACHED_ENDING = /refuses it|rejects|rejected|expires while/;
+  it.each(ACCEPTED_SCENES)("is solid when the proof is accepted, %s", (_n, scene) => {
+    show(scene());
+    expect(proofWire()).toBe("solid");
+  });
+
+  it.each(ENDINGS.filter((e) => REACHED_ENDING.test(e.name)).map((e) => [e.name, e] as const))(
+    "is solid when the proof reached the program: %s",
+    (_n, e) => {
+      show(e.scene());
+      expect(proofWire()).toBe("solid");
+    },
+  );
+
+  it.each(ENDINGS.filter((e) => !REACHED_ENDING.test(e.name)).map((e) => [e.name, e] as const))(
+    "is dashed when it did not or it is not shown that it did: %s",
+    (_n, e) => {
+      show(e.scene());
+      expect(proofWire()).toBe("dashed");
+    },
+  );
+
+  it("is dashed for a wrong solution in the lab, and solid for a copied proof", () => {
+    show(labScene(G16, "wrong-solution"));
+    expect(proofWire()).toBe("dashed");
+    cleanup();
+    show(labScene(G16, "copied-proof"));
+    expect(proofWire()).toBe("solid");
+  });
+
+  it("is dashed while the verdict waits, since nothing shows yet that the proof arrived", () => {
+    const r = g16.good;
+    const lastSent = r.events.findLastIndex((e) => e.type === "tx.sent");
+    show(liveScene(G16, r, r.events.slice(0, lastSent + 1), 200));
+    expect(proofWire()).not.toBe("none");
+  });
+});
+
+// ---------------------------------------------------------------- 7c. stepping through after the run
+
+describe.each([
+  UNKNOWN_CASES.find((c) => c.name === "groth16, sent"),
+  UNKNOWN_CASES.find((c) => c.name === "stark, in a middle verification step"),
+  UNKNOWN_CASES.find((c) => c.name === "stark, in the final transaction, sent"),
+  UNKNOWN_CASES.find((c) => c.name === "plonk, signed and no send reported"),
+] as UnknownCase[])("after a run with an unknown outcome ends: $name", (c) => {
+  const open = async (error = true) => {
+    const events = unknownEvents(c, error);
+    fakeFrames({ date: lastProveOp(events).lastAt + 120_000 });
+    render(<LiveTheatre op={lastProveOp(events)} board={c.run().board} />);
+    await waitFor(() => {
+      if (!document.querySelector("li[data-hood-stage]")) throw new Error("not drawn yet");
+    });
+    await advance(5_000);
+    await settle();
+  };
+  const click = async (el: HTMLElement | null) => {
+    if (!el) throw new Error("no such control");
+    await act(async () => {
+      fireEvent.click(el);
+    });
+    await settle();
+  };
+  const ids = c.track.stages.map((s) => s.id);
+
+  it("rests on the verdict, not known, with the stages listed as the rule says", async () => {
+    await open();
+    expect(shownStage()).toBe("verdict");
+    expect(shownStatus()).toBe("unknown");
+    const states = railStatuses();
+    const want = expectedStages(c);
+    for (const id of ids) {
+      const w = want[id];
+      if (Array.isArray(w)) expect(w, `${id}: ${states[id]}`).toContain(states[id]);
+      else expect(states[id], id).toBe(w);
+    }
+    expect(Object.values(states)).not.toContain("failed");
+    expect(shownSvg()?.textContent).toMatch(/not known/i);
+  });
+
+  it("does not keep moving: nothing changes as time passes", async () => {
+    await open();
+    const before = { stage: shownStage(), statuses: railStatuses(), text: shownSvg()?.textContent };
+    for (let k = 0; k < 4; k++) await advance(30_000);
+    expect({
+      stage: shownStage(),
+      statuses: railStatuses(),
+      text: shownSvg()?.textContent,
+    }).toEqual(before);
+    expect(mark()).toBe("question");
+    expect(seal()).toBe("unknown");
+  });
+
+  it("the engine reports the run as ended and not moving", () => {
+    const events = unknownEvents(c);
+    const op = lastProveOp(events);
+    const r = liveFrames(c.track, op, c.run().scheme, op.lastAt + 60_000);
+    expect(r.ended).toBe(true);
+    expect(r.moving).toBe(false);
+    expect(r.plan.fails).toBe(false);
+    expect(r.plan.failing).toBeNull();
+  });
+
+  it("a stage that is not known cannot be opened, and nor can one that was not reached", async () => {
+    await open();
+    const states = railStatuses();
+    for (const id of ids) {
+      const button = railButton(id);
+      // The verdict is where the run ended: it is shown, though its own outcome is not known.
+      if (id !== "verdict" && (states[id] === "unknown" || states[id] === "not-reached")) {
+        expect(button, `${id} (${states[id]})`).toBeNull();
+      } else {
+        expect(button, `${id} (${states[id]})`).not.toBeNull();
+      }
+    }
+    expect(railButton("verdict")).not.toBeNull();
+  });
+
+  it("steps back over the stages that are known and forward again to the same verdict", {
+    timeout: 240_000,
+  }, async () => {
+    await open();
+    const verdictText = shownSvg()?.textContent;
+    const states = railStatuses();
+    const known = ids.filter((id) => states[id] === "done");
+    const seen: string[] = [];
+    let guard = 0;
+    while (control("Previous stage")?.getAttribute("aria-disabled") !== "true" && guard++ < 40) {
+      await click(control("Previous stage"));
+      seen.push(shownStage() as string);
+      expect(shownStatus(), `${shownStage()}`).toBe("done");
+    }
+    // Every stage reached was a known one, in reverse order, down to the first.
+    expect(seen).toEqual([...known].reverse());
+    expect(seen).not.toContain("verdict");
+    guard = 0;
+    while (control("Next stage")?.getAttribute("aria-disabled") !== "true" && guard++ < 40)
+      await click(control("Next stage"));
+    expect(shownStage()).toBe("verdict");
+    expect(shownStatus()).toBe("unknown");
+    expect(shownSvg()?.textContent).toBe(verdictText);
+    expect(mark()).toBe("question");
+    expect(seal()).toBe("unknown");
+  });
+
+  it("each stage that was known can be jumped to and back to the verdict, which is the same", async () => {
+    await open();
+    const verdictText = shownSvg()?.textContent;
+    const states = railStatuses();
+    const first = ids.find((id) => states[id] === "done") as string;
+    await click(railButton(first));
+    expect(shownStage()).toBe(first);
+    await click(railButton("verdict"));
+    expect(shownStage()).toBe("verdict");
+    expect(shownSvg()?.textContent).toBe(verdictText);
+    expect(shownStatus()).toBe("unknown");
+  });
+
+  it("with no error attached the view is the same", async () => {
+    await open(true);
+    const a = { statuses: railStatuses(), text: shownSvg()?.textContent, stage: shownStage() };
+    cleanup();
+    await open(false);
+    expect({
+      statuses: railStatuses(),
+      text: shownSvg()?.textContent,
+      stage: shownStage(),
+    }).toEqual(a);
   });
 });

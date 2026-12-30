@@ -372,10 +372,11 @@ function useCrossfade(current: number, ms: number): number | null {
 }
 
 const STATUS_BADGE: Partial<
-  Record<StageFrame["status"], { text: string; tone: "danger" | "neutral" }>
+  Record<StageFrame["status"], { text: string; tone: "danger" | "neutral" | "warning" }>
 > = {
   failed: { text: "Failed", tone: "danger" },
   "not-reached": { text: "Not reached", tone: "neutral" },
+  unknown: { text: "Not known", tone: "warning" },
 };
 
 function StatusBadge({ status }: { status: StageFrame["status"] }) {
@@ -423,7 +424,9 @@ function Rail<D>({
                   "relative block h-[3px] overflow-hidden rounded-full @[64rem]/hood:hidden",
                   frame.status === "not-reached"
                     ? "bg-transparent outline-1 outline-line outline-dashed"
-                    : "bg-line",
+                    : frame.status === "unknown"
+                      ? "bg-transparent outline-1 outline-warning outline-dashed"
+                      : "bg-line",
                 )}
               >
                 <span
@@ -534,10 +537,12 @@ function Node({
         status === "active" && toneBorder,
         status === "upcoming" && "border-line-strong",
         status === "not-reached" && "border-line-strong border-dashed",
+        status === "unknown" && "border-warning border-dashed text-warning",
       )}
     >
       {status === "done" ? <IconCheck size={10} strokeWidth={2.5} /> : null}
       {status === "failed" ? <IconX size={10} strokeWidth={2.5} /> : null}
+      {status === "unknown" ? <span className="text-[0.625rem] leading-none">?</span> : null}
       {status === "active" ? (
         <span className={cn("hood-pulse size-1.5 rounded-full", toneBg)} />
       ) : null}

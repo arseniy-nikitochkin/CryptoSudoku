@@ -25,6 +25,8 @@ export interface HoodPlan {
   readonly failing: number | null;
   /** Stage indices the run never reaches. */
   readonly notReached: readonly number[];
+  /** Stage indices of which it is not known whether they happened; the verdict too when it is not known. */
+  readonly notKnown: readonly number[];
   /** Index of the verdict stage. */
   readonly verdict: number;
   /** The verdict is a failure: a stage failed, or the run was refused before any did. */
@@ -250,13 +252,20 @@ export function labPlan<D>(track: HoodTrack<D>, variation: HoodFailure | "valid"
     0,
     track.stages.findLastIndex((s) => s.side === "verdict"),
   );
-  const honest: HoodPlan = { path: all, failing: null, notReached: [], verdict, fails: false };
+  const honest: HoodPlan = {
+    path: all,
+    failing: null,
+    notReached: [],
+    notKnown: [],
+    verdict,
+    fails: false,
+  };
   if (variation === "valid") return honest;
   const failing = stageIndex(track, track.failsAt[variation]);
   if (failing < 0) return honest;
   const path = [...all.slice(0, failing + 1), verdict];
   const notReached = all.filter((i) => i > failing && i < verdict);
-  return { path, failing, notReached, verdict, fails: true };
+  return { path, failing, notReached, notKnown: [], verdict, fails: true };
 }
 
 /** Milliseconds each path position plays at 1×. */
@@ -267,18 +276,28 @@ export function planDurations<D>(track: HoodTrack<D>, plan: HoodPlan): number[] 
 /** A stage's frame from the clock. */
 export function framesFromClock(plan: HoodPlan, s: ClockState, stageCount: number): StageFrame[] {
   const notReached = new Set(plan.notReached);
+  const notKnown = new Set(plan.notKnown);
   // The stage the clock is on: a stage the run skips shows as not reached once the clock is past it.
   const here = plan.path[s.pos] ?? 0;
   const frames: StageFrame[] = [];
   for (let i = 0; i < stageCount; i++) {
     const q = plan.path.indexOf(i);
     if (q < 0) {
-      const status: StageStatus = notReached.has(i) && here > i ? "not-reached" : "upcoming";
+      const skipped: StageStatus = notKnown.has(i)
+        ? "unknown"
+        : notReached.has(i)
+          ? "not-reached"
+          : "upcoming";
+      const status = here > i ? skipped : "upcoming";
       frames.push({ status, progress: 0 });
       continue;
     }
     const end: StageStatus =
-      i === plan.failing || (i === plan.verdict && plan.fails) ? "failed" : "done";
+      i === plan.failing || (i === plan.verdict && plan.fails)
+        ? "failed"
+        : notKnown.has(i)
+          ? "unknown"
+          : "done";
     if (q < s.pos) {
       frames.push({ status: end, progress: 1 });
     } else if (q === s.pos) {

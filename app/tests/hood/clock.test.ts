@@ -429,3 +429,58 @@ describe("frames of the stages from the clock", () => {
     expect(f[idx("verdict")]).toBe("failed");
   });
 });
+
+describe("a plan with stages that are not known (a live run whose outcome is not known, spec 8)", () => {
+  const V = idx("verdict");
+  const open = idx("pairing");
+  const never = idx("pairing") - 1;
+  // The run reached the first two stages; the pairing check is of the transaction in question, the stage
+  // before it was never reached, the verdict is not known.
+  const plan = {
+    path: [0, 1, V],
+    failing: null,
+    notReached: [never],
+    notKnown: [open, V],
+    verdict: V,
+    fails: false,
+  };
+  const d = [1_000, 1_000, 1_000];
+  const at = (pos: number, elapsed: number) => ({ ...createClock(d), pos, elapsed });
+
+  it("a stage that is listed as not known shows as not known once the clock is past it, and not before", () => {
+    expect(framesFromClock(plan, at(1, 1_000), N)[open]?.status).toBe("upcoming");
+    const f = framesFromClock(plan, at(2, 0), N);
+    expect(f[open]?.status).toBe("unknown");
+    expect(f[never]?.status).toBe("not-reached");
+  });
+
+  it("the verdict plays and ends as not known, never done and never failed", () => {
+    const playing = framesFromClock(plan, at(2, 500), N)[V];
+    expect(playing?.status).toBe("active");
+    const ended = framesFromClock(plan, at(2, 1_000), N);
+    expect(ended[V]).toMatchObject({ status: "unknown", progress: 1 });
+    expect(ended.map((f) => f.status)).not.toContain("failed");
+    // The stages it did reach keep their state.
+    expect(ended[0]?.status).toBe("done");
+    expect(ended[1]?.status).toBe("done");
+  });
+
+  it("a stage on the path that is listed as not known ends as not known, and is active while it plays", () => {
+    const own = { ...plan, path: [0, 1, 2, V], notKnown: [2, V], notReached: [] };
+    const dd = [1_000, 1_000, 1_000, 1_000];
+    const state = (pos: number, elapsed: number) => ({ ...createClock(dd), pos, elapsed });
+    expect(framesFromClock(own, state(2, 400), N)[2]?.status).toBe("active");
+    expect(framesFromClock(own, state(2, 1_000), N)[2]?.status).toBe("unknown");
+    expect(framesFromClock(own, state(1, 1_000), N)[2]?.status).toBe("upcoming");
+    expect(framesFromClock(own, state(3, 1_000), N)[2]?.status).toBe("unknown");
+  });
+
+  it("a plan without stages that are not known has none, and the lab's plans list none", () => {
+    for (const v of ["valid", "wrong-solution", "copied-proof"] as const)
+      expect(labPlan(track, v).notKnown).toEqual([]);
+    const without = { ...plan, notKnown: [], notReached: [] };
+    const f = framesFromClock(without, at(2, 1_000), N);
+    expect(f.map((x) => x.status)).not.toContain("unknown");
+    expect(f[V]?.status).toBe("done");
+  });
+});
