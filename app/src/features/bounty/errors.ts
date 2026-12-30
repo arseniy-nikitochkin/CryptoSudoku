@@ -333,6 +333,14 @@ export function describeError(
       };
     }
     case "client-check":
+      if (d.check.startsWith("solution-store:")) {
+        return {
+          summary:
+            "This browser would not let the app read or save your stored solution. Nothing was sent. Free some space for this site, or try again.",
+          name: d.check,
+          quiet: false,
+        };
+      }
       return {
         summary: options.reading
           ? `The app could not read this: ${d.raw.replace(/\.?$/, ".")}`

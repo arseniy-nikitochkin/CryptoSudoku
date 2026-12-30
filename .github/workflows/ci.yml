@@ -250,6 +250,8 @@ jobs:
           fi
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
 
@@ -269,19 +271,43 @@ jobs:
           path: app/dist
 
       # A newer push to the same branch deploys itself; an older run must not overwrite it.
-      - name: Check that this commit is the head of its branch
+      # Both branches deploy to one Worker, so a commit that lacks the head of main would put
+      # an older app in place of a newer one (spec 10): that run fails, so that it is noticed.
+      # The checkout is shallow, so the API answers both questions. A failed call fails the
+      # step, and nothing is deployed.
+      - name: Check that this commit is the head of its branch and contains main
         id: head
         env:
           GH_TOKEN: ${{ github.token }}
           BRANCH: ${{ github.ref_name }}
         run: |
           head_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BRANCH" --jq .object.sha)
-          if [ "$head_sha" = "$GITHUB_SHA" ]; then
-            echo "current=true" >> "$GITHUB_OUTPUT"
-          else
+          if [ "$head_sha" != "$GITHUB_SHA" ]; then
             echo "current=false" >> "$GITHUB_OUTPUT"
             echo "::notice title=Deploy skipped::$GITHUB_SHA is no longer the head of $BRANCH ($head_sha). The newer commit deploys itself."
             echo "### Deploy skipped: $GITHUB_SHA is no longer the head of $BRANCH" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          behind_by=$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$GITHUB_SHA" --jq .behind_by)
+          case "$behind_by" in
+            ''|*[!0-9]*)
+              echo "::error title=Deploy failed::The compare endpoint gave no number for behind_by ($behind_by)."
+              exit 1
+              ;;
+          esac
+          if [ "$behind_by" -eq 0 ]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          elif [ "$BRANCH" = "main" ]; then
+            # Main moved between the two calls: this commit is no longer its head.
+            echo "current=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Deploy skipped::$GITHUB_SHA is no longer the head of $BRANCH. The newer commit deploys itself."
+            echo "### Deploy skipped: $GITHUB_SHA is no longer the head of $BRANCH" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "current=false" >> "$GITHUB_OUTPUT"
+            echo "### Deploy skipped: $BRANCH does not contain the head of main ($behind_by commits behind)" >> "$GITHUB_STEP_SUMMARY"
+            echo "Merge main into $BRANCH and push again." >> "$GITHUB_STEP_SUMMARY"
+            echo "::error title=Deploy skipped::$GITHUB_SHA is $behind_by commits behind main. Merge main into $BRANCH."
+            exit 1
           fi
 
       # Wrangler deploys the generated config, which the build wrote next to the build output.

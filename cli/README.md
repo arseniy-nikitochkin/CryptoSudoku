@@ -16,8 +16,14 @@ cargo build --release -p sudoku-bounty-cli      # target/release/sudoku-bounty
   of the shell history. Only an endpoint's host is ever printed.
 - Before a subcommand signs or deletes anything it reads the genesis hash, and stops on
   mainnet-beta's, or when it cannot be read.
-- Stored solutions are in `~/.sudoku-bounty/<genesis hash>/solutions`, or in `--store DIR`.
-  A lost store loses the prize only when the solution is not kept elsewhere.
+- Stored solutions are in `~/.sudoku-bounty/<genesis hash>/solutions`, or in
+  `DIR/<genesis hash>/solutions` with `--store DIR`: one directory for each cluster, and one store
+  belongs to one cluster only. A lost store loses the prize only when the solution is not kept
+  elsewhere.
+- The RPC endpoint is trusted (spec 14.1): one that lies about the clock or the bounty can have a
+  solution revealed too early or committed first by another. Use an endpoint you trust.
+- Control characters in any text from outside, such as a node's error message, are shown as
+  visible stand-ins.
 - Results are `name: value` lines on standard output; progress and errors go to standard error.
   `create` and `e2e` print the bounty's address with its `id` before the create is signed.
 - Exit codes: 0 success, 1 failure (nothing signed can still land), 2 wrong usage (this includes a

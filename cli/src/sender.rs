@@ -126,7 +126,7 @@ impl Sender {
     }
 
     fn scrub(&self, text: &str) -> String {
-        self.endpoint.scrub(text)
+        self.endpoint.scrub_line(text)
     }
 
     /// The accounts at confirmed commitment, in the order asked, reflecting `min_slot` or a later

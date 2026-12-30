@@ -270,6 +270,33 @@ const PREFIX = "sudoku-bounty/solution/v2/";
 /** The earlier format: one entry per bounty and solver. Read, and deleted, but never written. */
 const LEGACY_PREFIX = "sudoku-bounty/solution/v1/";
 
+const PROBE_KEY = "sudoku-bounty/probe";
+/** Longer than any stored entry: 256 cells as hex is 512 characters, plus keys, hashes and pending commits. */
+const PROBE_LENGTH = 4096;
+
+/**
+ * Where a solution would be kept right now: "local-storage" when a test value
+ * can be written, read back and removed, else "memory". Used to ask the person
+ * before a commit is signed (spec 8 "Warnings"). The browser's storage when
+ * none is given.
+ */
+export function probeStorage(
+  storage: Pick<StorageLike, "getItem" | "setItem" | "removeItem"> | null = browserStorage(),
+): SolutionStorageKind {
+  if (storage === null) return "memory";
+  try {
+    // As long as the longest entry (a 16x16 solution as hex with its records, under 2 KiB), so a
+    // nearly full storage that would refuse an entry refuses the probe too.
+    const value = "p".repeat(PROBE_LENGTH);
+    storage.setItem(PROBE_KEY, value);
+    const back = storage.getItem(PROBE_KEY);
+    storage.removeItem(PROBE_KEY);
+    return back === value ? "local-storage" : "memory";
+  } catch {
+    return "memory";
+  }
+}
+
 /** Asks once per page that the browser keep this origin's storage (spec 8). The devnet adapter asks through it too. */
 let persistAsked = false;
 export function askToPersist(): void {

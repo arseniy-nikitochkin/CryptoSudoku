@@ -13,6 +13,7 @@
  */
 
 import type { Address } from "@solana/kit";
+import { markMemoryHeld } from "../../lib/memoryHeld.ts";
 import type { SolutionStorageKind } from "../types.ts";
 
 /** The prefix of the records' `localStorage` keys; the creator's address follows. */
@@ -92,6 +93,8 @@ export class CreateRecords {
       }
     }
     this.memory.set(record.creator, record);
+    // A reload would lose it, and with it the protection against a second deposit (spec 8).
+    markMemoryHeld();
     return "memory";
   }
 

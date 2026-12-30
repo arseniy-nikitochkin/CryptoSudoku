@@ -21,9 +21,13 @@ mod progress;
 mod reads;
 #[path = "landing/reveal.rs"]
 mod reveal;
+#[path = "landing/reveal_before_finalized.rs"]
+mod reveal_before_finalized;
 #[path = "landing/schedule.rs"]
 mod schedule;
 #[path = "landing/signers.rs"]
 mod signers;
+#[path = "landing/stored_solution_commitment.rs"]
+mod stored_solution_commitment;
 #[path = "landing/world.rs"]
 mod world;

@@ -5,8 +5,8 @@ use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use clap::error::ErrorKind;
 use clap::Parser;
@@ -14,11 +14,12 @@ use solana_address::Address;
 use solana_keypair::Keypair;
 use solana_signer::Signer;
 use sudoku_bounty_sdk::{
-    ActionOptions, AssetKind, Board, BountyFilter, BountyPhase, BountyStatus, Claim as ClaimInput,
-    ClaimSkipped, Commit as CommitInput, Commitment, CreateBounty, CreatorAction, Error,
-    FileSolutionStore, Landed, Prize, Progress, ProgressCallback, Replace, Reveal as RevealInput,
-    RevealOutcome, Schedule, SolutionFilter, SolverAction, SolverOutcome, StatusOptions, StoreKind,
-    SudokuBountyClient,
+    split_prize, AbortSignal, Aborted, ActionOptions, AssetDescription, AssetKind, Board,
+    BountyFilter, BountyPhase, BountyStatus, Claim as ClaimInput, ClaimSkipped,
+    Commit as CommitInput, Commitment, CreateBounty, CreatorAction, Error, FileSolutionStore,
+    Landed, Prize, Progress, ProgressCallback, Replace, Request, Reveal as RevealInput,
+    RevealOutcome, Schedule, Scheduler, SolutionFilter, SolverAction, SolverOutcome, StatusOptions,
+    StoreKind, SudokuBountyClient, Waited,
 };
 
 use crate::args::{self, Cli, Command, PhaseArg, Signing, Store};
@@ -174,7 +175,7 @@ pub fn genesis(run: &Run<'_>, endpoint: &Endpoint) -> Result<String, Fail> {
         failed(format!(
             "cannot read the genesis hash of {}, so nothing is signed or deleted: {}",
             endpoint.shown,
-            endpoint.scrub(&text)
+            endpoint.scrub_line(&text)
         ))
     })?;
     let hash = hash.trim().to_owned();
@@ -206,21 +207,104 @@ pub fn key(path: &Path) -> Result<Keypair, Fail> {
     read_key(path).map_err(usage)
 }
 
-/// The directory of the stored solutions: the one given, or the cluster's own under the home
-/// directory, so that a `prune` on one cluster never deletes what another still needs.
+/// The directory of the stored solutions: `<genesis hash>/solutions` under the directory given
+/// with `--store`, or under `~/.sudoku-bounty`, so that a `prune` on one cluster never deletes
+/// what another still needs.
 fn store_dir(run: &Run<'_>, store: &Store, genesis: &str) -> Result<PathBuf, Fail> {
-    if let Some(dir) = &store.store {
-        return Ok(dir.clone());
-    }
+    let base = match &store.store {
+        Some(dir) => dir.clone(),
+        None => run
+            .host
+            .home_dir()
+            .map(|home| home.join(".sudoku-bounty"))
+            .ok_or_else(|| usage("there is no home directory: give the directory with --store"))?,
+    };
+    store_path(&base, genesis)
+}
+
+/// `<base>/<genesis hash>/solutions`: one directory of solutions for each cluster.
+pub fn store_path(base: &Path, genesis: &str) -> Result<PathBuf, Fail> {
     if genesis.is_empty() || !genesis.bytes().all(|b| b.is_ascii_alphanumeric()) {
         return Err(failed(
             "the endpoint's genesis hash is not usable as a directory name",
         ));
     }
-    run.host
-        .home_dir()
-        .map(|home| home.join(".sudoku-bounty").join(genesis).join("solutions"))
-        .ok_or_else(|| usage("there is no home directory: give the directory with --store"))
+    Ok(base.join(genesis).join("solutions"))
+}
+
+/// How long `commit` waits for the mint's authorities (spec 7.4, "Creating").
+const AUTHORITY_READ_TIME: Duration = Duration::from_secs(10);
+
+/// A scheduler that lets the waiting of one client add up to a total and no more: what it waits
+/// for a request and what it sleeps is taken from the time left, and with none left a wait only
+/// sees an answer that is there already, and a sleep returns at once. A read of the SDK that
+/// finds no time left ends on its own: a request that timed out adds more than the read budget,
+/// so the read is not repeated.
+struct Bounded {
+    inner: Arc<dyn Scheduler>,
+    left: Mutex<Duration>,
+}
+
+impl Bounded {
+    fn new(inner: Arc<dyn Scheduler>, total: Duration) -> Self {
+        Self {
+            inner,
+            left: Mutex::new(total),
+        }
+    }
+
+    fn left(&self) -> Duration {
+        *self.left.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn spend(&self, time: Duration) {
+        let mut left = self.left.lock().unwrap_or_else(PoisonError::into_inner);
+        *left = left.saturating_sub(time);
+    }
+}
+
+impl Scheduler for Bounded {
+    fn sleep(&self, duration: Duration, abort: &AbortSignal) -> Result<(), Aborted> {
+        let time = duration.min(self.left());
+        self.spend(time);
+        self.inner.sleep(time, abort)
+    }
+
+    fn wait(&self, request: &Request, limit: Duration, abort: &AbortSignal) -> Waited {
+        let time = limit.min(self.left());
+        let start = Instant::now();
+        let waited = self.inner.wait(request, time, abort);
+        // A request that timed out used all the time it was given; one that answered used what it
+        // took, so that slow answers count too.
+        self.spend(match waited {
+            Waited::TimedOut => time,
+            _ => start.elapsed(),
+        });
+        waited
+    }
+
+    fn spawn(&self, task: Box<dyn FnOnce() + Send>) {
+        self.inner.spawn(task);
+    }
+}
+
+/// Said when the authorities of the mint could not be read.
+const AUTHORITIES_UNKNOWN: &str =
+    "warning: the mint's freeze and close authorities could not be read, so they are not known";
+
+/// Names the freeze and close authority of a mint when it has them, on standard error.
+fn say_authorities(out: &Out, mint: &AssetDescription) {
+    if let Some(authority) = mint.freeze_authority {
+        out.say(format!(
+            "warning: the mint has a freeze authority, {authority}, which can freeze the vault \
+             or a winner's token account"
+        ));
+    }
+    if let Some(authority) = mint.close_authority {
+        out.say(format!(
+            "warning: the mint has a close authority, {authority}"
+        ));
+    }
 }
 
 /// A client on the endpoint, over the host's network and clock.
@@ -449,6 +533,13 @@ fn create(run: &Run<'_>, a: args::Create) -> Result<(), Fail> {
     };
     let address = bounty_address(&creator, id);
     out.say(format!("id: {id}"));
+    // The SDK's own split, so that what is shown is what the create deposits. A value it refuses
+    // is refused again by the create itself, before anything is signed.
+    if let Some(total) = per_winner.checked_mul(u64::from(a.winners)) {
+        if let Ok(split) = split_prize(total, a.winners) {
+            out.say(format!("deposit: {}", units.show(split.deposited)));
+        }
+    }
     out.say(format!("bounty: {address}"));
     out.say(format!(
         "If this create is interrupted, run it again with --id {id}: it cannot make a second deposit."
@@ -464,17 +555,7 @@ fn create(run: &Run<'_>, a: args::Create) -> Result<(), Fail> {
         human_duration(earliest)
     ));
     if let Some(mint) = &described {
-        if let Some(authority) = mint.freeze_authority {
-            out.say(format!(
-                "warning: the mint has a freeze authority, {authority}, which can freeze the vault \
-                 or a winner's token account"
-            ));
-        }
-        if let Some(authority) = mint.close_authority {
-            out.say(format!(
-                "warning: the mint has a close authority, {authority}"
-            ));
-        }
+        say_authorities(out, mint);
     }
     // What was said is written before the create is signed.
     out.sync();
@@ -607,6 +688,40 @@ fn commit(run: &Run<'_>, input: &mut dyn Read, a: args::Commit) -> Result<(), Fa
     let genesis = guard(run, &endpoint)?;
     let store = store_dir(run, &a.store, &genesis)?;
     let client = client(run, &endpoint, Some(wallet), Some(store))?;
+    // A token bounty's mint can freeze or close what pays the prize: said before this signs. The
+    // read takes at most ten seconds, taken from the time left to commit, also when the node does
+    // not answer: the probe's scheduler lets all its waiting add up to no more than that. When the
+    // read fails, that is said and the commit goes on.
+    let read = SudokuBountyClient::builder()
+        .transport(run.host.transport(&endpoint.url))
+        .scheduler(Arc::new(Bounded::new(
+            run.host.scheduler(),
+            AUTHORITY_READ_TIME,
+        )))
+        .read_timeout(AUTHORITY_READ_TIME)
+        .build()
+        .ok()
+        .and_then(|probe| probe.status_with(&bounty, &StatusOptions::default()).ok());
+    match read {
+        Some(read) => {
+            if read.account.asset != AssetKind::Sol {
+                match &read.mint {
+                    Some(mint) => say_authorities(run.out, mint),
+                    None => run.out.say(AUTHORITIES_UNKNOWN),
+                }
+                run.out.sync();
+            }
+        }
+        // Whether the bounty has a mint is not known: a SOL bounty has none, and the bounty may
+        // not exist.
+        None => {
+            run.out.say(
+                "warning: the bounty could not be read, so it is not known whether its token's \
+                 mint has a freeze or close authority",
+            );
+            run.out.sync();
+        }
+    }
     let result = client
         .commit_with(
             CommitInput {
@@ -881,11 +996,8 @@ fn status(run: &Run<'_>, a: args::Status) -> Result<(), Fail> {
         .map_err(usage)?;
     let wallet = a.keypair.as_deref().map(key).transpose()?;
     let endpoint = endpoint(run)?;
-    // The hash names the cluster's default store; a store that was given needs none.
-    let genesis = match &a.store.store {
-        Some(_) => String::new(),
-        None => genesis(run, &endpoint)?,
-    };
+    // The hash names the cluster's directory in the store.
+    let genesis = genesis(run, &endpoint)?;
     let store = store_dir(run, &a.store, &genesis)?;
     let client = client(run, &endpoint, wallet, Some(store))?;
     let status = client
@@ -905,6 +1017,17 @@ fn status(run: &Run<'_>, a: args::Status) -> Result<(), Fail> {
     match account.mint {
         Some(mint) => out.field("asset", format!("token, mint {mint}")),
         None => out.field("asset", "SOL"),
+    }
+    if account.mint.is_some() && status.mint.is_none() {
+        out.say(AUTHORITIES_UNKNOWN);
+    }
+    if let Some(mint) = &status.mint {
+        if let Some(authority) = mint.freeze_authority {
+            out.field("freeze_authority", authority.to_string());
+        }
+        if let Some(authority) = mint.close_authority {
+            out.field("close_authority", authority.to_string());
+        }
     }
     out.field("creator", account.creator.to_string());
     out.field("board", account.board.to_string());
@@ -1052,3 +1175,7 @@ fn prune(run: &Run<'_>, a: args::Prune) -> Result<(), Fail> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/commands.rs"]
+mod tests;

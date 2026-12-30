@@ -149,12 +149,24 @@ describe("committing another solution", () => {
     expect((await s.gw.getBounty(s.bounty))?.status.commits).toBe(3);
   });
 
-  it("with no confirmation asked for at all (absent) replaces without checking, as a simulated actor does", async () => {
+  it("with no confirmation asked for at all (absent) is refused like null, and stores and sends nothing", async () => {
     const s = await scene();
     await s.gw.commit({ bounty: s.bounty, solution: SOL_A }, { signer: s.a.signer });
-    const result = await s.gw.commit({ bounty: s.bounty, solution: SOL_B }, { signer: s.a.signer });
-    expect(result.alreadyCommitted).toBe(false);
-    expect(result.seq).toBe(1);
+    const held = toHex(await s.commitmentOf(s.a, SOL_A));
+    const sent = s.w.net.count("sendTransaction");
+    const stored = entries(s.w);
+    const error = await rejection(
+      s.gw.commit({ bounty: s.bounty, solution: SOL_B }, { signer: s.a.signer }),
+    );
+    expect(detail(error)).toEqual({
+      kind: "submission-changed",
+      bounty: s.bounty,
+      solver: s.a.address,
+      commitment: held,
+    });
+    expect(s.w.net.count("sendTransaction")).toBe(sent);
+    expect(entries(s.w)).toBe(stored);
+    expect((await s.gw.getBounty(s.bounty))?.status.commits).toBe(1);
   });
 
   it("the first commit of a solver needs no confirmation", async () => {

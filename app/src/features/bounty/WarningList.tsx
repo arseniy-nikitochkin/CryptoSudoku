@@ -39,9 +39,9 @@ function sentence(warning: AnyWarning): ReactNode {
     case "not-well-known":
       return (
         <>
-          This token is not on the app's list of well-known tokens. Check the mint address,{" "}
-          <span className="font-mono">{shortenAddress(warning.mint, 4)}</span>, before you rely on
-          its value.
+          This token is not on the app's list of well-known tokens. Anyone can give a token any
+          name, so check the mint address,{" "}
+          <span className="break-all font-mono">{warning.mint}</span>, before you rely on its value.
         </>
       );
     case "rejected-extensions":
@@ -61,7 +61,8 @@ function sentence(warning: AnyWarning): ReactNode {
     case "same-board-in-commit":
       return (
         <>
-          The same board is still taking commits, or proofs, in another bounty (
+          The same puzzle, or a version of it with more or fewer filled cells, is still open for
+          commits or proofs in another bounty (
           {warning.bounties.map((address, index) => (
             <span key={address}>
               {index > 0 ? ", " : ""}
@@ -94,9 +95,9 @@ function sentence(warning: AnyWarning): ReactNode {
     case "solution-memory-only":
       return (
         <>
-          This browser would not let the app keep your solution in its storage, so it is held only
-          in this tab. Closing or reloading the tab loses it, and you can then reveal only by
-          entering the same solution again.
+          This browser would not let the app keep your solution in its storage, so it is kept only
+          in this page's memory. Closing or reloading the page loses it, and you can then reveal
+          only by entering the same solution again.
         </>
       );
     case "solution-mismatch":
@@ -122,7 +123,10 @@ function sentence(warning: AnyWarning): ReactNode {
 /** Every warning of spec 8, each in a sentence that says what it means. Repeats are dropped. */
 export function WarningList({ warnings }: { warnings: readonly AnyWarning[] }) {
   const seen = new Set<string>();
+  // A solution kept in memory only is not "stored in this browser": the memory warning replaces that one.
+  const memoryOnly = warnings.some((w) => w.kind === "solution-memory-only");
   const unique = warnings.filter((w) => {
+    if (memoryOnly && w.kind === "solution-stored-locally") return false;
     const key = w.kind + ("mint" in w ? w.mint : "");
     if (seen.has(key)) return false;
     seen.add(key);

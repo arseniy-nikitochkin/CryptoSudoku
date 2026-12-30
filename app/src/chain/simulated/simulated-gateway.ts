@@ -28,6 +28,7 @@
  */
 
 import type { Address } from "@solana/kit";
+import { markMemoryHeld } from "../../lib/memoryHeld.ts";
 import { checkGivens, checkSolution } from "../../sudoku/rules.ts";
 import {
   findAssociatedTokenAddress,
@@ -60,6 +61,7 @@ import type {
   ClockTarget,
   CloseBountyResult,
   CloseSubmissionResult,
+  CommitOptions,
   CommitResult,
   CreateBountyInput,
   CreateBountyResult,
@@ -79,10 +81,12 @@ import {
   TOKEN_2022_PROGRAM_ID,
   TOKEN_PROGRAM_ID,
 } from "../program.ts";
+import { sameBoard } from "../same-board.ts";
 import { scheduleFrom } from "../schedule.ts";
 import { schemeById, VERIFY_STEP_COMPUTE_LIMIT } from "../schemes.ts";
 import {
   createBrowserSolutionStore,
+  probeStorage,
   type SolutionIdentity,
   type SolutionStore,
   type StoredSolution,
@@ -201,6 +205,11 @@ export interface SimulatedActionOptions extends ActionOptions {
 export interface SimulatedGatewayOptions {
   /** Keep the world in `localStorage` (default true; memory only when storage is missing). */
   readonly persist?: boolean;
+  /**
+   * A private chain that the page does not depend on, as the walkthrough's: what it keeps in
+   * memory does not stop the page from reloading itself after a deploy (spec 8).
+   */
+  readonly isolated?: boolean;
   /** Let simulated creators and solvers act (default: as last saved, initially true). */
   readonly bots?: boolean;
   /** Start the slot clock at once (default true). */
@@ -343,6 +352,7 @@ export class SimulatedGateway implements ChainGateway, BotHost {
   private readonly log = new EventLog<ChainEvent>();
   private readonly store: SolutionStore;
   private readonly persist: boolean;
+  private readonly isolated: boolean;
   private readonly proverTimeScale: number;
   private readonly bots: SimBots;
   private readonly host: PipelineHost;
@@ -384,6 +394,7 @@ export class SimulatedGateway implements ChainGateway, BotHost {
     this.world = world;
     this.clock = clock;
     this.persist = options.persist ?? true;
+    this.isolated = options.isolated ?? false;
     this.store = options.solutionStore ?? createBrowserSolutionStore({ namespace: "simulation" });
     this.proverTimeScale = options.proverTimeScale ?? 1;
     this.bots = new SimBots(this);
@@ -951,7 +962,7 @@ export class SimulatedGateway implements ChainGateway, BotHost {
     const now = this.clock.unixTimestamp;
     const out: Address[] = [];
     for (const other of this.world.bounties.values()) {
-      if (other.address === b.address || other.boxSide !== b.boxSide) continue;
+      if (other.address === b.address) continue;
       const open =
         other.mode === 0
           ? now < other.commitDeadline
@@ -959,7 +970,7 @@ export class SimulatedGateway implements ChainGateway, BotHost {
             now < other.revealDeadline &&
             !other.refunded &&
             other.winnersLen < other.maxWinners;
-      if (open && bytesEqual(other.cells, b.cells)) out.push(other.address);
+      if (open && sameBoard(b, other)) out.push(other.address);
     }
     return out;
   }
@@ -1208,19 +1219,42 @@ export class SimulatedGateway implements ChainGateway, BotHost {
     return this.doCreate(input, this.actorFrom(options));
   }
 
-  commit(
+  async commit(
     input: {
       readonly bounty: Address;
       readonly solution: Uint8Array;
       readonly replaces?: Uint8Array | null;
     },
-    options: SimulatedActionOptions,
+    options: SimulatedActionOptions & CommitOptions,
   ): Promise<CommitResult> {
     const actor = this.actorFrom(options);
+    // Asked before the lock is taken and before the operation starts, so that an answer that never
+    // comes holds up nothing, and a cancelled question leaves no operation in the activity view
+    // (as on devnet). The question is about this call's own account, bounty and solution.
+    if (options.onStorage) {
+      try {
+        await options.onStorage(probeStorage());
+      } catch {
+        throw new ChainError({ kind: "cancelled" });
+      }
+      if (options.signal?.aborted) throw new ChainError({ kind: "cancelled" });
+    }
     // One commit at a time per bounty and signer, across this browser's tabs: refused, never queued (spec 8).
     return withLockIfFree(
       this.commitLockName(input.bounty, actor.address),
-      () => this.doCommit(input.bounty, input.solution, actor, input.replaces),
+      async () => {
+        // The walkthrough's private chain keeps nothing the page depends on.
+        if (actor.bot || this.isolated)
+          return this.doCommit(input.bounty, input.solution, actor, input.replaces);
+        // Whatever the outcome, the solution may now be kept in memory only (spec 8 "After a deploy").
+        try {
+          const result = await this.doCommit(input.bounty, input.solution, actor, input.replaces);
+          if (result.storage === "memory") markMemoryHeld();
+          return result;
+        } finally {
+          if (probeStorage() === "memory") markMemoryHeld();
+        }
+      },
       () => new ChainError({ kind: "commit-pending", bounty: input.bounty, solver: actor.address }),
     );
   }
@@ -1593,10 +1627,8 @@ export class SimulatedGateway implements ChainGateway, BotHost {
               if (bytesEqual(current.commitment, commitment))
                 return { earlier: "same" as const, same: current };
               // Replacing a commitment needs the solver's confirmation of that very one.
-              if (
-                replaces !== undefined &&
-                (replaces === null || !bytesEqual(current.commitment, replaces))
-              )
+              // An omitted `replaces` is refused like null.
+              if (replaces == null || !bytesEqual(current.commitment, replaces))
                 throw new ChainError({
                   kind: "submission-changed",
                   bounty,

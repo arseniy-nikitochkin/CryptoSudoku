@@ -56,7 +56,7 @@ Each item needs a test that makes it fail, asserting the specific error (9, "Cov
 
 ## 5. Threat model (6)
 
-- Every row of the table in section 6 that the change touches has a test that attempts the attack.
+- Every row of the table in section 6 that the change touches has a test that attempts the attack, except the rows that section 6 says are checked otherwise or accepted (29 to 32).
 - The change opens no path that the table does not list. If it does, the row is added to the spec first.
 
 ## 6. Tests

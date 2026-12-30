@@ -63,7 +63,7 @@ pub struct Signing {
 /// Where solutions are kept.
 #[derive(Debug, Args)]
 pub struct Store {
-    /// The directory of the stored solutions, default ~/.sudoku-bounty/<genesis hash>/solutions
+    /// Where solutions are kept, in <genesis hash>/solutions under DIR, default ~/.sudoku-bounty
     #[arg(long, value_name = "DIR")]
     pub store: Option<PathBuf>,
 }

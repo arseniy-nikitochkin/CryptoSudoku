@@ -81,6 +81,19 @@ The store holds the solution between commit and reveal.
 - Own store: implement `SolutionStore` (`put` never overwrites, `get`, `list`, `addPending`, `clearPending`, `delete`).
 
 A store that refuses the solution stops the commit, unless `allowMemoryOnly: true` is given.
+
+Give each cluster a store of its own, because the SDK does not check it: `pruneSolutions` reads the
+cluster the client is connected to, where a bounty of another cluster does not exist, and would
+delete its entries. The default browser store is the same one for every cluster, so on more than
+one, pass each client its own `createBrowserSolutionStore({ prefix })`. No prefix may begin with
+another one, the default `sudoku-bounty/solution/` included: the shorter one would list both.
+
+The file store creates its directories with mode 0700 and its files with mode 0600. A stored
+solution is used only when it gives the Submission's commitment.
+
+The RPC endpoint is trusted (spec 14.1): one that lies about the clock or the bounty can have a
+solution revealed while commits are open. Use an endpoint you trust.
+
 `pruneSolutions()` deletes entries only under the finalized-state conditions of spec 8.
 
 ## Errors

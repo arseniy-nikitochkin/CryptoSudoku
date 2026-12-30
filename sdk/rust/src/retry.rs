@@ -32,8 +32,8 @@ use crate::transport::{
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// The accounts one request asks for at most.
 const MAX_ACCOUNTS: usize = 100;
-const FIRST_PAUSE: Duration = Duration::from_millis(500);
-const MAX_PAUSE: Duration = Duration::from_secs(10);
+pub(crate) const FIRST_PAUSE: Duration = Duration::from_millis(500);
+pub(crate) const MAX_PAUSE: Duration = Duration::from_secs(10);
 const MAX_ASKED_PAUSE: Duration = Duration::from_secs(60);
 
 /// What a client shares between its calls.

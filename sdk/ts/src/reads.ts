@@ -36,6 +36,7 @@ import type { BoxSide } from "./board.ts";
 import { bytesEqual } from "./bytes.ts";
 import { type ChainTime, readBounty, readClock } from "./chain.ts";
 import { decodeClockData } from "./clock.ts";
+import { computeCommitment } from "./commitment.ts";
 import {
   BOUNTY_DISCRIMINATOR,
   BOUNTY_SIZE,
@@ -161,20 +162,47 @@ export function computeBountyStatus(
 
 /**
  * Finds the stored solution that matches a Submission: same bounty, solver,
- * commitment and `bounty_created_slot` (spec 8 "Stored solutions").
+ * commitment and `bounty_created_slot` (spec 8 "Stored solutions"), whose solution has `cells`
+ * cells and gives the commitment. An entry where it does not is skipped, as if absent, and the
+ * other store is still looked at (spec 7.2 "Solution storage").
  */
 export async function findStoredSolution(
   ctx: SdkContext,
   submission: SubmissionAccount,
+  cells: number,
 ): Promise<{ entry: StoredSolution; kind: SolutionStoreKind } | null> {
-  const match = (entry: StoredSolution) =>
-    entry.createdSlot === submission.bountyCreatedSlot &&
-    bytesEqual(entry.commitment, submission.commitment);
   const filter = { bounty: submission.bounty, solver: submission.solver };
-  const found = (await ctx.store.list(filter)).find(match);
-  if (found) return { entry: found, kind: ctx.store.kind };
-  const inMemory = (await ctx.memoryStore.list(filter)).find(match);
-  return inMemory ? { entry: inMemory, kind: "memory" as const } : null;
+  const look = async (store: SdkContext["store"]): Promise<StoredSolution | null> => {
+    for (const entry of await store.list(filter)) {
+      if (
+        entry.createdSlot !== submission.bountyCreatedSlot ||
+        !bytesEqual(entry.commitment, submission.commitment) ||
+        entry.solution.length !== cells
+      ) {
+        continue;
+      }
+      const given = await computeCommitment(submission.bounty, submission.solver, entry.solution);
+      if (bytesEqual(given, submission.commitment)) return entry;
+    }
+    return null;
+  };
+  // A store that cannot be listed does not hide a match in the other one: a solution kept in
+  // memory because the directory is broken must stay revealable. The error is thrown only when
+  // no store has a match.
+  let failure: { error: unknown } | null = null;
+  for (const [store, kind] of [
+    [ctx.store, ctx.store.kind],
+    [ctx.memoryStore, "memory" as const],
+  ] as const) {
+    try {
+      const entry = await look(store);
+      if (entry) return { entry, kind };
+    } catch (error) {
+      failure ??= { error };
+    }
+  }
+  if (failure) throw failure.error;
+  return null;
 }
 
 /** Options of `getStatus`. */
@@ -253,7 +281,7 @@ export async function getStatus(
   let stored: { entry: StoredSolution; kind: SolutionStoreKind } | null = null;
   if (submission !== null && own && submission.state === 1) {
     try {
-      stored = await findStoredSolution(ctx, submission);
+      stored = await findStoredSolution(ctx, submission, account.cells.length);
     } catch {
       stored = null;
     }
@@ -470,7 +498,9 @@ export interface PruneResult {
  * malformed or of another version.
  *
  * A read that still fails after the repeats ends the call; that entry and the
- * ones after it are kept. @throws NetworkError @throws AbortedError.
+ * ones after it are kept. One store must hold the solutions of one cluster only: a bounty of
+ * another cluster does not exist on the one the client is connected to, so its entries would be
+ * deleted. @throws NetworkError @throws AbortedError.
  */
 export async function pruneSolutions(
   root: SdkContext,
