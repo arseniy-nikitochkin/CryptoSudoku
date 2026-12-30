@@ -26,6 +26,7 @@ import {
   honestyTexts,
   marksAcrossStages,
   measureBar,
+  opens,
   railButton,
   railStatuses,
   setReducedMotion,
@@ -408,17 +409,19 @@ describe("every stage of Groth16, in the order of the spec", () => {
       id: "statement",
       title: /statement/i,
       words: [
-        /public inputs/,
-        /private input/,
-        /solution stays in this browser/,
-        /only the proof leaves/,
+        /givens/,
+        /wallet/,
+        /are the public inputs/,
+        /the private input/,
+        /stays in this browser/,
+        /only the proof is sent/,
       ],
       desc: [/private input/, /public inputs/, /never leaves this browser/],
     },
     {
       id: "witness",
       title: /witness/i,
-      words: [/witness/, /every value of the circuit/, /inputs/],
+      words: [/witness/, /full list of numbers/, /solution's cells/],
       desc: [/witness/, /public inputs/],
     },
     {
@@ -430,13 +433,13 @@ describe("every stage of Groth16, in the order of the spec", () => {
     {
       id: "polynomials",
       title: /polynomials and the quotient h/i,
-      words: [/polynomials/, /quotient h/],
+      words: [/polynomials/, /the quotient h/, /divides evenly by Z/],
       desc: [/quotient h/, /Z\(x\)/],
     },
     {
       id: "proof",
       title: /three curve points/i,
-      words: [/three points/, /G1/, /G2/, /random values r and s/],
+      words: [/three points/, /G1/, /G2/, /random numbers, r and s/],
       desc: [/G1/, /G2/, /A and C/, /B/, /r = 0x/, /s = 0x/, /192 bytes|384 bytes/],
     },
     {
@@ -454,13 +457,18 @@ describe("every stage of Groth16, in the order of the spec", () => {
     {
       id: "pairing",
       title: /pairing check/i,
-      words: [/four pairings/, /e\(A, B\) = e\(α, β\) · e\(vk_x, γ\) · e\(C, δ\)/],
+      words: [
+        /four pairings/,
+        /e\(A, B\) = e\(α, β\) · e\(vk_x, γ\) · e\(C, δ\)/,
+        /with A negated/,
+        /the product is exactly 1/,
+      ],
       desc: [/Four tiles/, /e\(−A, B\)/, /e\(C, δ\)/],
     },
     {
       id: "verdict",
       title: /verdict/i,
-      words: [/Accepted/, /winner record/],
+      words: [/Accepted/, /records the solver as a winner/, /pays one prize/],
       desc: [/accepted/, /winner record/],
     },
   ];
@@ -513,6 +521,14 @@ describe("every stage of Groth16, in the order of the spec", () => {
     expect(desc).not.toMatch(/BN254/);
   });
 
+  it("the statement's words call the givens and the wallet the public inputs, and the solution the private input", async () => {
+    await openTheatre();
+    await pause();
+    await jump("statement");
+    expect(summary()).toMatch(/public inputs/);
+    expect(summary()).toMatch(/private input/);
+  });
+
   it("the delivery's sizes are the spec's: 1,232 bytes to a transaction", async () => {
     await openTheatre();
     await pause();
@@ -525,7 +541,7 @@ describe("every stage of Groth16, in the order of the spec", () => {
 describe("a wrong solution", () => {
   async function wrong() {
     const m = await openTheatre();
-    await switchTo("Wrong solution", "witness", /breaks constraint/);
+    await switchTo("Wrong solution", "witness", /breaks: constraint \d+/);
     return m;
   }
 
@@ -542,10 +558,10 @@ describe("a wrong solution", () => {
 
   it("the prover stops at the witness, naming the first constraint it breaks, and says no valid proof can exist", async () => {
     await wrong();
-    await waitFor(() => expect(summary()).toMatch(/breaks constraint/));
+    await waitFor(() => expect(summary()).toMatch(/breaks: constraint \d+/));
     expect(shownStage()).toBe("witness");
     expect(summary()).toMatch(
-      /breaks constraint \d+ of \d+, row 2: \(1 \+ 4 \+ 2 \+ 4\) · 1 = 11, where it must be 10/,
+      /breaks: constraint \d+ of \d+, row 2: \(1 \+ 4 \+ 2 \+ 4\) · 1 = 11, where it must be 10/,
     );
     expect(summary()).toContain("no valid proof can exist");
     expect(drawingText()?.desc).toContain("no valid proof can exist");
@@ -559,7 +575,7 @@ describe("a wrong solution", () => {
 
   it("the stages after the witness are not reached, and the verdict fails", async () => {
     await wrong();
-    await waitFor(() => expect(summary()).toMatch(/breaks constraint/));
+    await waitFor(() => expect(summary()).toMatch(/breaks: constraint \d+/));
     // While the clock is still on the witness the later stages have not been marked.
     expect(railStatuses().constraints).toBe("upcoming");
     await press("Next stage");
@@ -596,7 +612,7 @@ describe("a wrong solution", () => {
 
   it("played from the start it goes statement, witness, verdict and stops there", async () => {
     await openTheatre();
-    await switchTo("Wrong solution", "witness", /breaks constraint/);
+    await switchTo("Wrong solution", "witness", /breaks: constraint \d+/);
     await press("Restart");
     const seen: string[] = [];
     for (let t = 0; t < 120_000; t += 500) {
@@ -613,7 +629,7 @@ describe("a wrong solution", () => {
     await openTheatre();
     await pause();
     await jump("witness");
-    expect(summary()).not.toMatch(/breaks constraint/);
+    expect(summary()).not.toMatch(/breaks:? constraint/);
     expect(summary()).not.toContain("no valid proof can exist");
     expect(shownStatus()).toBe("done");
   });
@@ -662,8 +678,8 @@ describe("a copied proof", () => {
     expect(summary()).toMatch(/The pairing check fails/);
     expect(summary()).toMatch(/wallet B/);
     expect(summary()).toMatch(/wallet A/);
-    expect(summary()).toMatch(/public inputs/);
     expect(document.querySelector("[data-hood-stage-view]")?.textContent).toContain("Rejected");
+    expect(summary()).toMatch(/public inputs/);
   });
 
   it("the public-inputs stage already shows that vk_x is not the one the proof was made for", async () => {
@@ -708,13 +724,14 @@ describe("what the lab says about its values", () => {
     for (const id of ["witness", "constraints", "polynomials"]) {
       const { kinds, texts } = await at_(id);
       expect(kinds, id).toContain("toy");
-      expect(texts, id).toContain("Toy parameters");
+      expect(opens(texts, "Toy parameters"), id).toBe(true);
     }
     const { texts } = await at_("constraints");
-    expect(texts).toContain("Simplified constraints");
-    expect(document.querySelector("[data-hood-stage-view]")?.parentElement?.textContent).toContain(
-      "Simplified:",
-    );
+    expect(opens(texts, "Simplified constraints")).toBe(true);
+    const column = document.querySelector("[data-hood-stage-view]")?.parentElement?.textContent;
+    expect(column).toContain("The lab's shortcut");
+    expect(column).toContain("only works on a 4x4 board");
+    expect(column).toContain("A real circuit uses other checks");
   });
 
   it("curve points and pairings are labelled as drawn, not computed", async () => {
@@ -723,7 +740,7 @@ describe("what the lab says about its values", () => {
     for (const id of ["proof", "public-inputs", "pairing"]) {
       const { kinds, texts } = await at_(id);
       expect(kinds, id).toContain("drawn");
-      expect(texts, id).toContain("Drawn, not computed");
+      expect(opens(texts, "Drawn, not computed"), id).toBe(true);
     }
   });
 
@@ -745,8 +762,8 @@ describe("what the lab says about its values", () => {
     await openTheatre();
     const { kinds, texts } = marksAcrossStages(groth16Track.stages.map((s) => s.id));
     for (const k of ["toy", "drawn", "estimate", "placeholder"]) expect(kinds.has(k), k).toBe(true);
-    expect(texts).toContain("Toy parameters");
-    expect(texts).toContain("Drawn, not computed");
+    expect(opens(texts, "Toy parameters")).toBe(true);
+    expect(opens(texts, "Drawn, not computed")).toBe(true);
   });
 
   it("the sample is stated as the puzzle's public side and the solution's private one", async () => {

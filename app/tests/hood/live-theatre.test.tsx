@@ -28,6 +28,7 @@ import {
   honestyKinds,
   honestyTexts,
   lastProveOp,
+  opens,
   type ProofRun,
   proofRun,
   railButton,
@@ -117,8 +118,8 @@ describe("a live run is drawn, not computed", () => {
     for (const id of ids) {
       await click(railButton(id));
       const texts = honestyTexts();
-      expect(texts, id).not.toContain("Toy parameters");
-      expect(texts, id).not.toContain("Simplified constraints");
+      expect(opens(texts, "Toy parameters"), id).toBe(false);
+      expect(opens(texts, "Simplified constraints"), id).toBe(false);
     }
     for (const id of [
       "witness",
@@ -130,7 +131,7 @@ describe("a live run is drawn, not computed", () => {
     ]) {
       await click(railButton(id));
       expect(honestyKinds(), id).toContain("drawn");
-      expect(honestyTexts(), id).toContain("Drawn, not computed");
+      expect(opens(honestyTexts(), "Drawn, not computed"), id).toBe(true);
     }
   });
 

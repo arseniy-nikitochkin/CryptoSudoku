@@ -184,7 +184,7 @@ function cardStates(props: VerifyDrawingProps): { states: CardState[]; cu: (numb
 const STEPS_HINT: HoodHint = {
   id: "steps",
   name: "Verification transactions",
-  text: "One card per verification step, each sent as its own transaction; the bar under each is its compute, a placeholder.",
+  text: "One card per verification step, each sent as its own transaction. The bar under a card is that step's compute, a placeholder.",
 };
 
 /** What a step checks, in plain words, for its topic's hint. */
@@ -208,25 +208,25 @@ function rowHint(c: StarkCheck): HoodHint {
       return {
         id,
         name,
-        text: "At each query, the salted extended row hashes up its path of siblings to the trace root.",
+        text: "At each query, the salted extended row is hashed up its path of siblings and must give the trace root.",
       };
     case "quotient-path":
       return {
         id,
         name,
-        text: "At each query, the salted quotient row hashes up its path of siblings to the quotient root.",
+        text: "At each query, the salted quotient row is hashed up its path of siblings and must give the quotient root.",
       };
     case "fri-path":
       return {
         id,
         name,
-        text: `At each query, the salted pair (f(x), f(−x)) hashes up its path to round ${c.round}'s root.`,
+        text: `At each query, the salted pair (f(x), f(−x)) is hashed up its path and must give round ${c.round}'s root.`,
       };
     case "deep":
       return {
         id,
         name,
-        text: "D, recomputed at the query point from the opened rows and the out-of-domain values, must equal round 0's value there.",
+        text: "D is recomputed at the query point from the opened rows and the out-of-domain values. It must equal round 0's value there.",
       };
     case "fold":
       return {
@@ -244,7 +244,7 @@ function rowHint(c: StarkCheck): HoodHint {
       return {
         id,
         name,
-        text: "The final layer's values must interpolate to a constant, as they do only if D has a low degree.",
+        text: "The final layer's values must fit one constant. They do only if D has a low degree.",
       };
     default:
       return { id, name, text: c.detail };
@@ -268,8 +268,8 @@ function verifyHints(
       name: `Step ${step + 1}`,
       text:
         step === total - 1
-          ? "This step's own transaction; the final transaction is sent only once it has passed."
-          : "This step's own transaction; the next step is sent only once it has passed.",
+          ? "This step's own transaction. The final transaction is sent only once it has passed."
+          : "This step's own transaction. The next step is sent only once it has passed.",
       links: ["topic", "compute"],
     },
     {
@@ -277,15 +277,15 @@ function verifyHints(
       name: topic,
       text: run
         ? `This step ${words}.`
-        : "Drawn, not computed: a real verifier runs these checks here, but the stub's transaction runs none of them.",
+        : "Drawn, not computed. A real verifier runs these checks here, but the stub's transaction runs none of them.",
       links: ["this-step"],
     },
     {
       id: "compute",
       name: "Compute",
       text: run
-        ? "The step's compute, the stub's placeholder, against the 1.2 million a step may use and the 1.4 million a transaction allows."
-        : "The compute the stub's transaction reported, a placeholder, against 1.2 million per step and 1.4 million per transaction.",
+        ? "The step's compute, the stub's placeholder, against the 1.2 million units a step may use and the 1.4 million a transaction allows."
+        : "The compute the stub's transaction reported, a placeholder, against 1.2 million units per step and 1.4 million per transaction.",
     },
   ];
   if (!run || !s) return out;
@@ -296,7 +296,7 @@ function verifyHints(
         out.push({
           id,
           name: c.label,
-          text: "Not run: the transaction stops at the first failed check.",
+          text: "Not run. The transaction stops at the first failed check.",
         });
         continue;
       }
@@ -306,27 +306,27 @@ function verifyHints(
           name: c.label,
           text: c.pass
             ? "With ζ redrawn from the replayed transcript, C(ζ) from the opened values equals Q(ζ)·(ζ¹⁶ − 1)."
-            : "The signer's wallet redraws ζ differently from the prover's, so the opened values fail C(ζ) = Q(ζ)·(ζ¹⁶ − 1).",
+            : "The signer's wallet gives a different ζ than the browser drew, so the opened values fail C(ζ) = Q(ζ)·(ζ¹⁶ − 1).",
           links: c.pass ? [] : ["divergence"],
         });
       else if (c.kind === "grinding")
         out.push({
           id,
           name: c.label,
-          text: "One hash of the transcript state and the nonce must start with the required zero bits.",
+          text: "One hash of the transcript state and the nonce. It must start with the required zero bits.",
         });
       else
         out.push({
           id,
           name: c.label,
-          text: "The proof's bytes parse into the fixed layout with every field element in range, so each part is read where it belongs.",
+          text: "The proof's bytes split into the fixed layout with every field element in range, so each part is read where it belongs.",
         });
     }
     if (run.divergence)
       out.push({
         id: "divergence",
         name: "Transcripts part",
-        text: "The proof was made for another wallet; absorbing the signer's wallet instead changes every challenge drawn after it.",
+        text: "The proof was made for another wallet. Hashing in the signer's wallet instead changes every challenge drawn after it.",
         links: ["check-out-of-domain"],
       });
     return out;
@@ -1006,7 +1006,7 @@ function batchesHints(
     {
       id: "batch-steps",
       name: "Query batches",
-      text: "The steps that check the query openings, each its own transaction, so that no one step goes over its compute.",
+      text: "The steps that check the query openings. Each is its own transaction, so no step goes over its compute.",
       links: ["batch-rows"],
     },
     ...(lab
@@ -1014,7 +1014,7 @@ function batchesHints(
           {
             id: "batch-queries",
             name: "Queries",
-            text: "One mark per query in each batch: whether every check of that query in the step passed.",
+            text: "One mark per query in each batch. It shows whether every check of that query passed in that step.",
           },
         ]
       : []),
@@ -1026,7 +1026,7 @@ function batchesHints(
         name: `Step ${i + 1}`,
         text: lab
           ? `One transaction that ${words}.`
-          : `One transaction in which a real verifier ${words}; the stub checks none of it.`,
+          : `One transaction in which a real verifier ${words}. The stub checks none of it.`,
       };
     }),
   ];

@@ -119,7 +119,7 @@ function divergenceWords(ctx: Ctx): string | null {
   const there = ood
     ? `, and there C(ζ) = ${ood.composition} while Q(ζ)·(ζ¹⁶ − 1) = ${ood.expected}`
     : "";
-  return `the signer is wallet B, ${shortenAddress(run.statement.verifierWallet.address, 4)}, not wallet A, for which the proof was made: the transcripts part at the wallet, so ζ is ${zeta.verifier} instead of ${zeta.prover}${there}`;
+  return `wallet B, ${shortenAddress(run.statement.verifierWallet.address, 4)}, signed, but the proof was made for wallet A. The wallet is hashed into the transcript at its start, so the program draws ζ = ${zeta.verifier} where the browser drew ${zeta.prover}${there}`;
 }
 
 export const summary = {
@@ -127,72 +127,72 @@ export const summary = {
     const { cells } = board(ctx);
     const head =
       ctx.mode === "lab"
-        ? `The execution trace is a table with one row per step: here one row per cell, ${cells} rows, holding the cell's value and running products for its row, column and box. Every row is checked: each value is 1 to 4, each given is kept, and each running product ends where only 1, 2, 3 and 4 lead.`
-        : `The execution trace is a table with one row per step: one row per cell, ${formatInteger(cells)} rows, with the columns the constraints need. Every row is checked: each value is in range, each given is kept, and each row, column and box holds every value once.`;
+        ? `A STARK starts from a table called the execution trace, with one row per step. Here a step is one cell, so there are ${cells} rows. Each row holds the cell's value and three running products, for its row, column and box. The dots mark the constraints, the rules checked on each row: the value is 1 to 4, a given is kept, and each product ends at the one result that only 1, 2, 3 and 4 can give.`
+        : `A STARK starts from a table called the execution trace, with one row per step: here one row per cell, ${formatInteger(cells)} rows. Every row is checked against the constraints, the rules it must obey: each value is in range, each given is kept, and each row, column and box holds every value once.`;
     const broken = brokenWords(ctx);
     if (broken)
-      return `${head} Building it, the prover finds that ${broken}. No valid trace exists, so no valid proof can be made.`;
+      return `${head} While building it, the browser finds that ${broken}. No valid trace exists, so no valid proof can be made.`;
     if (ctx.outcome.failure === "wrong-solution" && ctx.outcome.failedStage === "trace")
-      return `${head} The prover stops at the first constraint the solution breaks. This solution has no valid witness, so no valid proof can exist.`;
+      return `${head} The browser stops at the first rule the solution breaks. A proof is built from a witness, here a trace that passes every check. This solution has no valid witness, so no valid proof can exist.`;
     return head;
   },
   lde(ctx: Ctx): string {
     const run = shownRun(ctx);
     return run
-      ? `Each column becomes the polynomial through its ${STARK_PARAMS.traceLength} values, evaluated on ${STARK_PARAMS.ldeSize} points of a coset that misses the trace's points: the low-degree extension, ${STARK_PARAMS.blowup} times larger. Each extended row gets a salt, standing in for the hiding mode's randomness.`
-      : "Each column becomes the polynomial through its values, evaluated on a domain four times larger that misses the trace's points: the low-degree extension. In hiding mode the rows also carry randomness.";
+      ? `Each column of the trace becomes a curve, a polynomial, through its ${STARK_PARAMS.traceLength} values. Its degree, roughly how often it can bend, stays below ${STARK_PARAMS.traceLength}. The browser then reads it at ${STARK_PARAMS.ldeSize} new points, ${STARK_PARAMS.blowup} times as many. This stretching is the low-degree extension. It spreads the data out, so that one wrong value would show up almost everywhere. Each stretched row also gets a salt, a few bytes that stand in for the hiding mode's randomness.`
+      : "Each column of the trace becomes a curve, a polynomial, through its values. Its degree, roughly how often it can bend, stays low. The browser then reads it at four times as many new points. This stretching is the low-degree extension. It spreads the data out, so that one wrong value would show up almost everywhere. In hiding mode the rows also carry randomness.";
   },
   traceCommitment(ctx: Ctx): string {
     const n = shownRun(ctx) ? `${STARK_PARAMS.ldeSize} extended rows` : "extended rows";
-    return `The ${n}, each with its salt, become the leaves of a Merkle tree; pairs are hashed up to one root. The root is the commitment: absorbed into the transcript, it fixes the trace before any challenge is drawn.`;
+    return `The browser now locks the table in. The ${n}, each with its salt, are hashed in pairs, level by level, up to a single hash: the root of a Merkle tree. That root is the commitment. It goes into the transcript, so the browser cannot change the table after it has seen any challenge.`;
   },
   quotient(ctx: Ctx): string {
     const q = shownRun(ctx)?.prover?.quotient;
     const degrees = q
       ? ` Here C has degree ${q.composition.degree} and Q ${q.quotient.degree}.`
       : "";
-    return `The constraints are combined with powers of a challenge α into one composition polynomial C. Where every constraint holds, C is zero on the trace's points, so it divides by x¹⁶ − 1, the polynomial that is zero there: the quotient Q exists only for a valid trace.${degrees} Q is split into parts and committed like the trace.`;
+    return `All the rules are merged into one curve, the composition polynomial C, using a random number α. If every rule holds on every row, C is zero at each of the trace's points. Then it divides evenly by x¹⁶ − 1, a curve that is zero at exactly those points. The result, the quotient Q, exists only for a valid trace.${degrees} Q is cut into parts and committed with a Merkle tree, like the trace.`;
   },
   outOfDomain(): string {
-    return "The transcript draws a point ζ outside both domains. The prover evaluates every committed polynomial there, and at the shifted points the constraints read, so the verifier can check C(ζ) = Q(ζ)·(ζ¹⁶ − 1) from these values alone.";
+    return "The transcript draws a random point, ζ, that is none of the points used so far: it is out of domain. The browser reads every committed curve there and writes the values down. With them the program can test the key equation, C(ζ) = Q(ζ)·(ζ¹⁶ − 1), at one random point. In a real, far larger field, a wrong trace would almost surely fail it.";
   },
   deep(): string {
-    return "FRI starts here: each opened value is tied to its commitment by the quotient (f(x) − f(ζ)) / (x − ζ), and the quotients are summed with powers of λ into one polynomial D. Were a value wrong, its quotient would not be a polynomial, and FRI would catch it.";
+    return "The values from the last stage are only claims. To pin them down, each claim is turned into a small division, and all of them are added into one curve, D, weighted by a random number λ: the DEEP composition. If every claim is true, D is a simple curve of low degree. If one is false, it is not. The next stage, FRI, tests exactly that.";
   },
   fri(ctx: Ctx): string {
     const f = shownRun(ctx)?.prover?.fri;
     const end = f
-      ? ` After ${f.rounds.length} rounds, ${f.final.values.length} values remain, all ${f.final.constant}: a constant, of degree 0.`
+      ? ` After ${f.rounds.length} rounds, ${f.final.values.length} values are left, all ${f.final.constant}: a constant. Only a curve of low degree folds down to one.`
       : " It ends in a small final polynomial.";
-    return `D is folded in half round after round: the values at x and −x combine, with a new challenge β, into one value of a polynomial of half the degree on half the points. Each round is committed with a Merkle tree before its β is drawn.${end}`;
+    return `FRI shows that D is a simple curve by folding it. Each round pairs up the values and merges every pair into one, with a fresh random number β. That halves the number of values and the curve's degree. Each round is committed with a Merkle tree before its β is drawn.${end}`;
   },
   grinding(): string {
-    return `Before the query positions are drawn, the prover searches for a nonce whose hash with the transcript starts with ${STARK_PARAMS.grindingBits} zero bits. It costs the prover about ${2 ** STARK_PARAMS.grindingBits} tries and the verifier one hash, and makes fishing for lucky queries expensive.`;
+    return `A small proof of work. The browser tries one number after another, called a nonce, until the hash of the transcript and the nonce starts with ${STARK_PARAMS.grindingBits} zero bits. That takes about ${2 ** STARK_PARAMS.grindingBits} tries, and the program checks it with one hash. It makes it costly to retry a false proof until the queries, drawn next, happen to miss the fault.`;
   },
   queries(ctx: Ctx): string {
     const q = shownRun(ctx)?.prover?.challenges.queryPositions;
     const where = q ? ` (${q.join(", ")})` : "";
-    return `The transcript draws ${STARK_PARAMS.queries} query positions${where}. At each, the prover opens the extended trace's row, the quotient's row and the pair in every FRI round, each with its Merkle path up to the committed root.`;
+    return `Now the spot checks, called queries. The transcript draws ${STARK_PARAMS.queries} random query positions${where}. At each one the browser opens what it committed there: the extended trace's row, the quotient's row and a pair of values from every FRI round. Each comes with its Merkle path, the hashes that link it to the committed root.`;
   },
   proof(ctx: Ctx): string {
     const run = shownRun(ctx);
     const size = run?.proof
-      ? `The toy proof is ${formatInteger(run.proof.size)} bytes, ${formatInteger(run.proof.anatomy.queryOpenings.paths)} of them path hashes.`
+      ? `This toy proof is ${formatInteger(run.proof.size)} bytes, and ${formatInteger(run.proof.anatomy.queryOpenings.paths)} of them are path hashes.`
       : ctx.mode === "live"
-        ? `The stub sends ${formatInteger(ctx.live?.proofBytes ?? STUB_PROOF_BYTES)} placeholder bytes; the parts are drawn in the toy proof's proportions.`
+        ? `The stub sends ${formatInteger(ctx.live?.proofBytes ?? STUB_PROOF_BYTES)} placeholder bytes. The parts are drawn in the toy proof's proportions.`
         : "";
-    return `The proof is the commitments, the out-of-domain values, the FRI roots, the final layer, the grinding nonce and the query openings with their Merkle paths. The paths are most of it. ${size}`.trim();
+    return `Everything the browser sends, in order: the commitments (two Merkle roots), the evaluations at the out-of-domain point, the FRI roots and the final layer (the final polynomial's values), the grinding nonce, and the query openings with their Merkle paths. The paths take most of the space. ${size}`.trim();
   },
   upload(ctx: Ctx): string {
     const run = shownRun(ctx);
     const bytes = run?.proof?.size ?? ctx.live?.proofBytes ?? STUB_PROOF_BYTES;
     const chunk = run?.upload?.chunkBytes ?? STUB_CHUNK_BYTES;
     const count = Math.ceil(bytes / chunk);
-    return `A transaction may hold 1,232 bytes, so the proof goes up in chunks of ${formatInteger(chunk)} bytes to a buffer account bound to the signer, one transaction each: ${formatInteger(bytes)} bytes take ${count}.`;
+    return `A STARK proof is too large for one transaction, which holds at most 1,232 bytes. So it is cut into chunks of ${formatInteger(chunk)} bytes. Each chunk travels in its own transaction and is written into a buffer account bound to the signer. ${formatInteger(bytes)} bytes take ${count} transactions.`;
   },
   verifyTranscript(ctx: Ctx): string {
     const head =
-      "The first verification transaction replays the transcript from the public inputs, the givens and the signer's wallet, and the proof's commitments, so it draws the prover's challenges. It checks C(ζ) = Q(ζ)·(ζ¹⁶ − 1) at the out-of-domain point, then the grinding.";
+      "This preview assumes that checking a STARK takes more compute than one transaction allows, so the check is split into steps. The first verification transaction replays the transcript from the public inputs, the givens and the signer's wallet, and the proof's commitments. That gives it the challenges the browser drew. It then checks the key equation, C(ζ) = Q(ζ)·(ζ¹⁶ − 1), at the out-of-domain point, and the grinding.";
     const copied = divergenceWords(ctx);
     if (copied) return `${head} Here ${copied}.`;
     if (ctx.mode === "live" && ctx.input.variation === "copied-proof")
@@ -200,14 +200,14 @@ export const summary = {
     return head;
   },
   verifyQueries(): string {
-    return `Steps 2 to ${STUB_VERIFY_STEPS - 1}, one transaction each, check the ${STARK_PARAMS.queries} queries layer by layer: the trace's and the quotient's rows and paths, D(x) against FRI round 0, then each FRI round's pairs, paths and folds.`;
+    return `Steps 2 to ${STUB_VERIFY_STEPS - 1} go through the ${STARK_PARAMS.queries} queries, one transaction per step. First they check that each opened row hashes up its path to the committed root. Then that D matches the opened rows. Then that every FRI round was folded correctly.`;
   },
   verifyFinal(ctx: Ctx): string {
     const f = shownRun(ctx)?.prover?.fri.final;
-    return `The last step folds round 3 into the final layer and checks that its values are one constant, so the final polynomial has degree below 1${f ? `: all ${f.values.length} are ${f.constant}` : ""}.`;
+    return `The last step checks where the folding ends. The final layer's values must be one constant, so the final polynomial has degree below 1${f ? `: all ${f.values.length} are ${f.constant}` : ""}. Only a curve of low degree folds down to a constant. Together with the query checks, this is what convinces the program that D had a low degree, and so that the values claimed at ζ were true.`;
   },
   finish(): string {
-    return "Once every step has passed, the final transaction records the winner and pays one prize from the vault through the program's settlement routine.";
+    return "Every step has passed. One last transaction records the winner and pays one prize from the bounty's vault.";
   },
 };
 
@@ -437,7 +437,7 @@ function liveStepFacts(ctx: Ctx, indices: readonly number[]): StageFact[] {
 
 // ---------------------------------------------------------------- notes
 
-/** Lab notes: the toy simplifications each stage meets, one sentence or two each. */
+/** Lab notes: the toy simplifications each stage meets, a few short sentences each. */
 export const notes = {
   trace: (ctx: Ctx): readonly string[] => (ctx.mode === "lab" ? [toyNote("permutation")] : []),
   lde: (ctx: Ctx): readonly string[] => (ctx.mode === "lab" ? [toyNote("field")] : []),
@@ -462,6 +462,8 @@ export function starkFailureReason(failure: "wrong-solution" | "copied-proof", c
   }
   const copied = divergenceWords(ctx);
   const head =
-    "The out-of-domain check fails at step 1: the program builds the public inputs from the wallet that sends the proof";
-  return copied ? `${head}, and ${copied}.` : `${head}, and the proof was made for another wallet.`;
+    "The out-of-domain check fails at step 1. The program builds the public inputs from the wallet that sends the proof";
+  return copied
+    ? `${head}. Here ${copied}.`
+    : `${head}, and the proof was made for another wallet.`;
 }

@@ -70,20 +70,20 @@ function friHints(computed: boolean, ribbon: readonly RibbonItem[]): HoodHint[] 
       name: `Round ${k}`,
       text:
         k === 0
-          ? "D's values on the coset: FRI's first layer, folded into the next round with β₀."
-          : `The fold of round ${k - 1}: half as many values, of a polynomial of half the degree.`,
+          ? "D's values on the coset. This is FRI's first layer, folded into the next round with β₀."
+          : `The fold of round ${k - 1}: half as many values, from a curve of half the degree.`,
       links: [`root-${k}`, `beta-${k}`, nextLayer(k)],
     },
     {
       id: `root-${k}`,
       name: `Round ${k} root`,
-      text: "A Merkle root over this round's values, committed before β is drawn so the prover cannot fold to suit it.",
+      text: "A Merkle root over this round's values. It is committed before β is drawn, so the browser cannot fold to suit it.",
       links: [`round-${k}`, `tx-fri-root-${k}`],
     },
     {
       id: `beta-${k}`,
       name: `Challenge β${SUB[k]}`,
-      text: "Drawn from the transcript after the round's root; it folds each pair (f(x), f(−x)) into one value of the next layer.",
+      text: "Drawn from the transcript after the round's root. It folds each pair (f(x), f(−x)) into one value of the next layer.",
       links: [`round-${k}`, nextLayer(k), `tx-beta-${k}`],
     },
   ]);
@@ -91,15 +91,15 @@ function friHints(computed: boolean, ribbon: readonly RibbonItem[]): HoodHint[] 
     {
       id: "rule",
       name: "Folding rule",
-      text: "The values at x and −x combine with β into one value at x² of a polynomial of half the degree.",
+      text: "The values at x and −x are merged, with β, into one value at x². The new curve has half the degree.",
     },
     ...rounds,
     {
       id: "final",
       name: "Final layer",
       text: computed
-        ? "The last values, sent whole: one constant with toy parameters, as only a low-degree D can end."
-        : "The last values, sent whole; only a low-degree D folds down to a constant.",
+        ? "The last values, sent whole. With toy parameters they are one constant, and only a D of low degree folds down to one."
+        : "The last values, sent whole. Only a D of low degree folds down to a constant.",
       links: [`round-${FRI_ROUNDS - 1}`],
     },
     ...transcriptHints(

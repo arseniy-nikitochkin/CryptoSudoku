@@ -87,8 +87,22 @@ export interface LiveFacts {
 export interface HoodOutcome {
   /** The stage that failed, or null. */
   readonly failedStage: string | null;
-  /** The failure the lab plays, or the one a live run shows. */
-  readonly failure: HoodFailure | "refused" | "other" | null;
+  /**
+   * The failure the lab plays, or the one a live run shows. "refused": a check
+   * of the program made before the verifier. "refused-after": one made once
+   * the verifier had accepted the proof. "declined", "cancelled" and
+   * "not-landed": no check failed, but the wallet did not sign, the run was
+   * cancelled, or its transaction expired. "other": anything else.
+   */
+  readonly failure:
+    | HoodFailure
+    | "refused"
+    | "refused-after"
+    | "declined"
+    | "cancelled"
+    | "not-landed"
+    | "other"
+    | null;
   /** Why, in plain words, for the verdict. */
   readonly reason: string | null;
 }
@@ -150,7 +164,7 @@ export interface HoodStage<D = unknown> {
   describe(ctx: HoodContext<D>): string;
   /** Values to list beside the drawing. */
   facts?(ctx: HoodContext<D>): readonly StageFact[];
-  /** Notes for particular schemes or variations, one sentence each. */
+  /** Notes for particular schemes or variations, a few short sentences each. */
   notes?(ctx: HoodContext<D>): readonly string[];
   /** The labels that apply to this stage's values. */
   honesty(ctx: HoodContext<D>): readonly HonestyLabel[];
@@ -232,7 +246,7 @@ export function stageIndex<D>(track: HoodTrack<D>, id: string): number {
 
 /** The verdict's words for a wrong solution (spec 8). */
 export const NO_WITNESS_REASON =
-  "This solution has no valid witness, so no valid proof can exist. Nothing is sent and no fee is paid.";
+  "A proof is built from a witness: a full list of numbers that passes every check. This solution has no valid witness, so no valid proof can exist. Nothing is sent and no fee is paid.";
 
 /** The engine's words for a failure variation; a track's own `failureReason` wins when it has one. */
 export function failureReason<D>(
@@ -243,5 +257,5 @@ export function failureReason<D>(
   if (track.failureReason && ctx) return track.failureReason(failure, ctx);
   if (failure === "wrong-solution") return NO_WITNESS_REASON;
   const stage = track.stages.find((s) => s.id === track.failsAt["copied-proof"]);
-  return `${stage?.title ?? "The verifier"} fails: the program builds the public inputs from the wallet that sends the proof, and the proof was made for another wallet.`;
+  return `${stage?.title ?? "The verifier"} fails. The program builds the public inputs from the wallet that sends the proof, and this proof was made for another wallet.`;
 }

@@ -28,15 +28,26 @@ import {
 } from "../draw/svg.tsx";
 import type { DrawingProps, HoodContext, HoodStage } from "../model.ts";
 
-type Kind = "accepted" | "no-proof" | "rejected" | "refused" | "waiting";
+type Kind =
+  | "accepted"
+  | "no-proof"
+  | "rejected"
+  | "refused"
+  | "refused-after"
+  | "declined"
+  | "cancelled"
+  | "not-landed"
+  | "stopped"
+  | "waiting";
 
 function kindOf(ctx: HoodContext<unknown>, failed: boolean, waiting: boolean): Kind {
   if (waiting) return "waiting";
   const f = ctx.outcome.failure;
   if (!failed && f === null) return "accepted";
   if (f === "wrong-solution") return "no-proof";
-  if (f === "refused") return "refused";
-  return "rejected";
+  if (f === "copied-proof") return "rejected";
+  // Any other ending: the drawing must not blame the verifier.
+  return f === null || f === "other" ? "stopped" : f;
 }
 
 const HEADLINE: Readonly<Record<Kind, string>> = {
@@ -44,6 +55,11 @@ const HEADLINE: Readonly<Record<Kind, string>> = {
   "no-proof": "No proof",
   rejected: "Rejected",
   refused: "Refused before the verifier",
+  "refused-after": "Refused after the verifier",
+  declined: "Not signed",
+  cancelled: "Cancelled",
+  "not-landed": "Transaction expired",
+  stopped: "Not completed",
   waiting: "Waiting for the result",
 };
 
@@ -60,8 +76,16 @@ const SUBLINE: Readonly<Record<Kind, string>> = {
   "no-proof": "Nothing is sent and no fee is paid",
   rejected: "The verifier did not accept the proof",
   refused: "The program stopped before the verifier",
+  "refused-after": "The proof passed, but a later check failed",
+  declined: "The wallet declined to sign the transaction",
+  cancelled: "The run was cancelled before it finished",
+  "not-landed": "It did not land on-chain in time",
+  stopped: "The run ended before a winner was recorded",
   waiting: "The verdict follows the transaction's result",
 };
+
+/** The endings in which the proof reached the program. */
+const REACHED: ReadonlySet<Kind> = new Set(["accepted", "rejected", "refused", "refused-after"]);
 
 const BOARD = { x: 24, y: 74, size: 112 } as const;
 const SEAL = { x: 240, y: 130, r: 38, ticks: 54 } as const;
@@ -134,18 +158,19 @@ function VerdictDrawing({ ctx, frame }: DrawingProps<unknown>) {
     </Part>
   );
 
-  // The proof reaches the program, unless none was made.
+  // The proof on its way to the program, or a dashed line when it never got there.
+  const reached = REACHED.has(kind);
   const token = bezier(...PROOF_WIRE, travel);
   const proof = (
     <Part tags={["puzzle"]}>
       <DrawPath
         d={bezierPath(PROOF_WIRE)}
-        t={waiting || kind === "no-proof" ? 1 : travel}
-        dashed={waiting || kind === "no-proof"}
+        t={reached ? travel : 1}
+        dashed={!reached}
         strokeWidth={1.1}
-        className={waiting || kind === "no-proof" ? "stroke-line-strong" : tone.stroke}
+        className={reached ? tone.stroke : "stroke-line-strong"}
       />
-      {kind !== "no-proof" && travel > 0 && ring < 1 ? (
+      {reached && travel > 0 && ring < 1 ? (
         <circle
           cx={n2(token[0])}
           cy={n2(token[1])}
@@ -193,6 +218,7 @@ function VerdictDrawing({ ctx, frame }: DrawingProps<unknown>) {
         cx={SEAL.x}
         cy={SEAL.y}
         r={SEAL.r}
+        data-verdict-seal={waiting || ring <= 0 ? "open" : ok ? "accepted" : "failed"}
         strokeWidth={1.2}
         className={
           waiting || ring <= 0
@@ -203,20 +229,26 @@ function VerdictDrawing({ ctx, frame }: DrawingProps<unknown>) {
         }
       />
       {waiting ? (
-        [0, 1, 2].map((i) => (
-          <circle
-            key={i}
-            cx={SEAL.x - 13 + i * 13}
-            cy={SEAL.y}
-            r={3}
-            className={`fill-ink-faint hood-blink hood-blink-${i}`}
-          />
-        ))
-      ) : ok ? (
-        <CheckMark x={SEAL.x} y={SEAL.y} s={32} t={mark} className="stroke-success" />
-      ) : (
-        <CrossMark x={SEAL.x} y={SEAL.y} s={24} t={mark} className="stroke-danger" />
-      )}
+        <g data-verdict-mark="waiting">
+          {[0, 1, 2].map((i) => (
+            <circle
+              key={i}
+              cx={SEAL.x - 13 + i * 13}
+              cy={SEAL.y}
+              r={3}
+              className={`fill-ink-faint hood-blink hood-blink-${i}`}
+            />
+          ))}
+        </g>
+      ) : mark > 0 ? (
+        <g data-verdict-mark={ok ? "check" : "cross"}>
+          {ok ? (
+            <CheckMark x={SEAL.x} y={SEAL.y} s={32} t={mark} className="stroke-success" />
+          ) : (
+            <CrossMark x={SEAL.x} y={SEAL.y} s={24} t={mark} className="stroke-danger" />
+          )}
+        </g>
+      ) : null}
       <Label
         x={SEAL.x}
         y={238}
@@ -362,29 +394,29 @@ function verdictHints(kind: Kind): readonly HoodHint[] {
       id: "verdict",
       name: HEADLINE[kind],
       text: waiting
-        ? "The verdict follows the transaction's result."
+        ? "The result shows here once the transaction's result is known."
         : ok
-          ? "The verifier accepted the proof, so the program goes on to record and pay."
-          : "Nothing is recorded and nothing is paid.",
+          ? "The proof was accepted, so the program records the winner and pays."
+          : "Nothing is recorded and nobody is paid.",
       links: ["winner", "prize"],
     },
     {
       id: "winner",
       name: "Winner record",
       text: ok
-        ? "An account that marks this solver as one of the bounty's winners, so the same wallet cannot win twice."
+        ? "A small account that marks this solver as one of the bounty's winners, so the same wallet cannot win twice."
         : waiting
           ? "Created only if the proof is accepted."
-          : "Not created: only an accepted proof makes its sender a winner.",
+          : "Not created. Only an accepted proof makes its sender a winner.",
     },
     {
       id: "prize",
       name: "Prize",
       text: ok
-        ? "One winner's share of the pool, paid in the same transaction through the settlement routine."
+        ? "One winner's share of the prize pool, paid in the same transaction."
         : waiting
           ? "Paid only if the proof is accepted."
-          : "Not paid: the share stays in the bounty.",
+          : "Not paid. The share stays in the bounty.",
     },
   ];
 }
@@ -407,9 +439,10 @@ export function verdictStage<D>(): HoodStage<D> {
     side: "verdict",
     title: "The verdict",
     summary: (ctx) => {
-      if (isWaiting(ctx, "active")) return "The verdict waits for the transaction's result.";
+      if (isWaiting(ctx, "active"))
+        return "The verdict appears once the transaction's result is known.";
       if (ctx.outcome.failure === null)
-        return "Accepted. In the same transaction the program creates the winner record and pays one prize through its settlement routine.";
+        return "Accepted. In the same transaction, the program records the solver as a winner and pays one prize.";
       return ctx.outcome.reason ?? "The run failed.";
     },
     describe: (ctx) =>

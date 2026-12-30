@@ -30,6 +30,7 @@ import {
   honestyKinds,
   honestyTexts,
   lastProveOp,
+  opens,
   type ProofRun,
   railButton,
   railStatuses,
@@ -131,8 +132,8 @@ describe("a live run is drawn, not computed", () => {
     await ready();
     for (const id of ids) {
       await click(railButton(id));
-      expect(honestyTexts(), id).not.toContain("Toy parameters");
-      expect(honestyTexts(), id).not.toContain("Simplified constraints");
+      expect(opens(honestyTexts(), "Toy parameters"), id).toBe(false);
+      expect(opens(honestyTexts(), "Simplified constraints"), id).toBe(false);
       expect(honestyKinds(), id).not.toContain("fixed-seed");
     }
   });
@@ -154,7 +155,7 @@ describe("a live run is drawn, not computed", () => {
     ]) {
       await click(railButton(id));
       expect(honestyKinds(), id).toContain("drawn");
-      expect(honestyTexts(), id).toContain("Drawn, not computed");
+      expect(opens(honestyTexts(), "Drawn, not computed"), id).toBe(true);
     }
     for (const id of ["lde", "fri", "queries"]) {
       await click(railButton(id));
@@ -192,12 +193,12 @@ describe("a live run is drawn, not computed", () => {
     show(good);
     await ready();
     await click(railButton("upload"));
-    expect(honestyTexts()).toContain("Stub");
+    expect(opens(honestyTexts(), "Stub")).toBe(true);
     expect(document.querySelector("[data-hood-stage-view]")?.parentElement?.textContent).toMatch(
       /Confirmed25 of 25/,
     );
     await click(railButton("final-transaction"));
-    expect(honestyTexts()).toContain("Stub");
+    expect(opens(honestyTexts(), "Stub")).toBe(true);
     expect(drawingText()?.desc).toMatch(/Its state: confirmed/);
   });
 });
@@ -253,9 +254,8 @@ describe("while the run goes on", () => {
     await ready();
     expect(shownStage()).toBe("verify-queries");
     expect(drawingText()?.desc).toMatch(/Verification step 5 of 8: Queries, batch 4 of 6/);
-    expect(summary()).toMatch(
-      /^Steps 2 to 7, one transaction each, check the 4 queries layer by layer/,
-    );
+    expect(summary()).toMatch(/^Steps 2 to 7 go through the 4 queries, one transaction per step/);
+    expect(summary()).toMatch(/hashes up its path to the committed root/);
   });
 
   it("once the six batches are confirmed, the stage lists each, named with what it checks, in order", async () => {
@@ -501,7 +501,7 @@ describe("a board that is not the lab's sample", () => {
     await click(railButton("statement"));
     expect(drawingText()?.desc).toMatch(/the 9 by 9 solution/);
     expect(drawingText()?.desc).toContain(`the givens, ${givens} cells`);
-    expect(summary()).toMatch(/your wallet are public inputs/);
+    expect(summary()).toMatch(/your wallet are the public inputs/);
     const statementGrid = [...(shownSvg()?.querySelectorAll("path") ?? [])].filter((p) =>
       /^M[\d.]+ [\d.]+V/.test(p.getAttribute("d") ?? ""),
     ).length;
