@@ -1,21 +1,21 @@
 # Devnet
 
-What runs on devnet and the transactions that prove it, for milestone M8 (`docs/plan.md`, section 3.1). Every transaction below was read back from devnet on 2026-12-29: each is finalized without an error.
+What runs on devnet and the transactions that prove it, for milestone M8 (`docs/plan.md`, section 3.1). Every transaction below was read back from devnet, those of phase 1 on 2026-12-29 and those of 2026-12-31 on that day: each is finalized without an error.
 
 ## Program
 
 | | |
 | --- | --- |
 | Program id | `Eby5azNebEU1Cpx5vuDmHf54T81soAH5yQL3MMRod18a` |
-| Deploy transaction of the current code, an upgrade | [`5EhRcRxgtVkmxWrN7Si9qrxxZmjYWMPAHVBGqAx7n6xuAFcvFg77YHaBz3EnViiuXBoup7ZBdYXxwEu7Zt1HDVVS`](https://explorer.solana.com/tx/5EhRcRxgtVkmxWrN7Si9qrxxZmjYWMPAHVBGqAx7n6xuAFcvFg77YHaBz3EnViiuXBoup7ZBdYXxwEu7Zt1HDVVS?cluster=devnet), slot 538406230 |
-| Built from | commit `6d1113e`, with the toolchain of spec 4.2 |
-| SHA-256 of `sudoku_bounty.so` | `0971ced524f72f6647cc59957ea3227a50d07fdb2e6c9d0edd65828274555073` |
+| Deploy transaction of the current code, an upgrade | [`3PLtzY4bwmcS2J59U7hij5ztWoZkcp24gryACtXfmVgMrSoZwMpf6xeAUfPyk4KVRCxg1agGNSvyehzhR8Jt4myc`](https://explorer.solana.com/tx/3PLtzY4bwmcS2J59U7hij5ztWoZkcp24gryACtXfmVgMrSoZwMpf6xeAUfPyk4KVRCxg1agGNSvyehzhR8Jt4myc?cluster=devnet), slot 539110786, 2026-12-31 |
+| Built from | the program source of commit `8151cfd`, with the feature `devnet-test-keys` and the toolchain of spec 4.2 |
+| SHA-256 of `target/deploy-devnet/sudoku_bounty.so` | `c199dc38b84e2768352c2fe28df46f603bdd285fb04e2c031a72b9e30db6d0a7` |
 
-The code on devnet is the same, byte for byte, as a local build of that commit.
+The code on devnet is the same, byte for byte, as a local build of that source. It holds the test keys of a one-party setup (spec 15.6). The commit-reveal runs below were made on the code before it, built from commit `6d1113e` (SHA-256 `0971ced5...74555073`).
 
 ## IDL
 
-`idl/sudoku_bounty.codama.json` is published with the Program Metadata program, in the account `7gb81ok6xu8myo5PPn4AMg4zcGwG2hvCYE4hTPfkEHFi`. Read back from devnet, it has the same bytes as the file. When the program's interface changes, it is published again.
+`idl/sudoku_bounty.codama.json` is published with the Program Metadata program, in the account `7gb81ok6xu8myo5PPn4AMg4zcGwG2hvCYE4hTPfkEHFi`. Read back from devnet, it has the same bytes as the file. It was published again for proof mode on 2026-12-31, in slot 539115540 ([`JJSTa2fbpWi2TU5WKWZxXTxXpeNuiK3vs4BxCA7UPWZ1kdpQUYfWXTuHAMrYJADeNh4ftbDvUqvdCNGMcwoFur8`](https://explorer.solana.com/tx/JJSTa2fbpWi2TU5WKWZxXTxXpeNuiK3vs4BxCA7UPWZ1kdpQUYfWXTuHAMrYJADeNh4ftbDvUqvdCNGMcwoFur8?cluster=devnet)). When the program's interface changes, it is published again.
 
 | Slot | Transaction |
 | --- | --- |
@@ -77,3 +77,18 @@ The last column is the creator's net cost. The creator funds the solver wallets,
 | Reveal and claim (solver-b) | 538457776 | [`2CsoZH6XkrxeaFt3M4te2MveVsNCXmM4qvdqSaT4v2SFiW8vD5BsAJMwTvMd1Pw1hrA6UzL47Y6eDgVKgBNomnps`](https://explorer.solana.com/tx/2CsoZH6XkrxeaFt3M4te2MveVsNCXmM4qvdqSaT4v2SFiW8vD5BsAJMwTvMd1Pw1hrA6UzL47Y6eDgVKgBNomnps?cluster=devnet) |
 | Close the bounty | 538457786 | [`5etpuN6jo3BZZxcbdAZgSX9sYSRMTmcxsTpUeBvUsiMEPDSUR11DgRpZBGZxeqkhJa8dv1oH5PR1BQcRDkgJrfpo`](https://explorer.solana.com/tx/5etpuN6jo3BZZxcbdAZgSX9sYSRMTmcxsTpUeBvUsiMEPDSUR11DgRpZBGZxeqkhJa8dv1oH5PR1BQcRDkgJrfpo?cluster=devnet) |
 | Return the solvers' SOL to the creator | 538457837 | [`3ueyL4g1e6LwtTjX6XZL7vwPn24eq36Xm2gEgPwQYiWoFPYew1VLTxNfp62gQdVbrhEgLU4xCJ8EkaN8pwYtnwyn`](https://explorer.solana.com/tx/3ueyL4g1e6LwtTjX6XZL7vwPn24eq36Xm2gEgPwQYiWoFPYew1VLTxNfp62gQdVbrhEgLU4xCJ8EkaN8pwYtnwyn?cluster=devnet) |
+
+## Proof mode
+
+`sudoku-bounty e2e --asset sol --scheme 1` (spec 7.4) was run on 2026-12-31 on the code above, for milestones M13 and M14: Groth16 with arkworks on a 4x4 board, two winner places of 0.001 SOL. The bounty is `FQqMqjNhiBwmuGDKezDVK1B2zbFg2y7UURoHQ4AZSbL6`. Each proof was verified and its solver paid 0.001 SOL in the same transaction. The bounty and both winner records were closed.
+
+| Step | Slot | Transaction | Compute units of the program |
+| --- | --- | --- | ---: |
+| Create the bounty | 539115991 | [`5pgsACV9AmwVY469UADEuDaGNsWpTD53wXKimJEVqdhjQ7Qz7NJX6CkMvK7oFwSiCQ9pmojnnLzrvvbiPqvFcP7V`](https://explorer.solana.com/tx/5pgsACV9AmwVY469UADEuDaGNsWpTD53wXKimJEVqdhjQ7Qz7NJX6CkMvK7oFwSiCQ9pmojnnLzrvvbiPqvFcP7V?cluster=devnet) | 5,129 |
+| Proof and prize, solver `FAaoMxsjsyoLRaVepVaXbbEXjwgFibRAE7vQg7TkjRY2` | 539116000 | [`5gjp7QMX9bLbBUekT2g7dvWnov73tbVZ6ZpkhxqgkYeoqNPDePvfQhg2mbEju53YZqye65NuhknrkGbhjAfy36CD`](https://explorer.solana.com/tx/5gjp7QMX9bLbBUekT2g7dvWnov73tbVZ6ZpkhxqgkYeoqNPDePvfQhg2mbEju53YZqye65NuhknrkGbhjAfy36CD?cluster=devnet) | 90,169 |
+| Proof and prize, solver `3ZJvCKV5Znc6ffCneVSBD3BNJvkxyWVCaCZZg1R85PUF` | 539116000 | [`54Te5ELeNRkgBrFx1ndeYndmHXpBYVtATHw4bYLzoiXrzzVhL2JXeTLUiyra8uF13maDkDXbQXfeUodFdm5Tr963`](https://explorer.solana.com/tx/54Te5ELeNRkgBrFx1ndeYndmHXpBYVtATHw4bYLzoiXrzzVhL2JXeTLUiyra8uF13maDkDXbQXfeUodFdm5Tr963?cluster=devnet) | 90,881 |
+| Close the bounty | 539116008 | [`4Y8ECguc2C4qJQxZEpYPAAoKwPKNoW93sMEGusJBXKrH16vVMaFGP8BmVeZpR9pP3s7jykQWSxCXaj7gx8ytjqBA`](https://explorer.solana.com/tx/4Y8ECguc2C4qJQxZEpYPAAoKwPKNoW93sMEGusJBXKrH16vVMaFGP8BmVeZpR9pP3s7jykQWSxCXaj7gx8ytjqBA?cluster=devnet) | 671 |
+| Recover the rent of the first winner record | 539116016 | [`24vo3WcCym3cUPz7gxPH4E2vpHQomEJXXbMYr7oVKaAGJvsHTbw6V2sxFsqW67rpinDa7UK3A8yUDcntx7Q4uoDo`](https://explorer.solana.com/tx/24vo3WcCym3cUPz7gxPH4E2vpHQomEJXXbMYr7oVKaAGJvsHTbw6V2sxFsqW67rpinDa7UK3A8yUDcntx7Q4uoDo?cluster=devnet) | 431 |
+| Recover the rent of the second winner record | 539116057 | [`3nUedjVVzSC9PGQgmN2RY2yQvrJvCeLvKWD3MXiPbfC8T8XKLCYqs6cq6aTFbmyFvbKozR1ML8RmMXh4RzQ5suzb`](https://explorer.solana.com/tx/3nUedjVVzSC9PGQgmN2RY2yQvrJvCeLvKWD3MXiPbfC8T8XKLCYqs6cq6aTFbmyFvbKozR1ML8RmMXh4RzQ5suzb?cluster=devnet) | 431 |
+
+The first proof used exactly the units measured in the test runtime (`docs/compute.md`), the second 712 more, two more candidates of the address search. Not run on devnet: schemes 2 and 3, boards of 9x9 and 16x16, and token prizes in proof mode.

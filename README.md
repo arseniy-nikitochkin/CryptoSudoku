@@ -10,7 +10,7 @@ A Solana program in which anyone can post a sudoku with a prize pool, and the fi
 
 ## Status
 
-Phase 1 (commit-reveal) is built: the program, both SDKs, the CLI and the web app. Section 3.1 of `docs/plan.md` holds the status of each milestone, including what is still open. Phase 2 (zero-knowledge proof schemes, spec 15) is in the program: proof mode with three schemes, Groth16 made with arkworks, gnark and Circom, in the build for devnet only. The SDKs, the CLI and the web app support it; the program deployed on devnet does not have it yet (plan section 3.2).
+Phase 1 (commit-reveal) is built: the program, both SDKs, the CLI and the web app. Section 3.1 of `docs/plan.md` holds the status of each milestone, including what is still open. Phase 2 (zero-knowledge proof schemes, spec 15) is in the program: proof mode with three schemes, Groth16 made with arkworks, gnark and Circom, in the build for devnet only. The SDKs, the CLI and the web app support it, and so does the program deployed on devnet, where the first scheme has paid its first proofs (`docs/devnet.md`).
 
 The program is deployed on devnet at `Eby5azNebEU1Cpx5vuDmHf54T81soAH5yQL3MMRod18a`. The web app runs at https://sudoku.chainworks.workers.dev and acts on devnet only.
 
