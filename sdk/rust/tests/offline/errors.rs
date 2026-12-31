@@ -37,6 +37,25 @@ fn every_code_of_the_program_maps_to_its_error() {
         (6019, ProgramError::CommitmentMismatch),
         (6020, ProgramError::InvalidSolution),
         (6021, ProgramError::AlreadyVerified),
+        (6022, ProgramError::StaleSubmission),
+        (6023, ProgramError::NotAWinner),
+        (6024, ProgramError::AccountNotWritable),
+        (6025, ProgramError::InvalidAccountSize),
+        (6026, ProgramError::InvalidSolutionLength),
+        (6027, ProgramError::NotVerified),
+        (6028, ProgramError::BountyMismatch),
+        (6029, ProgramError::DuplicateAccounts),
+        (6030, ProgramError::MintMismatch),
+        (6031, ProgramError::InvalidVault),
+        // Proof mode, spec 5.7 and 15.10.
+        (6032, ProgramError::UnsupportedScheme),
+        (6033, ProgramError::BountyExpired),
+        (6034, ProgramError::BountyFull),
+        (6035, ProgramError::AlreadyWon),
+        (6036, ProgramError::InvalidProofLength),
+        (6037, ProgramError::InvalidProofPoint),
+        (6038, ProgramError::InvalidProof),
+        (6039, ProgramError::InvalidVerifyingKey),
     ];
     for (code, error) in expected {
         let failure = custom(code);
@@ -48,13 +67,14 @@ fn every_code_of_the_program_maps_to_its_error() {
 
 #[test]
 fn the_whole_range_of_codes_maps_and_nothing_beyond_it() {
-    for code in 6000..=6031u32 {
+    for code in 6000..=6039u32 {
         let got = custom(code).program_error();
         assert!(got.is_some(), "code {code} is the program's");
         assert_eq!(got.unwrap() as u32, code);
     }
     assert_eq!(ProgramError::InvalidVault as u32, 6031);
-    for code in [0u32, 1, 5999, 6032, 7000, u32::MAX] {
+    assert_eq!(ProgramError::InvalidVerifyingKey as u32, 6039);
+    for code in [0u32, 1, 5999, 6040, 7000, u32::MAX] {
         assert_eq!(custom(code).program_error(), None, "code {code}");
     }
 }

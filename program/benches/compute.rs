@@ -24,6 +24,7 @@
 #[path = "../tests/common/mod.rs"]
 mod common;
 
+use common::proof::*;
 use common::token::*;
 use common::*;
 use mollusk_svm::Mollusk;
@@ -41,12 +42,19 @@ struct Row {
     name: String,
     ix: Instruction,
     accounts: Vec<(Address, Account)>,
+    /// Runs on the build with the devnet test keys (proof mode).
+    devnet: bool,
 }
 
 fn make_mollusk() -> Mollusk {
     let mut m = mollusk_tokens();
     m.sysvars.clock.unix_timestamp = T;
     m
+}
+
+/// The build with the devnet test keys, for the proof-mode rows.
+fn make_mollusk_devnet() -> Mollusk {
+    mollusk_tokens_devnet_at(T)
 }
 
 /// Runs `case`, asserts that it succeeds and returns the units consumed.
@@ -165,6 +173,7 @@ fn legacy(rows: &mut Vec<Row>, name: &'static str, size: u8, case: Case) {
         name: format!("{name} {n}x{n}"),
         ix: case.ix,
         accounts: case.accounts,
+        devnet: false,
     });
 }
 
@@ -574,6 +583,297 @@ fn ata_create_with(kind: MintKind, existing: bool, bump: u8) -> Case {
 // All rows
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Proof mode (spec 15.10), on the build with the devnet test keys
+// ---------------------------------------------------------------------------
+
+fn add_proof(rows: &mut Vec<Row>, group: &'static str, name: String, case: Case) {
+    rows.push(Row {
+        group,
+        legacy: false,
+        name,
+        ix: case.ix,
+        accounts: case.accounts,
+        devnet: true,
+    });
+}
+
+/// A wallet whose winner record, searched by `submit_proof_*`, has `bump`.
+fn winner_wallet_with(bounty: &Address, bump: u8) -> Address {
+    loop {
+        let s = unique();
+        if winner_pda(bounty, &s).1 == bump {
+            return s;
+        }
+    }
+}
+
+fn size_label(size: u8) -> String {
+    let n = board_side(size);
+    format!("{n}x{n}")
+}
+
+/// The solver and the proof of the committed vector of `scheme` (2 or 3) for `box_side`: the proof
+/// is for one wallet, so the wallet is fixed by it.
+fn scheme_vector(scheme: u16, box_side: u8) -> (Address, [u8; PROOF_LEN]) {
+    let path = format!(
+        "{}/../circuits/vectors/proofs-scheme-{scheme}.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let file: serde_json::Value = serde_json::from_str(&text).expect("the vectors are JSON");
+    assert_eq!(file["scheme"], u64::from(scheme), "{path}");
+    let v = file["vectors"]
+        .as_array()
+        .expect("a list of vectors")
+        .iter()
+        .find(|v| v["kind"] == "valid" && v["box_side"] == u64::from(box_side))
+        .unwrap_or_else(|| panic!("no valid vector for scheme {scheme}, box side {box_side}"));
+    let unhex = |s: &str| -> Vec<u8> {
+        (0..s.len() / 2)
+            .map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).expect("hex"))
+            .collect()
+    };
+    let wallet: [u8; 32] = unhex(v["wallet"].as_str().expect("wallet"))
+        .try_into()
+        .expect("32 bytes");
+    let proof: [u8; PROOF_LEN] = unhex(v["proof"].as_str().expect("proof"))
+        .try_into()
+        .expect("a proof of the program's length");
+    (Address::from(wallet), proof)
+}
+
+/// A creator, found by counting, whose bounty (the first, `id` 1) puts the winner record of
+/// `solver` at bump 255. The solver is fixed by the vector, so the bounty's address is what varies.
+fn creator_for_record_at_255(size: u8, solver: &Address) -> Address {
+    for i in 0u64.. {
+        let mut bytes = [0u8; 32];
+        for chunk in bytes.chunks_mut(8) {
+            chunk.copy_from_slice(&i.to_le_bytes());
+        }
+        let creator = Address::from(bytes);
+        let b = BountyState::proof(&creator, 1, 2).with_box(size);
+        if winner_pda(&b.address(), solver).1 == 255 {
+            return creator;
+        }
+    }
+    unreachable!("a candidate is found within a few hundred")
+}
+
+/// `submit_proof_sol` of `scheme` with a committed proof, the record's address at bump 255.
+fn submit_scheme_row(scheme: u16, size: u8) -> Case {
+    let (solver, proof) = scheme_vector(scheme, size);
+    let creator = creator_for_record_at_255(size, &solver);
+    let mut b = BountyState::proof(&creator, 1, 2).with_box(size);
+    b.scheme = scheme;
+    b.reveal_deadline = RD;
+    let fx = ProofFx {
+        creator,
+        solver,
+        bounty: b,
+    };
+    let mut case = fx.submit_case_with(&proof, wallet(0));
+    case.account_mut(&fx.bounty.address()).lamports = rent(BOUNTY_LEN) + 2 * PRIZE;
+    case
+}
+
+/// `submit_proof_sol` with the record's address searched at bump 255.
+fn submit_sol_row(size: u8, record: Option<u64>, max_winners: u8, paid: u8) -> Case {
+    let creator = unique();
+    let mut b = BountyState::proof(&creator, 1, max_winners)
+        .with_box(size)
+        .with_winners(paid);
+    b.reveal_deadline = RD;
+    let solver = winner_wallet_with(&b.address(), 255);
+    let proof = valid_proof(size, &solver);
+    let fx = ProofFx {
+        creator,
+        solver,
+        bounty: b,
+    };
+    let acct = match record {
+        None => wallet(0),
+        Some(held) => wallet(held),
+    };
+    let mut case = fx.submit_case_with(&proof, acct);
+    case.account_mut(&fx.bounty.address()).lamports =
+        rent(BOUNTY_LEN) + u64::from(max_winners - paid) * PRIZE;
+    case
+}
+
+fn submit_token_row(kind: MintKind, size: u8) -> Case {
+    let mut fx = ProofTokFx::new(kind, 2);
+    fx.tok.bounty = fx.tok.bounty.clone().with_box(size);
+    fx.tok.bounty.reveal_deadline = RD;
+    fx.tok.solver = winner_wallet_with(&fx.tok.bounty.address(), 255);
+    let proof = valid_proof(size, &fx.tok.solver);
+    real(fx.submit_case(&proof, 2 * TOKEN_PRIZE))
+}
+
+fn close_record_row(bounty: Option<u64>) -> Case {
+    let fx = ProofFx::new(2);
+    let account = match bounty {
+        None => wallet(0),
+        Some(slot) => {
+            let mut b = fx.bounty.clone();
+            b.created_slot = slot;
+            b.account()
+        }
+    };
+    fx.close_record_case(&fx.winner(), account)
+}
+
+fn proof_rows(rows: &mut Vec<Row>) {
+    for size in [2u8, 3, 4] {
+        let l = size_label(size);
+        add_proof(
+            rows,
+            "submit_proof_sol",
+            format!("submit_proof_sol {l}"),
+            submit_sol_row(size, None, 2, 0),
+        );
+    }
+    for scheme in [2u16, 3] {
+        for size in [2u8, 3, 4] {
+            add_proof(
+                rows,
+                "submit_proof_sol",
+                format!("submit_proof_sol {}, scheme {scheme}", size_label(size)),
+                submit_scheme_row(scheme, size),
+            );
+        }
+    }
+    add_proof(
+        rows,
+        "submit_proof_sol",
+        "submit_proof_sol 4x4: last of 32 slots".into(),
+        submit_sol_row(2, None, 32, 31),
+    );
+    add_proof(
+        rows,
+        "submit_proof_sol",
+        "submit_proof_sol 4x4: lamports at the record address cover the rent".into(),
+        submit_sol_row(2, Some(rent(WINNER_LEN)), 2, 0),
+    );
+    add_proof(
+        rows,
+        "submit_proof_sol",
+        "submit_proof_sol 4x4: lamports at the record address below the rent".into(),
+        submit_sol_row(2, Some(1), 2, 0),
+    );
+    for kind in ACCEPTED {
+        for size in [2u8, 3, 4] {
+            add_proof(
+                rows,
+                "submit_proof_token",
+                format!(
+                    "submit_proof_token {} {}",
+                    kind_name(kind),
+                    size_label(size)
+                ),
+                submit_token_row(kind, size),
+            );
+        }
+    }
+    // Creation with mode 1.
+    for size in [2u8, 3, 4] {
+        let creator = creator_with(1, 255);
+        let args = CreateArgs {
+            box_side: size,
+            cells: givens(size),
+            max_winners: 2,
+            reveal_deadline: T + 100_000,
+            ..CreateArgs::proof(1)
+        };
+        add_proof(
+            rows,
+            "create_bounty_sol",
+            format!("create_bounty_sol mode 1 {}", size_label(size)),
+            create_case(&creator, &args),
+        );
+    }
+    for kind in ACCEPTED {
+        for size in [2u8, 4] {
+            let fx = tfx(kind, 255, 255);
+            let args = CreateArgs {
+                mode: 1,
+                scheme: SCHEME,
+                commit_deadline: 0,
+                box_side: size,
+                cells: givens(size),
+                reveal_deadline: T + 100_000,
+                ..fx.create_args(2)
+            };
+            add_proof(
+                rows,
+                "create_bounty_token",
+                format!(
+                    "create_bounty_token mode 1 {} {}",
+                    kind_name(kind),
+                    size_label(size)
+                ),
+                real(fx.create_case(&args).0),
+            );
+        }
+    }
+    // The winner record's close.
+    add_proof(
+        rows,
+        "close_winner_record",
+        "close_winner_record: no Bounty at the address".into(),
+        close_record_row(None),
+    );
+    add_proof(
+        rows,
+        "close_winner_record",
+        "close_winner_record: Bounty of another instance".into(),
+        close_record_row(Some(CREATED_SLOT + 1)),
+    );
+    // Closing a proof-mode bounty: refund and close in one call.
+    {
+        let creator = unique();
+        let mut b = BountyState::proof(&creator, 4, 3).with_winners(2);
+        b.reveal_deadline = T - 1;
+        let mut case = close_bounty_case(&b, &creator);
+        case.account_mut(&b.address()).lamports = rent(BOUNTY_LEN) + PRIZE;
+        add_proof(
+            rows,
+            "close_bounty_sol",
+            "close_bounty_sol mode 1: 2 of 3 won, refund and close".into(),
+            case,
+        );
+        let mut b = BountyState::proof(&creator, 4, 2).with_winners(2);
+        b.reveal_deadline = RD; // before the expiry: every prize is paid
+        let mut case = close_bounty_case(&b, &creator);
+        case.account_mut(&b.address()).lamports = rent(BOUNTY_LEN);
+        add_proof(
+            rows,
+            "close_bounty_sol",
+            "close_bounty_sol mode 1: 2 of 2 won, close at once".into(),
+            case,
+        );
+    }
+    for kind in ACCEPTED {
+        let mut fx = tfx(kind, 255, 255);
+        fx.bounty.mode = 1;
+        fx.bounty.scheme = SCHEME;
+        fx.bounty.commit_deadline = 0;
+        fx.bounty.commit_count = 0;
+        fx.bounty.max_winners = 3;
+        fx.bounty = fx.bounty.clone().with_winners(2);
+        fx.bounty.reveal_deadline = T - 1;
+        add_proof(
+            rows,
+            "close_bounty_token",
+            format!(
+                "close_bounty_token mode 1 {}: 2 of 3 won, refund and close",
+                kind_name(kind)
+            ),
+            real(fx.close_case(TOKEN_PRIZE, fx.creator_dest(0))),
+        );
+    }
+}
+
 fn add(rows: &mut Vec<Row>, group: &'static str, name: String, case: Case) {
     rows.push(Row {
         group,
@@ -581,6 +881,7 @@ fn add(rows: &mut Vec<Row>, group: &'static str, name: String, case: Case) {
         name,
         ix: case.ix,
         accounts: case.accounts,
+        devnet: false,
     });
 }
 
@@ -1188,6 +1489,7 @@ fn main() {
     let mut rows = Vec::new();
     legacy_rows(&mut rows);
     new_rows(&mut rows);
+    proof_rows(&mut rows);
 
     // Group by instruction in the order of the spec; legacy rows first.
     let order = [
@@ -1201,6 +1503,9 @@ fn main() {
         "close_bounty_token",
         "close_submission",
         "ata_create_idempotent",
+        "submit_proof_sol",
+        "submit_proof_token",
+        "close_winner_record",
     ];
     let mut keyed: Vec<(usize, Row)> = rows.into_iter().enumerate().collect();
     keyed.sort_by_key(|(i, r)| {
@@ -1219,9 +1524,11 @@ fn main() {
 
     // Every row must succeed; the figures also go to the analysis file.
     let check = make_mollusk();
+    let check_devnet = make_mollusk_devnet();
     let mut table = String::from("## All rows\n\n| Row | Units |\n| --- | ---: |\n");
     for r in &rows {
-        let res = check.process_instruction(&r.ix, &r.accounts);
+        let res =
+            if r.devnet { &check_devnet } else { &check }.process_instruction(&r.ix, &r.accounts);
         assert_eq!(res.raw_result, Ok(()), "row `{}` must succeed", r.name);
         writeln!(table, "| {} | {} |", r.name, res.compute_units_consumed).unwrap();
     }
@@ -1236,11 +1543,18 @@ fn main() {
     std::fs::write("../target/benches/compute_analysis.md", &report).unwrap();
     println!("{report}");
 
-    let mut bencher = MolluskComputeUnitBencher::new(make_mollusk())
-        .must_pass(true)
-        .out_dir("../target/benches");
-    for r in &rows {
-        bencher = bencher.bench((r.name.as_str(), &r.ix, &r.accounts));
+    // The rows of phase 1 on the default build, and the rows of proof mode (and
+    // the creations and closes of mode 1) on the build with the devnet test keys.
+    for (devnet, mollusk, dir) in [
+        (false, make_mollusk(), "../target/benches"),
+        (true, make_mollusk_devnet(), "../target/benches/proof"),
+    ] {
+        let mut bencher = MolluskComputeUnitBencher::new(mollusk)
+            .must_pass(true)
+            .out_dir(dir);
+        for r in rows.iter().filter(|r| r.devnet == devnet) {
+            bencher = bencher.bench((r.name.as_str(), &r.ix, &r.accounts));
+        }
+        bencher.execute();
     }
-    bencher.execute();
 }

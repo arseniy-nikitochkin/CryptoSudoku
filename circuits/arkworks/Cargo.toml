@@ -1,0 +1,41 @@
+[package]
+name = "sudoku-circuit-arkworks"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+description = "The circuit, prover, key converter and test-key setup of the first proof scheme (spec 15.12)"
+
+[dependencies]
+# Field, curve, constraint system and proof system of the scheme (spec 4.2).
+ark-bls12-381 = "=0.6.0"
+ark-ec = { version = "=0.6.0", default-features = false }
+ark-ff = { version = "=0.6.0", default-features = false }
+ark-groth16 = { version = "=0.6.0", default-features = false }
+ark-r1cs-std = { version = "=0.6.0", default-features = false }
+ark-relations = { version = "=0.6.0", default-features = false }
+ark-serialize = { version = "=0.6.0", default-features = false }
+ark-snark = { version = "=0.6.0", default-features = false }
+ark-std = "=0.6.0"
+# Hashes the statement into the prover's randomness (spec 15.12).
+solana-sha256-hasher.workspace = true
+# The prover's error type; the version already in Cargo.lock.
+thiserror = "=2.0.21"
+
+# Randomness of the setup, from the operating system; the version already in
+# Cargo.lock.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+getrandom = "=0.4.4"
+
+[dev-dependencies]
+# The independent checker the circuit is compared with (spec 15.13).
+sudoku-core.workspace = true
+# Reads circuits/vectors/public_inputs.json; the version already in Cargo.lock.
+serde_json = "=1.0.157"
+
+[features]
+default = ["parallel"]
+# Threads. A browser build turns them off.
+parallel = ["ark-groth16/parallel"]
+
+[lints]
+workspace = true

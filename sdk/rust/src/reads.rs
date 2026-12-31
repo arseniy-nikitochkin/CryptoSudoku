@@ -1,21 +1,24 @@
 //! Reads that need no wallet: the status of a bounty, listings, a mint's description, and the
-//! pruning of stored solutions (spec 7.2, 7.3, 8).
+//! pruning of stored solutions (spec 7.2, 7.3, 7.5, 8).
 
 use solana_address::Address;
 use sudoku_bounty_client::SUDOKU_BOUNTY_ID;
 
 use crate::abort::AbortSignal;
 use crate::accounts::{
-    decode_bounty, decode_submission, derive_submission, is_absent, BOUNTY_CREATOR_OFFSET,
-    BOUNTY_MODE_OFFSET, BOUNTY_SIZE, BOUNTY_TAG, MODE_COMMIT_REVEAL, SUBMISSION_BOUNTY_OFFSET,
-    SUBMISSION_SIZE, SUBMISSION_SOLVER_OFFSET, SUBMISSION_TAG,
+    decode_bounty, decode_submission, decode_winner_record, derive_submission,
+    derive_winner_record, is_absent, mode_byte, won_this_instance, BOUNTY_CREATOR_OFFSET,
+    BOUNTY_MODE_OFFSET, BOUNTY_SIZE, BOUNTY_TAG, SUBMISSION_BOUNTY_OFFSET, SUBMISSION_SIZE,
+    SUBMISSION_SOLVER_OFFSET, SUBMISSION_TAG, WINNER_RECORD_BOUNTY_OFFSET, WINNER_RECORD_SIZE,
+    WINNER_RECORD_SOLVER_OFFSET, WINNER_RECORD_TAG,
 };
 use crate::admission::{
-    admission_for, belongs_to, is_winner, refundable, unpaid_winners, AdmissionMethod, CommitReveal,
+    admission_for, belongs_to, is_winner, refundable, unpaid_winners, Holdings,
 };
 use crate::assets::read_mint;
 use crate::client::Shared;
 use crate::commitment::compute_commitment;
+use crate::error::{AccountReason, InvalidAccount};
 use crate::error::{Error, Result};
 use crate::programs::CLOCK;
 use crate::retry::{clock_of, Call};
@@ -23,27 +26,35 @@ use crate::schedule::REVEAL_GAP;
 use crate::stores::{SolutionFilter, StoreKind, StoredSolution};
 use crate::transport::{AccountFilter, Commitment};
 use crate::types::{
-    AssetDescription, AssetKind, BountyAccount, BountyFilter, BountyStatus, Deadlines,
-    SolverStatus, StatusOptions, SubmissionAccount, SubmissionListing, SubmissionState,
+    AdmissionMode, AssetDescription, AssetKind, BountyAccount, BountyFilter, BountyStatus,
+    Deadlines, SolverStatus, StatusOptions, SubmissionAccount, SubmissionListing, SubmissionState,
+    WinnerRecordAccount, WinnerRecordFilter, WinnerRecordListing,
 };
 
-/// The method of the bounties this SDK reads. `decode_bounty` refuses every other mode.
-fn method() -> &'static dyn AdmissionMethod {
-    admission_for(MODE_COMMIT_REVEAL).unwrap_or(&CommitReveal)
-}
-
-/// The status of a bounty from what was read. Pure.
-fn compute_status(account: BountyAccount, now: i64, context_slot: u64) -> BountyStatus {
-    let admission = method();
-    BountyStatus {
-        phase: admission.phase(&account, now),
-        now,
-        context_slot,
-        deadlines: Deadlines {
+/// The deadlines of a bounty: in proof mode the expiry alone, in `reveal_deadline`.
+fn deadlines_of(account: &BountyAccount) -> Deadlines {
+    match account.mode {
+        AdmissionMode::CommitReveal => Deadlines {
             commit_deadline: account.commit_deadline,
             reveal_opens: account.commit_deadline.saturating_add(REVEAL_GAP),
             reveal_deadline: account.reveal_deadline,
         },
+        AdmissionMode::Proof => Deadlines {
+            commit_deadline: 0,
+            reveal_opens: 0,
+            reveal_deadline: account.reveal_deadline,
+        },
+    }
+}
+
+/// The status of a bounty from what was read. Pure.
+fn compute_status(account: BountyAccount, now: i64, context_slot: u64) -> BountyStatus {
+    let admission = admission_for(account.mode);
+    BountyStatus {
+        phase: admission.phase(&account, now),
+        now,
+        context_slot,
+        deadlines: deadlines_of(&account),
         unpaid_winners: unpaid_winners(&account),
         winners_final: admission.winners_final(&account, now),
         refundable: refundable(&account),
@@ -91,9 +102,9 @@ pub(crate) fn find_stored_solution(
     failed.map_or(Ok(None), |error| Err(error.into()))
 }
 
-/// The status of a bounty: phase, deadlines, winners, and the solver's own Submission and next
-/// action. The clock, the Bounty and the Submission come from one request, so that they describe
-/// one moment; the mint of a token bounty is a second one.
+/// The status of a bounty: phase, deadlines, winners, and the solver's own Submission, winner
+/// record and next action. The clock, the Bounty, the Submission and the winner record come from
+/// one request, so that they describe one moment; the mint of a token bounty is a second one.
 pub(crate) fn status(
     shared: &Shared,
     bounty: &Address,
@@ -102,8 +113,10 @@ pub(crate) fn status(
     let call = shared.call(&options.abort);
     let solver = options.solver.or_else(|| shared.wallet_address());
     let submission_address = solver.map(|solver| derive_submission(bounty, &solver).0);
+    let record_address = solver.map(|solver| derive_winner_record(bounty, &solver).0);
     let mut addresses = vec![CLOCK, *bounty];
     addresses.extend(submission_address);
+    addresses.extend(record_address);
     let read = call.accounts(&addresses, options.commitment, options.min_context_slot)?;
     let snapshot = |i: usize| read.value.get(i).and_then(Option::as_ref);
     let account = decode_bounty(bounty, snapshot(1))?;
@@ -111,6 +124,15 @@ pub(crate) fn status(
     let submission = match submission_address {
         Some(address) => match decode_submission(&address, snapshot(2)) {
             Ok(submission) => Some(submission),
+            Err(refused) if is_absent(&refused) => None,
+            Err(refused) => return Err(refused.into()),
+        },
+        None => None,
+    };
+    // The winner record belongs to the solver's side of a proof-mode bounty only (spec 7.5).
+    let record = match record_address.filter(|_| account.mode == AdmissionMode::Proof) {
+        Some(address) => match decode_winner_record(&address, snapshot(3)) {
+            Ok(record) => Some(record),
             Err(refused) if is_absent(&refused) => None,
             Err(refused) => return Err(refused.into()),
         },
@@ -132,7 +154,7 @@ pub(crate) fn status(
     let Some(solver) = solver else {
         return Ok(status);
     };
-    let admission = method();
+    let admission = admission_for(status.account.mode);
     let own = submission
         .as_ref()
         .is_some_and(|s| belongs_to(&status.account, s));
@@ -145,13 +167,18 @@ pub(crate) fn status(
         }
         _ => None,
     };
+    let held = Holdings {
+        submission: submission.as_ref(),
+        record: record.as_ref(),
+    };
     status.solver = Some(SolverStatus {
         solver,
-        outcome: admission.solver_outcome(&status.account, submission.as_ref(), clock.now),
-        next_action: admission.solver_action(&status.account, submission.as_ref(), clock.now),
+        outcome: admission.solver_outcome(&status.account, held, clock.now),
+        next_action: admission.solver_action(&status.account, held, clock.now),
         belongs_to_this_bounty: own,
         solution_stored,
         submission,
+        winner_record: record,
     });
     Ok(status)
 }
@@ -173,8 +200,9 @@ fn address_filter(offset: usize, address: &Address) -> AccountFilter {
     }
 }
 
-/// Lists the bounties this SDK can handle, with their status. Accounts that are malformed, of
-/// another version or of another mode are left out (spec 7.2 "Mode-aware", 5.3 "Existence").
+/// Lists the bounties this SDK can handle, in both modes or the one the filter names, with their
+/// status. Accounts that are malformed, of another version or of an unknown mode are left out
+/// (spec 7.2 "Mode-aware", 7.5 "Listings", 5.3 "Existence").
 pub(crate) fn list_bounties(
     shared: &Shared,
     filter: &BountyFilter,
@@ -183,14 +211,29 @@ pub(crate) fn list_bounties(
     let call = shared.call(abort);
     let commitment = Commitment::Confirmed;
     let snapshots = if let Some(solver) = &filter.solver {
-        let mut filters = data_filters(SUBMISSION_SIZE, SUBMISSION_TAG);
-        filters.push(address_filter(SUBMISSION_SOLVER_OFFSET, solver));
-        let submissions = call.program_accounts(&SUDOKU_BOUNTY_ID, &filters, commitment)?;
+        // The bounties on which the solver has a Submission or a winner record (spec 7.5
+        // "Listings"); a mode filter skips the kind of account the other mode has.
         let mut bounties: Vec<Address> = Vec::new();
-        for snapshot in &submissions {
-            if let Ok(submission) = decode_submission(&snapshot.address, Some(snapshot)) {
-                if !bounties.contains(&submission.bounty) {
-                    bounties.push(submission.bounty);
+        let mut add = |bounty: Address| {
+            if !bounties.contains(&bounty) {
+                bounties.push(bounty);
+            }
+        };
+        if filter.mode != Some(AdmissionMode::Proof) {
+            let mut filters = data_filters(SUBMISSION_SIZE, SUBMISSION_TAG);
+            filters.push(address_filter(SUBMISSION_SOLVER_OFFSET, solver));
+            for snapshot in &call.program_accounts(&SUDOKU_BOUNTY_ID, &filters, commitment)? {
+                if let Ok(submission) = decode_submission(&snapshot.address, Some(snapshot)) {
+                    add(submission.bounty);
+                }
+            }
+        }
+        if filter.mode != Some(AdmissionMode::CommitReveal) {
+            let mut filters = data_filters(WINNER_RECORD_SIZE, WINNER_RECORD_TAG);
+            filters.push(address_filter(WINNER_RECORD_SOLVER_OFFSET, solver));
+            for snapshot in &call.program_accounts(&SUDOKU_BOUNTY_ID, &filters, commitment)? {
+                if let Ok(record) = decode_winner_record(&snapshot.address, Some(snapshot)) {
+                    add(record.bounty);
                 }
             }
         }
@@ -198,10 +241,12 @@ pub(crate) fn list_bounties(
         bounties.into_iter().zip(read.value).collect::<Vec<_>>()
     } else {
         let mut filters = data_filters(BOUNTY_SIZE, BOUNTY_TAG);
-        filters.push(AccountFilter::Bytes {
-            offset: BOUNTY_MODE_OFFSET,
-            bytes: vec![MODE_COMMIT_REVEAL],
-        });
+        if let Some(mode) = filter.mode {
+            filters.push(AccountFilter::Bytes {
+                offset: BOUNTY_MODE_OFFSET,
+                bytes: vec![mode_byte(mode)],
+            });
+        }
         if let Some(creator) = &filter.creator {
             filters.push(address_filter(BOUNTY_CREATOR_OFFSET, creator));
         }
@@ -220,7 +265,8 @@ pub(crate) fn list_bounties(
         let Ok(bounty) = decode_bounty(address, snapshot.as_ref()) else {
             continue;
         };
-        let keep = filter.creator.is_none_or(|c| c == bounty.creator)
+        let keep = filter.mode.is_none_or(|m| m == bounty.mode)
+            && filter.creator.is_none_or(|c| c == bounty.creator)
             && filter.box_side.is_none_or(|b| b == bounty.board.box_side())
             && filter.asset.is_none_or(|a| a == bounty.asset)
             && filter.mint.is_none_or(|m| bounty.mint == Some(m));
@@ -269,6 +315,82 @@ pub(crate) fn list_submissions(
         .collect();
     out.sort_by_key(|listing| listing.submission.seq);
     Ok(out)
+}
+
+/// Finds winner records (spec 7.5 "Winner records"). By bounty: the winners of that proof-mode
+/// bounty's instance, none of them recoverable; a commit-reveal bounty is refused with
+/// `UnsupportedMode(0)`. By solver: the records whose rent can be recovered, those whose bounty
+/// instance no longer exists. Malformed accounts are left out, and so is a record whose address
+/// holds a Bounty this SDK cannot read.
+pub(crate) fn list_winner_records(
+    shared: &Shared,
+    filter: &WinnerRecordFilter,
+    abort: &AbortSignal,
+) -> Result<Vec<WinnerRecordListing>> {
+    let call = shared.call(abort);
+    let commitment = Commitment::Confirmed;
+    let mut filters = data_filters(WINNER_RECORD_SIZE, WINNER_RECORD_TAG);
+    match filter {
+        WinnerRecordFilter::Bounty(address) => {
+            let read = call.accounts(&[*address], commitment, None)?;
+            let account = decode_bounty(address, read.value.first().and_then(Option::as_ref))?;
+            if account.mode != AdmissionMode::Proof {
+                return Err(InvalidAccount {
+                    address: *address,
+                    reason: AccountReason::UnsupportedMode(mode_byte(account.mode)),
+                }
+                .into());
+            }
+            filters.push(address_filter(WINNER_RECORD_BOUNTY_OFFSET, address));
+            let snapshots = call.program_accounts(&SUDOKU_BOUNTY_ID, &filters, commitment)?;
+            Ok(snapshots
+                .iter()
+                .filter_map(|snapshot| decode_winner_record(&snapshot.address, Some(snapshot)).ok())
+                .filter(|record| won_this_instance(&account, record))
+                .map(|record| WinnerRecordListing {
+                    record,
+                    recoverable: false,
+                })
+                .collect())
+        }
+        WinnerRecordFilter::Solver(solver) => {
+            filters.push(address_filter(WINNER_RECORD_SOLVER_OFFSET, solver));
+            let snapshots = call.program_accounts(&SUDOKU_BOUNTY_ID, &filters, commitment)?;
+            let records: Vec<WinnerRecordAccount> = snapshots
+                .iter()
+                .filter_map(|snapshot| decode_winner_record(&snapshot.address, Some(snapshot)).ok())
+                .collect();
+            if records.is_empty() {
+                return Ok(Vec::new());
+            }
+            let mut bounties: Vec<Address> = Vec::new();
+            for record in &records {
+                if !bounties.contains(&record.bounty) {
+                    bounties.push(record.bounty);
+                }
+            }
+            let read = call.accounts(&bounties, commitment, None)?;
+            let mut out = Vec::new();
+            for record in records {
+                let snapshot = bounties
+                    .iter()
+                    .position(|b| *b == record.bounty)
+                    .and_then(|i| read.value.get(i))
+                    .and_then(Option::as_ref);
+                let recoverable = match decode_bounty(&record.bounty, snapshot) {
+                    Ok(bounty) => bounty.created_slot != record.bounty_created_slot,
+                    Err(refused) => is_absent(&refused),
+                };
+                if recoverable {
+                    out.push(WinnerRecordListing {
+                        record,
+                        recoverable,
+                    });
+                }
+            }
+            Ok(out)
+        }
+    }
 }
 
 /// Reads a mint and describes it (spec 5.6, 8).

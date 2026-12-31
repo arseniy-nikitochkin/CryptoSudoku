@@ -65,7 +65,16 @@ describe("a solver with no Submission", () => {
     await expect(client.sudokuBounty.listBounties({ solver })).resolves.toEqual([]);
 
     expect(spent).toEqual({ ms: 0, sleeps: 0 });
-    expect(node.methods.map((m) => m.method)).toEqual(["getProgramAccounts"]);
+    // A listing by solver looks for Submissions (112 bytes) and for winner records (75 bytes), each
+    // with one request of its own (spec 7.5 "Listings"), and still sends no empty multiple read.
+    expect(node.methods.map((m) => m.method)).toEqual(["getProgramAccounts", "getProgramAccounts"]);
+    const sizes = node.methods
+      .map((m) => JSON.stringify(m.params, (_, v) => (typeof v === "bigint" ? Number(v) : v)))
+      .map((text) =>
+        text.includes('"dataSize":112') ? 112 : text.includes('"dataSize":75') ? 75 : 0,
+      )
+      .sort((a, b) => a - b);
+    expect(sizes).toEqual([75, 112]);
     expect(node.methods.some((m) => m.method === "getMultipleAccounts")).toBe(false);
   });
 

@@ -33,6 +33,7 @@
 
 import { AbortedError } from "./errors.ts";
 import {
+  type AccountSnapshot,
   type Commitment,
   type ReadOptions,
   requestTimeout,
@@ -49,6 +50,9 @@ export const FIRST_PAUSE_MS = 500;
 /** The longest pause of the growing schedule (spec 7.2 "Failed reads"). */
 export const MAX_PAUSE_MS = 10_000;
 const MAX_ASKED_PAUSE_MS = 60_000;
+
+/** The most addresses a node takes in one `getMultipleAccounts` request. */
+const MAX_ACCOUNTS = 100;
 
 /**
  * How long a request may go without an answer, in milliseconds, before it counts as failed (spec
@@ -363,16 +367,31 @@ export function withRetries(transport: Transport, policy: RetryPolicy): Transpor
           checkSlot(asked.minContextSlot, await original.getAccount(address, asked)),
         );
       }),
-    getAccounts: (addresses, options) =>
-      run(async (signal) => {
-        const asked = { ...effective(options), signal };
-        // Nothing is asked, so nothing is sent, and the empty answer cannot be old.
-        if (addresses.length === 0) return { value: [], contextSlot: asked.minContextSlot ?? 0n };
-        return seen(
-          options.commitment,
-          checkSlot(asked.minContextSlot, await original.getAccounts(addresses, asked)),
-        );
-      }),
+    getAccounts: async (addresses, options) => {
+      // Nothing is asked, so nothing is sent, and the empty answer cannot be old.
+      if (addresses.length === 0) {
+        return { value: [], contextSlot: effective(options).minContextSlot ?? 0n };
+      }
+      // A node takes at most `MAX_ACCOUNTS` addresses in one request, so more are split. The
+      // answer is as old as its oldest part.
+      const value: (AccountSnapshot | null)[] = [];
+      let contextSlot: bigint | null = null;
+      for (let from = 0; from < addresses.length; from += MAX_ACCOUNTS) {
+        const part = addresses.slice(from, from + MAX_ACCOUNTS);
+        const answer = await run(async (signal) => {
+          const asked = { ...effective(options), signal };
+          return seen(
+            options.commitment,
+            checkSlot(asked.minContextSlot, await original.getAccounts(part, asked)),
+          );
+        });
+        value.push(...answer.value);
+        if (contextSlot === null || answer.contextSlot < contextSlot) {
+          contextSlot = answer.contextSlot;
+        }
+      }
+      return { value, contextSlot: contextSlot ?? 0n };
+    },
     getProgramAccounts: (program, filters, options) =>
       run(async (signal) => {
         const asked = { ...effective(options), signal };

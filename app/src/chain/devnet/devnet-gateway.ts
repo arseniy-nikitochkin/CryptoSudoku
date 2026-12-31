@@ -19,9 +19,9 @@
  * transport).
  */
 
-import type { Address, Commitment } from "@solana/kit";
-import type { Scheduler, Transport } from "@sudoku-bounty/sdk";
-import { ChainError, NotWiredError } from "../errors.ts";
+import type { Address, Commitment, Signature } from "@solana/kit";
+import type { Scheduler, SolutionProver, Transport } from "@sudoku-bounty/sdk";
+import { ChainError } from "../errors.ts";
 import {
   type ChainEvent,
   type ChainEventInput,
@@ -63,8 +63,10 @@ import {
   type ClockReading,
   type DevnetPreviewRpc,
   getPreviewRpc,
+  getSdkRpc,
   readBalance,
   readClockSysvar,
+  readComputeUnits,
   readSignal,
   toReadError,
 } from "./rpc.ts";
@@ -91,6 +93,12 @@ export interface DevnetGatewayOptions {
   /** Reads a SOL balance at confirmed commitment. Defaults to `rpc`. */
   readonly readBalance?: (owner: Address, signal: AbortSignal) => Promise<bigint>;
   /**
+   * Reads the compute units a landed transaction used. Defaults to the
+   * configured endpoint with the default session, and to no read (null)
+   * with a session of the options.
+   */
+  readonly readComputeUnits?: (signature: Signature, signal: AbortSignal) => Promise<number | null>;
+  /**
    * The SDK's network, timers, storage (null: memory only) and program
    * address. When none of these nor `checkEndpoint` is given, the gateway uses
    * the session over the configured endpoint, kept for the page's life.
@@ -99,6 +107,8 @@ export interface DevnetGatewayOptions {
   readonly scheduler?: Scheduler;
   readonly storage?: Storage | null;
   readonly programAddress?: Address;
+  /** The provers of proof mode. Default: arkworks, gnark and Circom, loaded on the first proof (`provers.ts`). */
+  readonly provers?: readonly SolutionProver[];
 }
 
 function notDevnet(cluster: EndpointCluster): ChainError {
@@ -165,6 +175,7 @@ export class DevnetGateway implements ChainGateway {
       options.scheduler !== undefined ||
       options.storage !== undefined ||
       options.programAddress !== undefined ||
+      options.provers !== undefined ||
       options.checkEndpoint !== undefined;
     this.session = own
       ? new DevnetSession({
@@ -173,6 +184,7 @@ export class DevnetGateway implements ChainGateway {
           ...(options.scheduler ? { scheduler: options.scheduler } : {}),
           ...(options.storage !== undefined ? { storage: options.storage } : {}),
           ...(options.programAddress ? { programAddress: options.programAddress } : {}),
+          ...(options.provers ? { provers: options.provers } : {}),
         })
       : defaultSession(configuredEndpointIsDevnet);
     this.tokens = new Tokens(() => this.session.reader);
@@ -195,6 +207,18 @@ export class DevnetGateway implements ChainGateway {
       gate: () => this.use(),
       emit: (event) => this.emit(event),
       latestSlot: () => this.latest?.slot ?? 0,
+      readComputeUnits:
+        options.readComputeUnits ??
+        (own
+          ? async () => null
+          : async (signature, signal) => {
+              await this.assertDevnet();
+              return readComputeUnits(
+                getSdkRpc(),
+                signature,
+                readSignal(this.readTimeoutMs, signal),
+              );
+            }),
     });
   }
 
@@ -524,12 +548,11 @@ export class DevnetGateway implements ChainGateway {
     return this.actions.closeSubmission(input, options);
   }
 
-  /** Proof mode is not sent to devnet until phase 2 builds it (spec 8). */
   proveAndSubmit(
-    _input: { readonly bounty: Address; readonly solution: Uint8Array; readonly scheme: number },
-    _options: ActionOptions,
+    input: { readonly bounty: Address; readonly solution: Uint8Array },
+    options: ActionOptions,
   ): Promise<ProveAndSubmitResult> {
-    return Promise.reject(new NotWiredError("proveAndSubmit"));
+    return this.actions.proveAndSubmit(input, options);
   }
 
   /**

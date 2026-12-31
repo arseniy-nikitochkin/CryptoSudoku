@@ -41,6 +41,14 @@
 //! | 6029 | `DuplicateAccounts` |
 //! | 6030 | `MintMismatch` |
 //! | 6031 | `InvalidVault` |
+//! | 6032 | `UnsupportedScheme` |
+//! | 6033 | `BountyExpired` |
+//! | 6034 | `BountyFull` |
+//! | 6035 | `AlreadyWon` |
+//! | 6036 | `InvalidProofLength` |
+//! | 6037 | `InvalidProofPoint` |
+//! | 6038 | `InvalidProof` |
+//! | 6039 | `InvalidVerifyingKey` |
 
 use pinocchio::error::ProgramError;
 use sudoku_core::BoardError;
@@ -49,9 +57,10 @@ use sudoku_core::BoardError;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
 pub enum SudokuBountyError {
-    /// An existing Bounty or Submission has a `version` other than 1.
+    /// An existing account of this program has a `version` other than 1.
     UnsupportedVersion = 6000,
-    /// The admission mode, or the accepted schemes, are not handled here.
+    /// The admission mode is not handled here, or commit-reveal was given a
+    /// proof scheme.
     UnsupportedMode = 6001,
     /// `box_side` is not 2, 3 or 4, or `cells` is not `box_side^4` bytes.
     InvalidBoard = 6002,
@@ -89,7 +98,7 @@ pub enum SudokuBountyError {
     RevealClosed = 6016,
     /// This winner cannot be paid before `reveal_deadline`.
     ClaimNotOpen = 6017,
-    /// The bounty or submission cannot be closed yet, or ever by this path.
+    /// The account cannot be closed yet, or ever by this path.
     CloseNotAllowed = 6018,
     /// The revealed solution does not hash to the stored commitment.
     CommitmentMismatch = 6019,
@@ -103,13 +112,14 @@ pub enum SudokuBountyError {
     NotAWinner = 6023,
     /// An account that is written was not passed as writable.
     AccountNotWritable = 6024,
-    /// A Bounty or Submission does not have its exact layout size.
+    /// An account of this program does not have its exact layout size.
     InvalidAccountSize = 6025,
     /// The revealed solution does not have one byte per cell.
     InvalidSolutionLength = 6026,
     /// The submission has not been revealed, so it cannot be paid.
     NotVerified = 6027,
-    /// The bounty account is not the one the submission belongs to.
+    /// The bounty account is not the one the submission or winner record
+    /// belongs to.
     BountyMismatch = 6028,
     /// Two token accounts that must differ are the same: a destination or a
     /// deposit source is the vault.
@@ -119,6 +129,23 @@ pub enum SudokuBountyError {
     /// The vault does not look like a fresh associated token account: under
     /// Token-2022 it carries an account extension other than `ImmutableOwner`.
     InvalidVault = 6031,
+    /// This build has no verifier for the bounty's proof scheme and board size.
+    UnsupportedScheme = 6032,
+    /// The proof-mode bounty has expired, or its unwon prizes went back.
+    BountyExpired = 6033,
+    /// Every winner slot is taken.
+    BountyFull = 6034,
+    /// The wallet has already won this bounty.
+    AlreadyWon = 6035,
+    /// The proof does not have the length its scheme fixes.
+    InvalidProofLength = 6036,
+    /// A point of the proof is not a valid point of its group, or is the point
+    /// at infinity.
+    InvalidProofPoint = 6037,
+    /// The proof does not hold for this wallet and these givens.
+    InvalidProof = 6038,
+    /// A key compiled into this build does not fit its scheme and board size.
+    InvalidVerifyingKey = 6039,
 }
 
 impl From<SudokuBountyError> for ProgramError {

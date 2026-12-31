@@ -45,6 +45,16 @@ export type TokenVariant =
  *   is always the refund, sweep and close figure, because anyone can put
  *   tokens into the vault after the read.
  *
+ * Proof mode (`docs/compute.md`, "Proof mode", measured 2026-12-31 with Mollusk
+ * on the build with `devnet-test-keys` and real proofs): `submitProofSol` and
+ * `submitProofToken` are the table's rows for each board size and token,
+ * rounded up to the next 100. A record address that already holds lamports
+ * below the rent adds 2,275 (4x4, SOL); the limit always adds
+ * `PREFUNDED_RECORD_UNITS`, as it does for a commit's Submission. The winner
+ * record's address is searched like a Submission's. `closeWinnerRecord` is the
+ * dearer of its two rows (699, a Bounty of another instance at the address).
+ * The cost does not depend on the winners list.
+ *
  * Not measured: a mint whose extension data is large (a long `TokenMetadata`),
  * and account extensions beyond `ImmutableOwner`. A transaction that runs out
  * of compute is signed again once with twice the limit (spec 7.2), which covers
@@ -53,7 +63,8 @@ export type TokenVariant =
  */
 
 /** The instructions of the program that move or touch tokens. */
-export type TokenInstruction = "createBountyToken" | "claimToken" | "closeBountyToken";
+export type TokenInstruction =
+  "createBountyToken" | "claimToken" | "closeBountyToken" | "submitProofToken";
 
 /**
  * Compute units of each instruction by board size (the box side), at bump 255
@@ -73,6 +84,9 @@ export const MEASURED_UNITS = {
   closeBountySol: { 2: 650, 3: 650, 4: 650 },
   closeBountyToken: { 2: 5_200, 3: 5_200, 4: 5_200 },
   closeSubmission: { 2: 990, 3: 990, 4: 990 },
+  submitProofSol: { 2: 90_200, 3: 100_500, 4: 131_100 },
+  submitProofToken: { 2: 91_800, 3: 102_000, 4: 132_700 },
+  closeWinnerRecord: { 2: 700, 3: 700, 4: 700 },
 } as const satisfies Record<string, Record<BoxSide, number>>;
 
 /** Same as `MEASURED_UNITS` for the token instructions run by Token-2022 with a mint without extensions. */
@@ -80,6 +94,7 @@ export const TOKEN_2022_UNITS = {
   createBountyToken: { 2: 23_975, 3: 24_430, 4: 25_655 },
   claimToken: { 2: 5_330, 3: 5_330, 4: 5_330 },
   closeBountyToken: { 2: 10_540, 3: 10_540, 4: 10_540 },
+  submitProofToken: { 2: 93_700, 3: 104_000, 4: 134_600 },
 } as const satisfies Record<TokenInstruction, Record<BoxSide, number>>;
 
 /** Same again for Token-2022 with a mint that carries every extension a bounty accepts. */
@@ -87,6 +102,7 @@ export const TOKEN_2022_EXTENSIONS_UNITS = {
   createBountyToken: { 2: 29_775, 3: 30_230, 4: 31_455 },
   claimToken: { 2: 7_870, 3: 7_870, 4: 7_870 },
   closeBountyToken: { 2: 15_620, 3: 15_620, 4: 15_620 },
+  submitProofToken: { 2: 96_300, 3: 106_500, 4: 137_100 },
 } as const satisfies Record<TokenInstruction, Record<BoxSide, number>>;
 
 /** The name of a measured instruction. */
@@ -100,6 +116,9 @@ export const PREFUNDED_BOUNTY_UNITS = 2_300;
 
 /** Units a token create adds when lamports were sent to the vault's address below the rent (measured 1,335). */
 export const PREFUNDED_VAULT_UNITS = 1_340;
+
+/** Units `submit_proof_*` adds when lamports were sent to the winner record's address below the rent (measured 2,275). */
+export const PREFUNDED_RECORD_UNITS = 2_300;
 
 /** Units one candidate bump costs in the program's own address search (measured 352 to 362). */
 export const PROGRAM_SEARCH_TRY_UNITS = 365;
@@ -143,8 +162,8 @@ export interface ComputeWork {
   }[];
   /**
    * The bump of each address the program itself searches in these instructions
-   * (the Bounty, the Submission, the vault on a token bounty's creation, the
-   * solver's token account in `claim_token`). Each costs `255 - bump`
+   * (the Bounty, the Submission, the winner record, the vault on a token
+   * bounty's creation, the solver's token account in `claim_token`). Each costs `255 - bump`
    * candidates of `PROGRAM_SEARCH_TRY_UNITS`.
    */
   readonly searchBumps: readonly number[];
@@ -166,7 +185,12 @@ export function measuredUnits(
   givens: number = boxSide ** 4,
 ): number {
   let units: number = MEASURED_UNITS[name][boxSide];
-  if (name === "createBountyToken" || name === "claimToken" || name === "closeBountyToken") {
+  if (
+    name === "createBountyToken" ||
+    name === "claimToken" ||
+    name === "closeBountyToken" ||
+    name === "submitProofToken"
+  ) {
     if (token === "token-2022") units = TOKEN_2022_UNITS[name][boxSide];
     if (token === "token-2022-extensions") units = TOKEN_2022_EXTENSIONS_UNITS[name][boxSide];
   }
@@ -174,6 +198,7 @@ export function measuredUnits(
     units += GIVEN_CELL_UNITS * givens + PREFUNDED_BOUNTY_UNITS;
     if (name === "createBountyToken") units += PREFUNDED_VAULT_UNITS;
   }
+  if (name === "submitProofSol" || name === "submitProofToken") units += PREFUNDED_RECORD_UNITS;
   return units;
 }
 

@@ -1,8 +1,9 @@
 /**
  * The program's instructions as the simulation runs them: spec 5.3 with
  * every check in the order of `program/src` (catalogued in `program.ts`),
- * the effects of 5.3 and 5.6, and the proof-mode preview's instructions,
- * which are provisional (spec 8, plan 2.3).
+ * the effects of 5.3 and 5.6, proof mode as 15.10 has it, with a stub
+ * verifier where the program's begins, and the chunked STARK preview's
+ * instructions, which only the simulation has (spec 8).
  *
  * Each factory takes what the client derived (addresses, bumps) and returns
  * a `SimIx`. Anything asynchronous, such as the reveal's SHA-256, is
@@ -32,6 +33,7 @@ import {
   MAX_WINNERS,
   MEASURED_COMPUTE_UNITS,
   MIN_COMMIT_WINDOW,
+  MIN_PROOF_WINDOW,
   MIN_REVEAL_WINDOW,
   PROGRAM_ID,
   REVEAL_GAP,
@@ -39,9 +41,10 @@ import {
   SYSTEM_PROGRAM_ID,
   TOKEN_2022_PROGRAM_ID,
   TOKEN_PROGRAM_ID,
+  WINNER_RECORD_SIZE,
   ZERO_ADDRESS,
 } from "../program.ts";
-import { schemeById, schemesInMask, unknownSchemeBits } from "../schemes.ts";
+import { schemeById } from "../schemes.ts";
 import { canStillWin, insertWinner, isWinner, winnersFinal } from "../status.ts";
 import { type AssetCode, type BountyAccount, isAllowedMintExtension } from "../types.ts";
 import {
@@ -61,9 +64,7 @@ import type { SimBounty, SimMint, SimTokenAccount, WorldState } from "./world.ts
 
 /** Largest u64. */
 export const U64_MAX = (1n << 64n) - 1n;
-/** Bytes of a winner record. Provisional: M12 fixes the layout (15.2). */
-export const WINNER_RECORD_SIZE = 80;
-/** Bytes of a proof buffer before the proof. Provisional and illustrative (15.2, 15.7). */
+/** Bytes of a proof buffer before the proof. Illustrative, simulation only (15.7). */
 export const PROOF_BUFFER_HEADER_SIZE = 128;
 /** SPL Token account size (5.6). */
 export const TOKEN_ACCOUNT_SIZE = 165;
@@ -80,11 +81,11 @@ export const PLACEHOLDER_COMPUTE_UNITS = {
   createIdempotent: 25_000,
   transfer: 150,
   mintTo: 4_500,
-  submitProofOverhead: 12_000,
+  /** `submit_proof_*` around a preview scheme's stub verifier. */
+  submitProofOverhead: 3_000,
   openProofBuffer: 6_000,
   writeProofChunk: 1_500,
   submitBufferedProof: 14_000,
-  closeWinnerRecord: 500,
 } as const;
 
 /** Where a board check failed, for the check event (spec 5.5; `sudoku/rules.ts` finds it). */
@@ -140,7 +141,7 @@ const fields = {
     "claimed",
     "refunded",
     "mode",
-    "schemes",
+    "scheme",
     "creator",
     "mint",
     "vault",
@@ -204,7 +205,7 @@ function closeProgramAccount(
 ): bigint {
   const lamports = lamportsOf(ctx.world, address);
   moveLamports(ctx, party(address, kind), party(recipient, recipientRole), lamports, "rent-return");
-  touch(ctx, address, kind, "closed", [], kind === "winner-record" || kind === "proof-buffer");
+  touch(ctx, address, kind, "closed", [], kind === "proof-buffer");
   return lamports;
 }
 
@@ -372,7 +373,7 @@ export interface CreateBountyArgs {
   readonly boxSide: number;
   readonly maxWinners: number;
   readonly mode: number;
-  readonly schemes: number;
+  readonly scheme: number;
   readonly prizePerWinner: bigint;
   readonly commitDeadline: number;
   readonly revealDeadline: number;
@@ -386,11 +387,14 @@ export interface CreateBountyArgs {
   } | null;
 }
 
-/** Whether a proof-mode preview's `schemes` names exactly one known scheme offered for this board size (spec 8, 15.2; provisional). */
-export function proofSchemesValid(schemes: number, boxSide: number): boolean {
-  if (schemes === 0 || (schemes & (schemes - 1)) !== 0 || unknownSchemeBits(schemes) !== 0)
-    return false;
-  return schemesInMask(schemes).every((s) => (s.boxSides as readonly number[]).includes(boxSide));
+/**
+ * Whether the simulation has a verifier for `scheme` at this board size, as
+ * the program has a key (15.10): not 0, not an unknown id, and a size the
+ * scheme has. The simulation also has the previews of ids from 65,001.
+ */
+export function proofSchemeValid(scheme: number, boxSide: number): boolean {
+  const info = scheme === 0 ? null : schemeById(scheme);
+  return info !== null && (info.boxSides as readonly number[]).includes(boxSide);
 }
 
 /** The commit-reveal schedule bounds (5.2, `validate_schedule`). */
@@ -406,12 +410,12 @@ export function scheduleValid(
   );
 }
 
-/** The proof-mode preview's schedule: one expiry, 60 s to 365 days away. Provisional (13.16). */
-export function proofScheduleValid(expiry: number, now: number): boolean {
-  return expiry >= now + MIN_COMMIT_WINDOW && expiry <= now + MAX_SCHEDULE;
+/** The proof-mode schedule (15.10): no commit deadline, an expiry 1 hour to 365 days away. */
+export function proofScheduleValid(commitDeadline: number, expiry: number, now: number): boolean {
+  return commitDeadline === 0 && expiry >= now + MIN_PROOF_WINDOW && expiry <= now + MAX_SCHEDULE;
 }
 
-/** `create_bounty_sol` or `create_bounty_token` (5.3), mode 1 as the simulation-only preview. */
+/** `create_bounty_sol` or `create_bounty_token` (5.3), with mode 1 as 15.10 has it. */
 export function createBountyIx(a: CreateBountyArgs): SimIx {
   const name: InstructionName = a.token ? "create_bounty_token" : "create_bounty_sol";
   const accounts = a.token
@@ -433,12 +437,11 @@ export function createBountyIx(a: CreateBountyArgs): SimIx {
     accounts,
     dataBytes: instructionDataSize(name, a.cells.length),
     computeUnits: measured(name, a.boxSide),
-    provisional: a.mode === 1,
+    provisional: false,
     execute(ctx) {
       const c = new Checker(name, ctx);
       const world = ctx.world;
-      if (a.mode === 1) c.require("mode-proof", proofSchemesValid(a.schemes, a.boxSide));
-      else c.require("mode", a.mode === 0 && a.schemes === 0);
+      c.require("mode", a.mode === 1 || (a.mode === 0 && a.scheme === 0));
       const givens = checkGivens(a.boxSide, a.cells);
       c.require("board-size", givens.ok || givens.error !== "InvalidBoard");
       c.require(
@@ -453,8 +456,15 @@ export function createBountyIx(a: CreateBountyArgs): SimIx {
       c.require("prize", a.prizePerWinner > 0n);
       const total = a.prizePerWinner * BigInt(a.maxWinners);
       c.require("total", total <= U64_MAX);
-      if (a.mode === 1) c.require("schedule-proof", proofScheduleValid(a.revealDeadline, ctx.now));
-      else c.require("schedule", scheduleValid(a.commitDeadline, a.revealDeadline, ctx.now));
+      if (a.mode === 1) {
+        c.require("scheme", proofSchemeValid(a.scheme, a.boxSide));
+        c.require(
+          "schedule-proof",
+          proofScheduleValid(a.commitDeadline, a.revealDeadline, ctx.now),
+        );
+      } else {
+        c.require("schedule", scheduleValid(a.commitDeadline, a.revealDeadline, ctx.now));
+      }
       c.require("bounty-unused", !world.bounties.has(a.bounty));
 
       let mint: SimMint | null = null;
@@ -486,14 +496,14 @@ export function createBountyIx(a: CreateBountyArgs): SimIx {
         claimed: 0,
         refunded: false,
         mode: a.mode,
-        schemes: a.schemes,
+        scheme: a.scheme,
         creator: a.creator,
         mint: a.token ? a.token.mint : ZERO_ADDRESS,
         vault: a.token ? a.token.vault : ZERO_ADDRESS,
         id: a.id,
         prizePerWinner: a.prizePerWinner,
         createdSlot: ctx.slot,
-        commitDeadline: a.mode === 1 ? a.revealDeadline : a.commitDeadline,
+        commitDeadline: a.commitDeadline,
         revealDeadline: a.revealDeadline,
         commitCount: 0,
         winners: [],
@@ -501,7 +511,7 @@ export function createBountyIx(a: CreateBountyArgs): SimIx {
       };
       world.bounties.set(a.bounty, bounty);
       world.closedBounties.delete(a.bounty);
-      touch(ctx, a.bounty, "bounty", "created", fields.bounty, a.mode === 1);
+      touch(ctx, a.bounty, "bounty", "created", fields.bounty);
 
       if (a.token && mint) {
         const program = tokenProgramLabel(a.token.tokenProgram);
@@ -927,24 +937,20 @@ export function closeSubmissionIx(a: CloseSubmissionArgs): SimIx {
   };
 }
 
-// ---------------------------------------------------------------- proof mode (provisional, plan 2.3)
+// ---------------------------------------------------------------- proof mode (15.10)
 
-function proofAdmission(
-  c: Checker,
-  ctx: ExecContext,
-  b: SimBounty,
-  scheme: number,
-  record: Address,
-): boolean {
+/** The checks of 15.10 from the mode to the winner record; true when a record of an earlier instance is there. */
+function proofAdmission(c: Checker, ctx: ExecContext, b: SimBounty, record: Address): boolean {
   c.require("mode", b.mode === 1);
   c.require("open", ctx.now < b.revealDeadline && !b.refunded);
   c.require("free-slot", b.winnersLen < b.maxWinners);
-  c.require("scheme", scheme >= 0 && scheme < 16 && (b.schemes & (1 << scheme)) !== 0);
+  c.require("scheme", proofSchemeValid(b.scheme, b.boxSide));
   const existing = ctx.world.winnerRecords.get(record);
   c.require("one-per-wallet", !existing || existing.bountyCreatedSlot !== b.createdSlot);
   return existing !== undefined;
 }
 
+/** The effects of 15.10: the winner record, `winners_len`, then one prize through settlement. */
 function proofPay(
   c: Checker,
   ctx: ExecContext,
@@ -952,7 +958,7 @@ function proofPay(
   a: {
     readonly solver: Address;
     readonly record: Address;
-    readonly scheme: number;
+    readonly recordBump: number;
     readonly token: TokenIxAccounts | null;
   },
   recordExists: boolean,
@@ -979,24 +985,24 @@ function proofPay(
     rent,
     "rent-deposit",
   );
-  const slotIndex = b.winnersLen;
   world.winnerRecords.set(a.record, {
     address: a.record,
-    provisional: true,
+    discriminator: 3,
+    version: 1,
+    bump: a.recordBump,
     bounty: b.address,
     solver: a.solver,
     bountyCreatedSlot: b.createdSlot,
-    scheme: a.scheme,
-    slotIndex,
   });
-  touch(
-    ctx,
-    a.record,
-    "winner-record",
-    recordExists ? "written" : "created",
-    ["bounty", "solver", "bounty_created_slot", "scheme"],
-    true,
-  );
+  touch(ctx, a.record, "winner-record", recordExists ? "written" : "created", [
+    "discriminator",
+    "version",
+    "bump",
+    "bounty",
+    "solver",
+    "bounty_created_slot",
+  ]);
+  b.winnersLen += 1;
   if (a.token) {
     const mint = mustGetMint(world, a.token.mint);
     const vault = mustGetTokenAccount(world, a.token.vault);
@@ -1006,26 +1012,33 @@ function proofPay(
   } else {
     moveLamports(ctx, party(b.address, "bounty"), party(a.solver, "solver"), prize, "prize");
   }
-  b.winners = [...b.winners, slotIndex];
-  b.winnersLen += 1;
   b.claimed += 1;
-  touch(ctx, b.address, "bounty", "written", ["winners_len", "winners", "claimed"], true);
+  touch(ctx, b.address, "bounty", "written", ["winners_len", "claimed"]);
   recordPayout(ctx, b, a.solver, null);
   ctx.results.prize = prize;
   ctx.results.winner = true;
 }
 
-/** Arguments of `submit_proof_*`. Provisional. */
+/** Arguments of `submit_proof_*` (15.10): the proof is the only instruction data. */
 export interface SubmitProofArgs {
   readonly solver: Address;
   readonly bounty: Address;
   readonly record: Address;
-  readonly scheme: number;
+  readonly recordBump: number;
   readonly proof: Uint8Array;
   readonly token: TokenIxAccounts | null;
+  /** The bounty's scheme and board size, read by the client, for the compute it reports; not sent. */
+  readonly cost: { readonly scheme: number; readonly boxSide: number };
 }
 
-/** `submit_proof_sol` or `submit_proof_token`: the inline path of plan 2.3. Provisional. */
+/** Compute units of `submit_proof_*`: measured for a built scheme, the stub's placeholder for a preview. */
+function submitProofUnits(name: InstructionName, scheme: number, boxSide: number): number {
+  const info = schemeById(scheme);
+  if (info?.built) return measured(name, boxSide);
+  return (info?.stub.verifyComputeUnits ?? 0) + PLACEHOLDER_COMPUTE_UNITS.submitProofOverhead;
+}
+
+/** `submit_proof_sol` or `submit_proof_token` (15.10), with the stub verifier where the program's begins. */
 export function submitProofIx(a: SubmitProofArgs): SimIx {
   const name: InstructionName = a.token ? "submit_proof_token" : "submit_proof_sol";
   const accounts = a.token
@@ -1040,15 +1053,14 @@ export function submitProofIx(a: SubmitProofArgs): SimIx {
         SYSTEM_PROGRAM_ID,
       ]
     : [a.solver, a.bounty, a.record, SYSTEM_PROGRAM_ID];
-  const verifyUnits = schemeById(a.scheme)?.stub.verifyComputeUnits ?? 0;
   return {
     program: "sudoku-bounty",
     programId: PROGRAM_ID,
     name,
     accounts,
     dataBytes: instructionDataSize(name, a.proof.length),
-    computeUnits: verifyUnits + PLACEHOLDER_COMPUTE_UNITS.submitProofOverhead,
-    provisional: true,
+    computeUnits: submitProofUnits(name, a.cost.scheme, a.cost.boxSide),
+    provisional: false,
     execute(ctx) {
       const c = new Checker(name, ctx);
       const b = ctx.world.bounties.get(a.bounty);
@@ -1056,28 +1068,27 @@ export function submitProofIx(a: SubmitProofArgs): SimIx {
       if (!b) return;
       const expectedAsset = a.token ? assetCodeOfTokenProgram(a.token.tokenProgram) : 0;
       c.require("asset", b.asset === expectedAsset);
-      const recordExists = proofAdmission(c, ctx, b, a.scheme, a.record);
+      const recordExists = proofAdmission(c, ctx, b, a.record);
       c.require("public-inputs", true);
-      c.require("verify", stubProofMatches(a.proof, a.scheme, b.boxSide, b.cells, a.solver));
+      c.require("verify", stubProofMatches(a.proof, b.scheme, b.boxSide, b.cells, a.solver));
       proofPay(c, ctx, b, a, recordExists);
       c.finish();
     },
   };
 }
 
-/** Arguments of `open_proof_buffer`. Provisional and illustrative (15.2, 15.7). */
+/** Arguments of `open_proof_buffer`. Illustrative, simulation only (15.7). */
 export interface OpenProofBufferArgs {
   readonly solver: Address;
   readonly bounty: Address;
   readonly buffer: Address;
   readonly record: Address;
-  readonly scheme: number;
   readonly proofBytes: number;
   readonly chunkBytes: number;
   readonly verifySteps: number;
 }
 
-/** `open_proof_buffer`: a buffer bound to the signer and this bounty instance. Provisional. */
+/** `open_proof_buffer`: a buffer bound to the signer and this bounty instance. Simulation only. */
 export function openProofBufferIx(a: OpenProofBufferArgs): SimIx {
   return {
     program: "sudoku-bounty",
@@ -1093,7 +1104,7 @@ export function openProofBufferIx(a: OpenProofBufferArgs): SimIx {
       const b = world.bounties.get(a.bounty);
       c.require("bounty-exists", b !== undefined);
       if (!b) return;
-      proofAdmission(c, ctx, b, a.scheme, a.record);
+      proofAdmission(c, ctx, b, a.record);
       const old = world.proofBuffers.get(a.buffer);
       if (old) {
         // A buffer left by an earlier attempt is closed first; its rent returns to the solver.
@@ -1117,7 +1128,7 @@ export function openProofBufferIx(a: OpenProofBufferArgs): SimIx {
         bounty: a.bounty,
         owner: a.solver,
         bountyCreatedSlot: b.createdSlot,
-        scheme: a.scheme,
+        scheme: b.scheme,
         proofBytes: a.proofBytes,
         chunkBytes: a.chunkBytes,
         chunksWritten: 0,
@@ -1125,7 +1136,7 @@ export function openProofBufferIx(a: OpenProofBufferArgs): SimIx {
         verifySteps: a.verifySteps,
         verifyStepsDone: 0,
         chunks: new Array<boolean>(chunkCount).fill(false),
-        expectedTag: toHex(stubProofTag(a.scheme, b.boxSide, b.cells, a.solver)),
+        expectedTag: toHex(stubProofTag(b.scheme, b.boxSide, b.cells, a.solver)),
         writtenTag: null,
         rentLamports: rent,
       });
@@ -1134,7 +1145,7 @@ export function openProofBufferIx(a: OpenProofBufferArgs): SimIx {
         a.buffer,
         "proof-buffer",
         "created",
-        ["owner", "bounty", "bounty_created_slot", "scheme", "proof_len"],
+        ["owner", "bounty", "bounty_created_slot", "proof_len"],
         true,
       );
       c.finish();
@@ -1142,7 +1153,7 @@ export function openProofBufferIx(a: OpenProofBufferArgs): SimIx {
   };
 }
 
-/** Arguments of `write_proof_chunk`. Provisional and illustrative. */
+/** Arguments of `write_proof_chunk`. Illustrative, simulation only. */
 export interface WriteProofChunkArgs {
   readonly solver: Address;
   readonly buffer: Address;
@@ -1151,7 +1162,7 @@ export interface WriteProofChunkArgs {
   readonly bytes: Uint8Array;
 }
 
-/** `write_proof_chunk`: writes one chunk of about 1,000 bytes (15.7). Provisional. */
+/** `write_proof_chunk`: writes one chunk of about 1,000 bytes (15.7). Simulation only. */
 export function writeProofChunkIx(a: WriteProofChunkArgs): SimIx {
   return {
     program: "sudoku-bounty",
@@ -1185,7 +1196,7 @@ export function writeProofChunkIx(a: WriteProofChunkArgs): SimIx {
   };
 }
 
-/** Arguments of `verify_proof_step`. Provisional and illustrative. */
+/** Arguments of `verify_proof_step`. Illustrative, simulation only. */
 export interface VerifyProofStepArgs {
   readonly solver: Address;
   readonly bounty: Address;
@@ -1194,7 +1205,7 @@ export interface VerifyProofStepArgs {
   readonly computeUnits: number;
 }
 
-/** `verify_proof_step`: one transaction of a verification spread over several (15.4). Provisional. */
+/** `verify_proof_step`: one transaction of a verification spread over several (15.4). Simulation only. */
 export function verifyProofStepIx(a: VerifyProofStepArgs): SimIx {
   return {
     program: "sudoku-bounty",
@@ -1222,16 +1233,17 @@ export function verifyProofStepIx(a: VerifyProofStepArgs): SimIx {
   };
 }
 
-/** Arguments of `submit_buffered_proof_*`. Provisional. */
+/** Arguments of `submit_buffered_proof_*`. Simulation only. */
 export interface SubmitBufferedProofArgs {
   readonly solver: Address;
   readonly bounty: Address;
   readonly record: Address;
+  readonly recordBump: number;
   readonly buffer: Address;
   readonly token: TokenIxAccounts | null;
 }
 
-/** `submit_buffered_proof_*`: checks 1 to 4 again, pays, closes the buffer (plan 2.3). Provisional. */
+/** `submit_buffered_proof_*`: the checks of 15.10 again, pays, closes the buffer. Simulation only. */
 export function submitBufferedProofIx(a: SubmitBufferedProofArgs): SimIx {
   const name: InstructionName = a.token
     ? "submit_buffered_proof_token"
@@ -1265,21 +1277,15 @@ export function submitBufferedProofIx(a: SubmitBufferedProofArgs): SimIx {
       if (!b) return;
       const expectedAsset = a.token ? assetCodeOfTokenProgram(a.token.tokenProgram) : 0;
       c.require("asset", b.asset === expectedAsset);
+      const recordExists = proofAdmission(c, ctx, b, a.record);
       const buffer = world.proofBuffers.get(a.buffer);
-      const recordExists = proofAdmission(c, ctx, b, buffer?.scheme ?? -1, a.record);
       c.require("buffer-exists", buffer !== undefined);
       if (!buffer) return;
       c.require(
         "verified",
         buffer.bountyCreatedSlot === b.createdSlot && buffer.verifyStepsDone === buffer.verifySteps,
       );
-      proofPay(
-        c,
-        ctx,
-        b,
-        { solver: a.solver, record: a.record, scheme: buffer.scheme, token: a.token },
-        recordExists,
-      );
+      proofPay(c, ctx, b, a, recordExists);
       closeProgramAccount(ctx, a.buffer, "proof-buffer", a.solver, "solver");
       world.proofBuffers.delete(a.buffer);
       c.finish();
@@ -1287,14 +1293,14 @@ export function submitBufferedProofIx(a: SubmitBufferedProofArgs): SimIx {
   };
 }
 
-/** Arguments of `close_winner_record`. Provisional. */
+/** Arguments of `close_winner_record` (15.10). */
 export interface CloseWinnerRecordArgs {
   readonly solver: Address;
   readonly record: Address;
   readonly bounty: Address;
 }
 
-/** `close_winner_record`: recovers a record's rent once its bounty is closed or re-created (15.2). Provisional. */
+/** `close_winner_record`: returns a record's rent once its bounty instance is gone (15.10). */
 export function closeWinnerRecordIx(a: CloseWinnerRecordArgs): SimIx {
   return {
     program: "sudoku-bounty",
@@ -1302,8 +1308,8 @@ export function closeWinnerRecordIx(a: CloseWinnerRecordArgs): SimIx {
     name: "close_winner_record",
     accounts: [a.solver, a.record, a.bounty],
     dataBytes: instructionDataSize("close_winner_record"),
-    computeUnits: PLACEHOLDER_COMPUTE_UNITS.closeWinnerRecord,
-    provisional: true,
+    computeUnits: measured("close_winner_record", 2),
+    provisional: false,
     execute(ctx) {
       const c = new Checker("close_winner_record", ctx);
       const world = ctx.world;

@@ -9,8 +9,7 @@ import type {
   CreateRecorded,
   ScheduleInput,
 } from "../../chain/gateway.ts";
-import { scheduleFrom } from "../../chain/schedule.ts";
-import { SCHEMES } from "../../chain/schemes.ts";
+import { MIN_EXPIRES_IN, scheduleFrom } from "../../chain/schedule.ts";
 import { assetWarnings } from "../../chain/status.ts";
 import { type Address, type Asset, SOL, type TokenAsset } from "../../chain/types.ts";
 import { Section } from "../../layout/Page.tsx";
@@ -25,6 +24,7 @@ import { IconAlert } from "../../ui/icons.tsx";
 import type { BoxSide } from "../board/index.ts";
 import { useReadsAllowed, useSelectedNetwork } from "../devnet/endpoint.ts";
 import { ModeSwitch } from "../proof/ModeSwitch.tsx";
+import { canSolveHere, offeredSchemes, type ProofNetwork } from "../proof/offered.ts";
 import { SchemePicker } from "../proof/SchemePicker.tsx";
 import { useChainNow } from "../wallet/chainClock.ts";
 import { loadGateway, warmGateway } from "../wallet/gateway.ts";
@@ -41,14 +41,20 @@ import { WarningList } from "./WarningList.tsx";
 
 type Mode = "commit-reveal" | "proof";
 
-/** The first scheme the preview offers for a board size: chosen when the form opens. */
-function defaultScheme(boxSide: BoxSide): number | null {
-  return SCHEMES.find((s) => s.boxSides.includes(boxSide))?.id ?? null;
+/** The first scheme offered on a network for a board size: chosen when proof mode opens. */
+function defaultScheme(network: ProofNetwork, boxSide: BoxSide): number | null {
+  return offeredSchemes(network).find((s) => canSolveHere(network, s.id, boxSide))?.id ?? null;
 }
 
 /** Schedule presets, in seconds. */
 const COMMIT_FOR = { "10m": 600, "1h": 3_600, "1d": 86_400, "7d": 604_800 } as const;
 const REVEAL_FOR = { "1h": 3_600, "1d": 86_400, "7d": 604_800 } as const;
+/**
+ * Proof-mode expiry presets, in seconds from now. The shortest is the
+ * program's minimum of an hour plus the 30 seconds a create may take to land
+ * (15.10, 7.5), so that it is not refused on the way.
+ */
+const EXPIRES_IN = { "1h": MIN_EXPIRES_IN, "1d": 86_400, "7d": 604_800 } as const;
 type CommitPreset = keyof typeof COMMIT_FOR;
 type RevealPreset = keyof typeof REVEAL_FOR;
 
@@ -114,6 +120,7 @@ function fieldOf(name: string | null): FormField | null {
     case "UnsupportedMintExtension":
       return "asset";
     case "UnsupportedMode":
+    case "UnsupportedScheme":
       return "schemes";
     default:
       return null;
@@ -150,12 +157,15 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
   const navigate = useNavigate();
   const signer = useSigner();
   const assets = useAssets();
-  // The proof-mode controls are the simulation's only (spec 8 "Devnet"): devnet always creates commit-reveal.
+  // Both networks offer proof mode; each its own schemes (spec 8 "Creating").
   const network = useSelectedNetwork();
-  const devnet = network === "devnet";
-  const [chosenMode, setMode] = useState<Mode>("commit-reveal");
-  const mode: Mode = devnet ? "commit-reveal" : chosenMode;
-  const [chosenScheme, setChosenScheme] = useState<number | null>(() => defaultScheme(boxSide));
+  const [mode, setMode] = useState<Mode>("commit-reveal");
+  const [chosen, setChosenScheme] = useState<{ network: string; scheme: number | null } | null>(
+    null,
+  );
+  // A choice belongs to the network it was made on; until there is one, the first offered.
+  const chosenScheme =
+    chosen !== null && chosen.network === network ? chosen.scheme : defaultScheme(network, boxSide);
   const [assetKey, setAssetKey] = useState("sol");
   const [prizeText, setPrizeText] = useState("0.5");
   const [winnersText, setWinnersText] = useState("3");
@@ -235,10 +245,14 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
         ? lookup.asset
         : null
       : (list.find((a) => (a.kind === "sol" ? "sol" : a.mint) === assetKey) ?? null);
-  // The one scheme (15.2), as the list the gateway takes; not sent if the board's size does not offer it.
-  const schemeIds = SCHEMES.filter(
-    (s) => s.id === chosenScheme && s.boxSides.includes(boxSide),
-  ).map((s) => s.id);
+  // The one scheme (15.2); none when the board's size or the network does not offer the chosen one.
+  const offered = offeredSchemes(network);
+  const scheme =
+    chosenScheme !== null &&
+    offered.some((s) => s.id === chosenScheme) &&
+    canSolveHere(network, chosenScheme, boxSide)
+      ? chosenScheme
+      : null;
 
   const perWinner = asset ? parseAmount(prizeText, asset.decimals) : null;
   const winners = Number(winnersText);
@@ -283,7 +297,7 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
       perWinner * BigInt(winners) > U64_MAX
     )
       problems.prize = "The prize times the winners is too large to hold.";
-    if (mode === "proof" && schemeIds.length === 0)
+    if (mode === "proof" && scheme === null)
       problems.schemes = "Choose a proof scheme for this board size.";
     return problems;
   };
@@ -355,7 +369,7 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
   const formKey = JSON.stringify([
     board,
     mode,
-    schemeIds,
+    scheme,
     assetKey,
     mint,
     prizeText,
@@ -382,7 +396,7 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
 
   const schedule: ScheduleInput =
     mode === "proof"
-      ? { expiresIn: REVEAL_FOR[expiryPreset] }
+      ? { expiresIn: EXPIRES_IN[expiryPreset] }
       : { commitFor: COMMIT_FOR[commitPreset], revealFor: REVEAL_FOR[revealPreset] };
   // The reveal_deadline (proof mode: the expiry) the transaction would carry, estimated from the
   // chain's clock as the gateway computes it (spec 8, the cancellation warning).
@@ -447,7 +461,7 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
       winners,
       schedule,
       mode,
-      ...(mode === "proof" ? { schemes: schemeIds } : {}),
+      ...(mode === "proof" && scheme !== null ? { scheme } : {}),
     };
     setSent({ boxSide, cells: cells.slice(), network });
     setDismissed(null);
@@ -472,30 +486,24 @@ export function CreateForm({ boxSide, cells }: { boxSide: BoxSide; cells: Uint8A
     <>
       <fieldset disabled={checking} className="contents" data-checking={checking || undefined}>
         <Section title="Admission">
-          {devnet ? (
-            // The proof-mode controls act only on the simulation (spec 8 "Devnet").
-            <p className="text-ink-muted text-sm" data-admission="commit-reveal">
-              Commit-reveal: solvers commit a hidden solution, then reveal it. Proof mode is not
-              offered on devnet.
-            </p>
-          ) : (
-            <ModeSwitch
-              value={mode}
-              onChange={(next) => {
-                setMode(next);
-                edited();
-              }}
-              block
-            />
-          )}
-          {mode === "proof" && !devnet ? (
+          <ModeSwitch
+            value={mode}
+            onChange={(next) => {
+              setMode(next);
+              edited();
+            }}
+            block
+          />
+          {mode === "proof" ? (
             <SchemePicker
-              value={schemeIds[0] ?? null}
+              schemes={offered}
+              value={scheme}
               onChange={(next) => {
-                setChosenScheme(next);
+                setChosenScheme({ network, scheme: next });
                 edited();
               }}
               boxSide={boxSide}
+              canProve={(id) => canSolveHere(network, id, boxSide)}
             />
           ) : null}
         </Section>

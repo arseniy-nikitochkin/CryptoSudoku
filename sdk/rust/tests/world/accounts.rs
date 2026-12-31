@@ -23,6 +23,8 @@ pub struct BountySpec {
     pub claimed: u8,
     pub refunded: u8,
     pub mode: u8,
+    /// The proof scheme; 0 in commit-reveal.
+    pub scheme: u16,
     pub mint: Address,
     pub vault: Address,
     pub prize: u64,
@@ -31,6 +33,8 @@ pub struct BountySpec {
     pub reveal_deadline: i64,
     pub commit_count: u32,
     pub winners: Vec<u32>,
+    /// Proof mode: the number of winners (`winners_len`), while `winners` stays empty.
+    pub won: u8,
     pub cells: Vec<u8>,
 }
 
@@ -46,6 +50,7 @@ impl BountySpec {
             claimed: 0,
             refunded: 0,
             mode: 0,
+            scheme: 0,
             mint: Address::default(),
             vault: Address::default(),
             prize: SOL_PRIZE,
@@ -54,6 +59,7 @@ impl BountySpec {
             reveal_deadline: NOW + COMMIT_FOR as i64 + GAP + REVEAL_FOR as i64,
             commit_count: 0,
             winners: vec![],
+            won: 0,
             cells,
         }
     }
@@ -71,11 +77,15 @@ impl BountySpec {
         d[3] = self.asset;
         d[4] = self.box_side;
         d[5] = self.max_winners;
-        d[6] = self.winners.len() as u8;
+        d[6] = if self.winners.is_empty() {
+            self.won
+        } else {
+            self.winners.len() as u8
+        };
         d[7] = self.claimed;
         d[8] = self.refunded;
         d[9] = self.mode;
-        // 10..12: schemes, zero.
+        d[10..12].copy_from_slice(&self.scheme.to_le_bytes());
         d[12..44].copy_from_slice(self.creator.as_ref());
         d[44..76].copy_from_slice(self.mint.as_ref());
         d[76..108].copy_from_slice(self.vault.as_ref());
@@ -132,6 +142,8 @@ pub struct BountyView {
     pub claimed: u8,
     pub refunded: u8,
     pub mode: u8,
+    pub scheme: u16,
+    pub winners_len: u8,
     pub creator: Address,
     pub mint: Address,
     pub vault: Address,
@@ -159,6 +171,8 @@ impl BountyView {
             claimed: d[7],
             refunded: d[8],
             mode: d[9],
+            scheme: u16::from_le_bytes([d[10], d[11]]),
+            winners_len: d[6],
             creator: addr_at(12),
             mint: addr_at(44),
             vault: addr_at(76),
@@ -249,5 +263,50 @@ impl World {
     /// Whether the solver has a Submission on the bounty.
     pub fn has_submission(&self, bounty: &Address, solver: &Address) -> bool {
         self.exists(&submission_pda(bounty, solver).0)
+    }
+}
+
+pub const WINNER_RECORD_DISCRIMINATOR: u8 = 3;
+pub const WINNER_RECORD_LEN: usize = 75;
+
+/// A WinnerRecord as the program writes it (spec 15.10).
+#[derive(Debug, Clone)]
+pub struct WinnerRecordSpec {
+    pub bounty: Address,
+    pub solver: Address,
+    pub bounty_created_slot: u64,
+}
+
+impl WinnerRecordSpec {
+    pub fn address(&self) -> Address {
+        winner_pda(&self.bounty, &self.solver).0
+    }
+
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut d = vec![0u8; WINNER_RECORD_LEN];
+        d[0] = WINNER_RECORD_DISCRIMINATOR;
+        d[1] = 1;
+        d[2] = winner_pda(&self.bounty, &self.solver).1;
+        d[3..35].copy_from_slice(self.bounty.as_ref());
+        d[35..67].copy_from_slice(self.solver.as_ref());
+        d[67..75].copy_from_slice(&self.bounty_created_slot.to_le_bytes());
+        d
+    }
+}
+
+impl World {
+    pub fn put_winner_record(&self, spec: &WinnerRecordSpec) -> Address {
+        let address = spec.address();
+        self.put(
+            &address,
+            Account {
+                lamports: self.rent(WINNER_RECORD_LEN),
+                data: spec.to_bytes(),
+                owner: program_id(),
+                executable: false,
+                rent_epoch: 0,
+            },
+        );
+        address
     }
 }

@@ -3,7 +3,7 @@
 //!
 //! The code is split as spec 4 describes. `settlement` holds and pays the pool
 //! and is the only code that moves lamports or tokens. `admission` decides
-//! which solvers win; phase 1 implements commit-reveal. `token` reads mints and
+//! which solvers win, by commit-reveal or by zero-knowledge proof. `token` reads mints and
 //! token accounts and applies the mint rules.
 
 #![deny(
@@ -29,7 +29,10 @@ pub mod token;
 use pinocchio::{entrypoint, error::ProgramError, AccountView, Address, ProgramResult};
 
 use crate::{
-    admission::commit_reveal::{claim, close_submission, commit, reveal},
+    admission::{
+        commit_reveal::{claim, close_submission, commit, reveal},
+        proof::{close_winner_record, submit_proof},
+    },
     instruction::Instruction,
     settlement::{close_bounty, create_bounty},
 };
@@ -67,6 +70,13 @@ pub fn process_instruction(
         }
         Instruction::CloseSubmission => {
             close_submission::close_submission(program_id, accounts, data)
+        }
+        Instruction::SubmitProofSol => submit_proof::submit_proof_sol(program_id, accounts, data),
+        Instruction::SubmitProofToken => {
+            submit_proof::submit_proof_token(program_id, accounts, data)
+        }
+        Instruction::CloseWinnerRecord => {
+            close_winner_record::close_winner_record(program_id, accounts, data)
         }
     }
 }

@@ -1,6 +1,7 @@
 //! Progress reports, in the order they happen, on the thread of the call.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use solana_address::Address;
 use solana_hash::Hash;
@@ -29,6 +30,10 @@ pub enum TransactionLabel {
     CloseBounty,
     /// Closes a submission that will not be paid.
     CloseSubmission,
+    /// Submits a proof: the winner record and the prize, in one transaction.
+    SubmitProof,
+    /// Closes a winner record whose bounty is gone.
+    CloseWinnerRecord,
 }
 
 /// An action of the client.
@@ -46,6 +51,8 @@ pub enum Action {
     CloseBounty,
     /// `recover_rent`.
     RecoverRent,
+    /// `solve` in proof mode. In commit-reveal it reports as [`Action::Commit`].
+    Solve,
 }
 
 /// How an action ended.
@@ -57,7 +64,8 @@ pub enum Outcome {
     Failed,
     /// A signed transaction may still land.
     Unknown,
-    /// Nothing was sent, because nothing was needed.
+    /// Nothing was sent, because nothing was needed; or `solve` found a win that it did not land
+    /// itself. The versions it signed were reported by [`Progress::Signed`].
     NotSent,
 }
 
@@ -142,6 +150,24 @@ pub enum Progress {
         failure: Option<TransactionFailure>,
         /// The failure in words.
         message: String,
+    },
+    /// Proving started: nothing is signed yet.
+    ProvingStarted {
+        /// The proof scheme.
+        scheme: u16,
+        /// The board's box side.
+        box_side: u8,
+    },
+    /// Proving ended with a proof.
+    Proved {
+        /// The proof scheme.
+        scheme: u16,
+        /// The board's box side.
+        box_side: u8,
+        /// How long it took.
+        duration: Duration,
+        /// The proof's size in bytes.
+        proof_len: usize,
     },
     /// The last report of an action. Only a `Reached` at finalized commitment can follow, from the
     /// [`Finalization`](crate::Finalization) handle.

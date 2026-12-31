@@ -1,6 +1,7 @@
 import { ChainError } from "../../chain/errors.ts";
 import type { OperationKind } from "../../chain/events.ts";
 import { type ErrorName, errorInfo } from "../../chain/program.ts";
+import { isModuleNotFetched } from "../../lib/moduleNotFetched.ts";
 
 /** An action that needs an account was started with none chosen. */
 export class NoSignerError extends Error {
@@ -53,7 +54,7 @@ const SENTENCES: Partial<Record<ErrorName, string>> = {
   InvalidWinnerCount: "The number of winners must be from 1 to 32.",
   InvalidPrize: "The prize per winner must be more than zero.",
   InvalidSchedule:
-    "The deadlines are outside the allowed range: commits stay open at least a minute, and reveals at least an hour after a one-minute gap.",
+    "The deadlines are outside the allowed range: commits stay open at least a minute, and reveals at least an hour after a one-minute gap. A proof-mode bounty stays open at least an hour. No deadline may be more than a year away.",
   AmountOverflow: "The prize times the number of winners is too large to hold.",
   UnsupportedMintExtension:
     "This token has an extension the program does not accept, so a bounty cannot be paid in it.",
@@ -75,11 +76,27 @@ const SENTENCES: Partial<Record<ErrorName, string>> = {
   InsufficientFundsForFee: "This account cannot pay the transaction fee. Add SOL first.",
   InsufficientFundsForRent:
     "This account would be left with less SOL than Solana requires an account to hold. Add SOL first.",
-  AlreadyWon: "This account already holds a winner slot on this bounty.",
-  NoFreeSlot: "Every winner slot is taken.",
-  BountyExpired: "This bounty has expired.",
-  SchemeNotAccepted: "This bounty does not accept that proof scheme.",
+  AlreadyWon: "This wallet has already won this bounty, and a wallet wins it once.",
+  BountyFull: "Every prize of this bounty has been won.",
+  BountyExpired: "This bounty has expired: proofs are accepted only before its expiry.",
+  UnsupportedScheme:
+    "The program on this network has no key to check proofs of this scheme for this board size.",
+  InvalidProof: "The program checked the proof, and it did not pass.",
+  InvalidProofLength: "The proof does not have the length the program reads.",
+  InvalidProofPoint: "Part of the proof is not a valid point, so the program could not check it.",
+  InvalidVerifyingKey: "The program's key for this scheme is damaged, so it cannot check proofs.",
 };
+
+/** A creation the deployed program refused for its mode or scheme (spec 8 "A program without the scheme"). */
+function refusedKind(instruction: string | null, error: ErrorName): boolean {
+  return (
+    (instruction === "create_bounty_sol" || instruction === "create_bounty_token") &&
+    (error === "UnsupportedScheme" || error === "UnsupportedMode")
+  );
+}
+
+const REFUSED_KIND =
+  "The program on this network does not accept this kind of bounty yet. Nothing was deposited.";
 
 function sentenceFor(name: ErrorName): string {
   return SENTENCES[name] ?? errorInfo(name).message;
@@ -97,14 +114,8 @@ const INSTRUCTIONS: Record<string, string> = {
   close_submission: "closing the submission",
   submit_proof_sol: "the proof submission",
   submit_proof_token: "the proof submission",
+  close_winner_record: "closing the winner record",
 };
-
-/*
- * The browsers' messages for a module that could not be fetched: Chrome and
- * Edge, Firefox, Safari. The same test as TanStack Router's own.
- */
-const MODULE_NOT_FETCHED =
-  /^(?:(?:Failed to fetch|error loading) dynamically imported module|Importing a module script failed)/;
 
 /**
  * True when part of the app could not be fetched. After a deploy the files of
@@ -112,7 +123,16 @@ const MODULE_NOT_FETCHED =
  * reloading gets the new version.
  */
 export function isStaleBuildError(error: unknown): boolean {
-  return error instanceof Error && MODULE_NOT_FETCHED.test(error.message);
+  return error instanceof Error && isModuleNotFetched(error.message);
+}
+
+/** True when a prover's files could not be loaded, which a reload can cure (spec 8 "After a deploy"). */
+export function isProverNotLoaded(error: unknown): boolean {
+  return (
+    error instanceof ChainError &&
+    error.detail.kind === "client-check" &&
+    error.detail.check === "prover-not-loaded"
+  );
 }
 
 /**
@@ -151,9 +171,22 @@ export function describeError(
       const fee = d.landed
         ? "The transaction landed, so the fee was paid, but nothing changed."
         : "It was stopped before landing, so no fee was paid.";
+      if (refusedKind(d.instruction, d.error))
+        return { summary: `${REFUSED_KIND} ${fee}`, name: d.error, quiet: false };
       return { summary: `${lead} ${sentenceFor(d.error)} ${fee}`, name: d.error, quiet: false };
     }
     case "precheck":
+      // Not a failure: a win from earlier, for example of a call whose outcome was not known.
+      if (d.error === "AlreadyWon")
+        return {
+          summary:
+            "This wallet has already won this bounty and was paid when it won. Nothing more was sent.",
+          name: null,
+          quiet: false,
+          tone: "notice",
+        };
+      if (refusedKind(d.instruction, d.error))
+        return { summary: `${REFUSED_KIND} Nothing was sent.`, name: d.error, quiet: false };
       return {
         summary: options.reading
           ? sentenceFor(d.error)
@@ -162,6 +195,13 @@ export function describeError(
         quiet: false,
       };
     case "expired":
+      if (d.bountyOver) {
+        return {
+          summary: `The transaction was sent, in ${d.attempts} ${d.attempts === 1 ? "attempt" : "attempts"}, but ${d.bountyOver === "full" ? "the last prize went to someone else" : "the bounty was closed"} before it landed. ${d.feePaid ? "Only the fee of an earlier attempt, which failed on-chain, was paid." : "Nothing changed on-chain, and no fee was paid."} Trying again cannot win it.`,
+          name: "BlockhashExpired",
+          quiet: false,
+        };
+      }
       return {
         summary: d.phaseOver
           ? `The transaction was sent, in ${d.attempts} ${d.attempts === 1 ? "attempt" : "attempts"}, but did not land before the deadline. ${d.feePaid ? "Only the fee of an earlier attempt, which failed on-chain, was paid." : "Nothing changed on-chain, and no fee was paid."} It cannot be sent again: the phase it needed is over.`
@@ -210,13 +250,6 @@ export function describeError(
         summary:
           "Nothing was sent: the commitment on-chain changed, or the app read an older one. The chain holds another commitment from this account on this bounty than the app expected, for example from another tab, or because an earlier read was behind. Press Commit to read the warning again for what the chain holds now.",
         name: null,
-        quiet: false,
-      };
-    case "not-wired":
-      return {
-        summary:
-          "Proof mode is not offered on devnet until phase 2 builds it. The simulated chain shows it.",
-        name: "NotWiredError",
         quiet: false,
       };
     case "outcome-unknown": {
@@ -333,6 +366,29 @@ export function describeError(
       };
     }
     case "client-check":
+      if (d.check === "prover-required") {
+        return {
+          summary:
+            "This app has no prover for this bounty's scheme and board size, so it cannot be solved here. Nothing was sent.",
+          name: d.check,
+          quiet: false,
+        };
+      }
+      if (d.check === "prover-not-loaded") {
+        return {
+          summary:
+            "The prover could not be loaded, so no proof was made and nothing was sent. A newer version of the app is probably out: reload the page to get it. Reloading clears the digits you entered.",
+          name: null,
+          quiet: false,
+        };
+      }
+      if (d.check === "prover") {
+        return {
+          summary: `The prover in this browser stopped with an error, so no proof was made (${d.raw.replace(/\.$/, "")}). Nothing was sent. Try again.`,
+          name: d.check,
+          quiet: false,
+        };
+      }
       if (d.check.startsWith("solution-store:")) {
         return {
           summary:

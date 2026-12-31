@@ -19,9 +19,9 @@ use crate::{
     state::Bounty,
 };
 
-/// Commit-reveal accepts no proof schemes: `schemes` must be zero.
-pub fn validate_schemes(schemes: u16) -> ProgramResult {
-    if schemes == 0 {
+/// Commit-reveal uses no proof scheme: `scheme` must be zero.
+pub fn validate_scheme(scheme: u16) -> ProgramResult {
+    if scheme == 0 {
         Ok(())
     } else {
         Err(SudokuBountyError::UnsupportedMode.into())

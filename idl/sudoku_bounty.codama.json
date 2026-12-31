@@ -113,7 +113,7 @@
             },
             {
               "kind": "structFieldTypeNode",
-              "name": "schemes",
+              "name": "scheme",
               "type": {
                 "kind": "numberTypeNode",
                 "format": "u16",
@@ -340,6 +340,82 @@
             "offset": 0
           }
         ]
+      },
+      {
+        "kind": "accountNode",
+        "name": "winnerRecord",
+        "size": 75,
+        "data": {
+          "kind": "structTypeNode",
+          "fields": [
+            {
+              "kind": "structFieldTypeNode",
+              "name": "discriminator",
+              "defaultValueStrategy": "omitted",
+              "type": {
+                "kind": "numberTypeNode",
+                "format": "u8",
+                "endian": "le"
+              },
+              "defaultValue": {
+                "kind": "numberValueNode",
+                "number": 3
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "name": "version",
+              "type": {
+                "kind": "numberTypeNode",
+                "format": "u8",
+                "endian": "le"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "name": "bump",
+              "type": {
+                "kind": "numberTypeNode",
+                "format": "u8",
+                "endian": "le"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "name": "bounty",
+              "type": {
+                "kind": "publicKeyTypeNode"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "name": "solver",
+              "type": {
+                "kind": "publicKeyTypeNode"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "name": "bountyCreatedSlot",
+              "type": {
+                "kind": "numberTypeNode",
+                "format": "u64",
+                "endian": "le"
+              }
+            }
+          ]
+        },
+        "pda": {
+          "kind": "pdaLinkNode",
+          "name": "winnerRecord"
+        },
+        "discriminators": [
+          {
+            "kind": "fieldDiscriminatorNode",
+            "name": "discriminator",
+            "offset": 0
+          }
+        ]
       }
     ],
     "instructions": [
@@ -437,7 +513,7 @@
           },
           {
             "kind": "instructionArgumentNode",
-            "name": "schemes",
+            "name": "scheme",
             "type": {
               "kind": "numberTypeNode",
               "format": "u16",
@@ -644,7 +720,7 @@
           },
           {
             "kind": "instructionArgumentNode",
-            "name": "schemes",
+            "name": "scheme",
             "type": {
               "kind": "numberTypeNode",
               "format": "u16",
@@ -1222,6 +1298,286 @@
             "offset": 0
           }
         ]
+      },
+      {
+        "kind": "instructionNode",
+        "name": "submitProofSol",
+        "optionalAccountStrategy": "programId",
+        "accounts": [
+          {
+            "kind": "instructionAccountNode",
+            "name": "solver",
+            "isWritable": true,
+            "isSigner": true,
+            "isOptional": false,
+            "docs": [
+              "The wallet the proof was made for; gets the prize and pays the record's rent"
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "bounty",
+            "isWritable": true,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "Bounty being solved"
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "winnerRecord",
+            "isWritable": true,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "Winner record PDA for (bounty, solver)"
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "systemProgram",
+            "isWritable": false,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "System Program"
+            ],
+            "defaultValue": {
+              "kind": "publicKeyValueNode",
+              "publicKey": "11111111111111111111111111111111",
+              "identifier": "systemProgram"
+            }
+          }
+        ],
+        "arguments": [
+          {
+            "kind": "instructionArgumentNode",
+            "name": "discriminator",
+            "defaultValueStrategy": "omitted",
+            "type": {
+              "kind": "numberTypeNode",
+              "format": "u8",
+              "endian": "le"
+            },
+            "defaultValue": {
+              "kind": "numberValueNode",
+              "number": 9
+            }
+          },
+          {
+            "kind": "instructionArgumentNode",
+            "name": "proof",
+            "type": {
+              "kind": "sizePrefixTypeNode",
+              "type": {
+                "kind": "bytesTypeNode"
+              },
+              "prefix": {
+                "kind": "numberTypeNode",
+                "format": "u32",
+                "endian": "le"
+              }
+            }
+          }
+        ],
+        "discriminators": [
+          {
+            "kind": "fieldDiscriminatorNode",
+            "name": "discriminator",
+            "offset": 0
+          }
+        ]
+      },
+      {
+        "kind": "instructionNode",
+        "name": "submitProofToken",
+        "optionalAccountStrategy": "programId",
+        "accounts": [
+          {
+            "kind": "instructionAccountNode",
+            "name": "solver",
+            "isWritable": true,
+            "isSigner": true,
+            "isOptional": false,
+            "docs": [
+              "The wallet the proof was made for; pays the record's rent"
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "bounty",
+            "isWritable": true,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "Bounty being solved"
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "winnerRecord",
+            "isWritable": true,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "Winner record PDA for (bounty, solver)"
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "mint",
+            "isWritable": false,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "Token mint of the prize"
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "vault",
+            "isWritable": true,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "Token account that holds the pool"
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "solverTokenAccount",
+            "isWritable": true,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "Destination owned by the solver"
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "tokenProgram",
+            "isWritable": false,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "SPL Token or Token-2022"
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "systemProgram",
+            "isWritable": false,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "System Program"
+            ],
+            "defaultValue": {
+              "kind": "publicKeyValueNode",
+              "publicKey": "11111111111111111111111111111111",
+              "identifier": "systemProgram"
+            }
+          }
+        ],
+        "arguments": [
+          {
+            "kind": "instructionArgumentNode",
+            "name": "discriminator",
+            "defaultValueStrategy": "omitted",
+            "type": {
+              "kind": "numberTypeNode",
+              "format": "u8",
+              "endian": "le"
+            },
+            "defaultValue": {
+              "kind": "numberValueNode",
+              "number": 10
+            }
+          },
+          {
+            "kind": "instructionArgumentNode",
+            "name": "proof",
+            "type": {
+              "kind": "sizePrefixTypeNode",
+              "type": {
+                "kind": "bytesTypeNode"
+              },
+              "prefix": {
+                "kind": "numberTypeNode",
+                "format": "u32",
+                "endian": "le"
+              }
+            }
+          }
+        ],
+        "discriminators": [
+          {
+            "kind": "fieldDiscriminatorNode",
+            "name": "discriminator",
+            "offset": 0
+          }
+        ]
+      },
+      {
+        "kind": "instructionNode",
+        "name": "closeWinnerRecord",
+        "optionalAccountStrategy": "programId",
+        "accounts": [
+          {
+            "kind": "instructionAccountNode",
+            "name": "solver",
+            "isWritable": true,
+            "isSigner": true,
+            "isOptional": false,
+            "docs": [
+              "Owner of the record; gets the rent back"
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "winnerRecord",
+            "isWritable": true,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "Winner record PDA for (bounty, solver); closed"
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "bounty",
+            "isWritable": false,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "The bounty stored in the record; must be closed or re-created"
+            ]
+          }
+        ],
+        "arguments": [
+          {
+            "kind": "instructionArgumentNode",
+            "name": "discriminator",
+            "defaultValueStrategy": "omitted",
+            "type": {
+              "kind": "numberTypeNode",
+              "format": "u8",
+              "endian": "le"
+            },
+            "defaultValue": {
+              "kind": "numberValueNode",
+              "number": 11
+            }
+          }
+        ],
+        "discriminators": [
+          {
+            "kind": "fieldDiscriminatorNode",
+            "name": "discriminator",
+            "offset": 0
+          }
+        ]
       }
     ],
     "pdas": [
@@ -1300,6 +1656,43 @@
             }
           }
         ]
+      },
+      {
+        "kind": "pdaNode",
+        "name": "winnerRecord",
+        "seeds": [
+          {
+            "kind": "constantPdaSeedNode",
+            "type": {
+              "kind": "stringTypeNode",
+              "encoding": "utf8"
+            },
+            "value": {
+              "kind": "stringValueNode",
+              "string": "winner"
+            }
+          },
+          {
+            "kind": "variablePdaSeedNode",
+            "name": "bounty",
+            "docs": [
+              "The bounty that was won"
+            ],
+            "type": {
+              "kind": "publicKeyTypeNode"
+            }
+          },
+          {
+            "kind": "variablePdaSeedNode",
+            "name": "solver",
+            "docs": [
+              "Who won"
+            ],
+            "type": {
+              "kind": "publicKeyTypeNode"
+            }
+          }
+        ]
       }
     ],
     "errors": [
@@ -1316,9 +1709,9 @@
         "kind": "errorNode",
         "name": "unsupportedMode",
         "code": 6001,
-        "message": "The admission mode or the accepted schemes are not handled here",
+        "message": "The admission mode is not handled here, or commit-reveal was given a proof scheme",
         "docs": [
-          "UnsupportedMode: The admission mode or the accepted schemes are not handled here"
+          "UnsupportedMode: The admission mode is not handled here, or commit-reveal was given a proof scheme"
         ]
       },
       {
@@ -1469,9 +1862,9 @@
         "kind": "errorNode",
         "name": "closeNotAllowed",
         "code": 6018,
-        "message": "The bounty or submission cannot be closed yet, or ever by this path",
+        "message": "The account cannot be closed yet, or ever by this path",
         "docs": [
-          "CloseNotAllowed: The bounty or submission cannot be closed yet, or ever by this path"
+          "CloseNotAllowed: The account cannot be closed yet, or ever by this path"
         ]
       },
       {
@@ -1532,9 +1925,9 @@
         "kind": "errorNode",
         "name": "invalidAccountSize",
         "code": 6025,
-        "message": "A bounty or submission account does not have its exact layout size",
+        "message": "An account of this program does not have its exact layout size",
         "docs": [
-          "InvalidAccountSize: A bounty or submission account does not have its exact layout size"
+          "InvalidAccountSize: An account of this program does not have its exact layout size"
         ]
       },
       {
@@ -1559,9 +1952,9 @@
         "kind": "errorNode",
         "name": "bountyMismatch",
         "code": 6028,
-        "message": "The bounty account is not the one the submission belongs to",
+        "message": "The bounty account is not the one the submission or winner record belongs to",
         "docs": [
-          "BountyMismatch: The bounty account is not the one the submission belongs to"
+          "BountyMismatch: The bounty account is not the one the submission or winner record belongs to"
         ]
       },
       {
@@ -1589,6 +1982,78 @@
         "message": "The vault does not look like a fresh associated token account",
         "docs": [
           "InvalidVault: The vault does not look like a fresh associated token account"
+        ]
+      },
+      {
+        "kind": "errorNode",
+        "name": "unsupportedScheme",
+        "code": 6032,
+        "message": "This build cannot verify the bounty's proof scheme for its board size",
+        "docs": [
+          "UnsupportedScheme: This build cannot verify the bounty's proof scheme for its board size"
+        ]
+      },
+      {
+        "kind": "errorNode",
+        "name": "bountyExpired",
+        "code": 6033,
+        "message": "The bounty has expired",
+        "docs": [
+          "BountyExpired: The bounty has expired"
+        ]
+      },
+      {
+        "kind": "errorNode",
+        "name": "bountyFull",
+        "code": 6034,
+        "message": "Every winner slot is taken",
+        "docs": [
+          "BountyFull: Every winner slot is taken"
+        ]
+      },
+      {
+        "kind": "errorNode",
+        "name": "alreadyWon",
+        "code": 6035,
+        "message": "The wallet has already won this bounty",
+        "docs": [
+          "AlreadyWon: The wallet has already won this bounty"
+        ]
+      },
+      {
+        "kind": "errorNode",
+        "name": "invalidProofLength",
+        "code": 6036,
+        "message": "The proof does not have the length its scheme fixes",
+        "docs": [
+          "InvalidProofLength: The proof does not have the length its scheme fixes"
+        ]
+      },
+      {
+        "kind": "errorNode",
+        "name": "invalidProofPoint",
+        "code": 6037,
+        "message": "A point of the proof is not a valid point of its group",
+        "docs": [
+          "InvalidProofPoint: A point of the proof is not a valid point of its group"
+        ]
+      },
+      {
+        "kind": "errorNode",
+        "name": "invalidProof",
+        "code": 6038,
+        "message": "The proof does not hold for this wallet and these givens",
+        "docs": [
+          "InvalidProof: The proof does not hold for this wallet and these givens"
+        ]
+      },
+      {
+        "kind": "errorNode",
+        "name": "invalidVerifyingKey",
+        "code": 6039,
+        "message": "A verifying key in this build does not fit its scheme and board size",
+        "docs": [
+          "InvalidVerifyingKey: A verifying key in this build does not fit its scheme and board size"
         ]
       }
     ]

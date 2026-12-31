@@ -67,7 +67,7 @@ export async function findAssociatedTokenAddress(
   return address;
 }
 
-/** Proof mode's winner record, seeds `["winner", bounty, solver]`. Provisional (15.2). */
+/** Proof mode's winner record, seeds `["winner", bounty, solver]` (15.10). */
 export async function findWinnerRecordAddress(
   bounty: Address,
   solver: Address,

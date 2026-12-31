@@ -9,6 +9,9 @@
  */
 export const SITE_URL = "https://sudoku.chainworks.workers.dev";
 
+/** The source code of the app, which its licence asks to offer (spec 15.15). */
+export const SOURCE_URL = "https://github.com/arseniy-nikitochkin/CryptoSudoku";
+
 /** The canonical absolute URL of a path on the site, such as `/bounties`. */
 export function siteUrl(path: string): string {
   return new URL(path, SITE_URL).href;

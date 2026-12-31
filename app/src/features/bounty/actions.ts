@@ -28,8 +28,9 @@ export function useSolverActions(bounty: Address) {
   const closeSubmission = useChainAction(({ gateway, options }) =>
     gateway.closeSubmission({ bounty }, options),
   );
-  const prove = useChainAction(({ gateway, options }, solution: Uint8Array, scheme: number) =>
-    gateway.proveAndSubmit({ bounty, solution, scheme }, options),
+  // The solution is passed for the call only (spec 8 "The solution is not stored"); the signal cancels.
+  const prove = useChainAction(({ gateway, options }, solution: Uint8Array, signal: AbortSignal) =>
+    gateway.proveAndSubmit({ bounty, solution }, { ...options, signal }),
   );
   return { commit, reveal, claim, closeSubmission, prove };
 }

@@ -1,7 +1,9 @@
 /**
- * Spec 15.2: "The checks in `create_bounty_*`: `schemes` names exactly one known scheme, and that
- * scheme supports the board size." No scheme of the table is restricted to a size today, so the
- * STARK is restricted to 4x4 here.
+ * Spec 15.10 "Creation": `scheme` names a scheme this build has a key for, at this board size;
+ * anything else, a scheme without a key for the board size included, fails with
+ * `UnsupportedScheme`. Spec 9: the simulation refuses "one the board size lacks" the same way. No
+ * scheme of the table is restricted to a size today (15.2: the three built ones have all three), so
+ * the STARK preview is restricted to 4x4 here.
  */
 
 import { afterEach, beforeEach, describe, it } from "vitest";
@@ -34,31 +36,31 @@ afterEach(() => {
 });
 
 describe("proof-mode creation and the board size", () => {
-  it("refuses a scheme the board size lacks with UnsupportedMode (mode-proof), checked and unchecked", async () => {
+  it("refuses a scheme the board size lacks with UnsupportedScheme (scheme), checked and unchecked", async () => {
     const creator = await sim.signer();
     const input = createInput(puzzle(3, 4), {
       mode: "proof",
-      schemes: [5],
+      scheme: 65_003,
       schedule: { expiresIn: 3_600 },
     });
     await expectPrecheck(sim.gw.createBounty(input, { signer: creator }), {
-      error: "UnsupportedMode",
-      checkId: "mode-proof",
+      error: "UnsupportedScheme",
+      checkId: "scheme",
     });
     await expectProgramError(sim.gw.createBounty(input, { signer: creator, unchecked: true }), {
-      error: "UnsupportedMode",
-      checkId: "mode-proof",
+      error: "UnsupportedScheme",
+      checkId: "scheme",
     });
   });
 
   it("accepts that scheme on the board size it supports, and another scheme on the size it lacks", async () => {
     const creator = await sim.signer();
     await sim.gw.createBounty(
-      createInput(puzzle(2, 4), { mode: "proof", schemes: [5], schedule: { expiresIn: 3_600 } }),
+      createInput(puzzle(2, 4), { mode: "proof", scheme: 65_003, schedule: { expiresIn: 3_600 } }),
       { signer: creator },
     );
     await sim.gw.createBounty(
-      createInput(puzzle(3, 5), { mode: "proof", schemes: [0], schedule: { expiresIn: 3_600 } }),
+      createInput(puzzle(3, 5), { mode: "proof", scheme: 1, schedule: { expiresIn: 3_600 } }),
       { signer: creator },
     );
   });

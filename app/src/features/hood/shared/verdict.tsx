@@ -506,7 +506,8 @@ export function verdictStage<D>(): HoodStage<D> {
         ctx,
         isWaiting(ctx, "active") ? "waiting" : kindOf(ctx, ctx.outcome.failure !== null, false),
       ),
-    honesty: (ctx) => (ctx.mode === "live" ? [{ kind: "stub" }] : [{ kind: "drawn" }]),
+    honesty: (ctx) =>
+      ctx.mode === "live" && ctx.live?.stub !== false ? [{ kind: "stub" }] : [{ kind: "drawn" }],
     labMs: 3_400,
     Drawing: VerdictDrawing,
   };

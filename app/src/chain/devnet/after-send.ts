@@ -8,7 +8,8 @@
  * - "cancelled" after a signature: it may land, so the outcome is unknown.
  * - A "nothing was sent" kind after a send. When every version sent expired
  *   (or was refused by its simulation) and none landed, it becomes `expired`,
- *   with `phaseOver` when the phase ended meanwhile, and with `feePaid` when a
+ *   with `phaseOver` when the phase ended meanwhile, with `bountyOver` when the
+ *   bounty was fully won or closed meanwhile, and with `feePaid` when a
  *   version landed as a failure (compute exhausted, then signed again with
  *   twice the limit). When a version sent may
  *   still land, it becomes `outcome-unknown`. When nothing reached the chain,
@@ -45,6 +46,8 @@ export interface AfterSend {
   readonly fate: SentFate;
   /** The SDK said the phase the transaction needed is over (`WrongPhaseError`). */
   readonly phaseOver: boolean;
+  /** The bounty was fully won, or closed, before a version landed. */
+  readonly bountyOver: "full" | "gone" | null;
   /** The bounty the operation was for, also for a create. */
   readonly bounty: Address | null;
 }
@@ -70,6 +73,7 @@ export function afterSend(detail: ChainErrorDetail, what: AfterSend): ChainError
         txId: what.fate.txId,
         attempts: Math.max(1, what.fate.attempts),
         ...(what.phaseOver ? { phaseOver: true } : {}),
+        ...(what.bountyOver !== null ? { bountyOver: what.bountyOver } : {}),
         ...(what.fate.kind === "failed" ? { feePaid: true } : {}),
       };
     // "landed" does not follow from the SDK's calls: one success ends them. It is left as it is.

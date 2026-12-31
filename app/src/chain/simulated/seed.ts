@@ -22,7 +22,7 @@ import {
 import { LAMPORTS_PER_SOL } from "../amounts.ts";
 import { computeCommitment, toHex } from "../commitment.ts";
 import { REVEAL_GAP, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "../program.ts";
-import { maskOf, schemeByKey } from "../schemes.ts";
+import { schemeById, schemeByKey } from "../schemes.ts";
 import { type SimClock, SLOT_MS } from "./clock.ts";
 import { prepareInstructions, type SimIx } from "./execution.ts";
 import {
@@ -176,7 +176,7 @@ interface SeedBountySpec {
   readonly commitDeadline: number;
   readonly revealDeadline: number;
   readonly mode?: 0 | 1;
-  readonly schemes?: number;
+  readonly scheme?: number;
 }
 
 interface SeededBounty {
@@ -217,7 +217,7 @@ async function createSeedBounty(
       boxSide: spec.boxSide,
       maxWinners: spec.winners,
       mode: spec.mode ?? 0,
-      schemes: spec.schemes ?? 0,
+      scheme: spec.scheme ?? 0,
       prizePerWinner: spec.prize,
       commitDeadline: spec.commitDeadline,
       revealDeadline: spec.revealDeadline,
@@ -294,16 +294,23 @@ async function seedProof(
   clock: SimClock,
   solver: Address,
   bounty: SeededBounty,
-  scheme: number,
 ): Promise<void> {
   const b = world.bounties.get(bounty.address);
   if (!b) return;
-  const info = schemeByKey("groth16-arkworks");
+  const info = schemeById(b.scheme) ?? schemeByKey("groth16-arkworks");
   const proof = randomBytes(info.stub.proofBytes);
-  proof.set(stubProofTag(scheme, b.boxSide, b.cells, solver), 0);
-  const { address: record } = await findWinnerRecordAddress(bounty.address, solver);
+  proof.set(stubProofTag(b.scheme, b.boxSide, b.cells, solver), 0);
+  const { address: record, bump } = await findWinnerRecordAddress(bounty.address, solver);
   runImmediately(world, clock, solver, [
-    submitProofIx({ solver, bounty: bounty.address, record, scheme, proof, token: null }),
+    submitProofIx({
+      solver,
+      bounty: bounty.address,
+      record,
+      recordBump: bump,
+      proof,
+      token: null,
+      cost: { scheme: b.scheme, boxSide: b.boxSide },
+    }),
   ]);
 }
 
@@ -451,7 +458,7 @@ export async function seedWorld(world: WorldState, clock: SimClock): Promise<voi
   t.at(span - 800);
   await seedReveal(world, clock, sable, revealing, 3);
 
-  // A proof-mode preview bounty (provisional), one winner already.
+  // A proof-mode bounty of the first scheme (15.10), one winner already.
   t.at(5_400);
   const proofBounty = await createSeedBounty(world, clock, {
     creator: ember,
@@ -461,13 +468,13 @@ export async function seedWorld(world: WorldState, clock: SimClock): Promise<voi
     winners: 3,
     prize: sol(0.25),
     mint: null,
-    commitDeadline: end + 3 * 86_400,
+    commitDeadline: 0,
     revealDeadline: end + 3 * 86_400,
     mode: 1,
-    schemes: maskOf([0]),
+    scheme: schemeByKey("groth16-arkworks").id,
   });
   t.at(7_000);
-  await seedProof(world, clock, fern, proofBounty, 0);
+  await seedProof(world, clock, fern, proofBounty);
 
   // A 9x9 SOL bounty in its commit phase.
   t.at(7_200);

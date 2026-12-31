@@ -13,6 +13,7 @@
     "codama": "1.11.0"
   },
   "scripts": {
-    "generate": "node scripts/generate.mjs"
+    "generate": "node scripts/generate.mjs",
+    "build:prover": "node scripts/build-prover.mjs"
   }
 }

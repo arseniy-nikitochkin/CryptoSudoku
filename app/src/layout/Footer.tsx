@@ -1,4 +1,5 @@
 import { Link } from "@tanstack/react-router";
+import { SOURCE_URL } from "../config.ts";
 import { Mark } from "./Wordmark.tsx";
 
 /** The quiet footer: what the product is, and the two phases. */
@@ -15,6 +16,15 @@ export function Footer() {
             A Solana program that holds a prize pool for a sudoku and pays the first N solvers. No
             server sees your solution.
           </p>
+          <p>
+            Free software under GPL-3.0:{" "}
+            <a
+              href={SOURCE_URL}
+              className="underline decoration-line-strong underline-offset-4 hover:text-ink"
+            >
+              source code
+            </a>
+          </p>
         </div>
         <dl className="grid grid-cols-[auto_auto] gap-x-6 gap-y-1 self-end text-xs">
           <dt className="text-ink-faint">Phase 1</dt>
@@ -26,7 +36,7 @@ export function Footer() {
               to="/how"
               className="underline decoration-line-strong underline-offset-4 hover:text-ink"
             >
-              previewed
+              how they work
             </Link>
           </dd>
         </dl>

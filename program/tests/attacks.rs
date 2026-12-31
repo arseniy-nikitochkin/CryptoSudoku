@@ -746,7 +746,7 @@ fn attack_row_19_creator_withdraws_early_or_takes_back_won_prizes() {
         );
     }
     // There is no cancel or any other instruction.
-    for d in [9u8, 10, 100, 255] {
+    for d in [12u8, 13, 100, 255] {
         let ix = Instruction {
             program_id: program_id(),
             accounts: vec![],
@@ -898,17 +898,28 @@ fn attack_row_27_create_a_bounty_in_another_mode() {
     let mut env = Env::new();
     let creator = env.wallet(10 * SOL);
     let bounty = bounty_pda(&pk(&creator), 1).0;
-    for (mode, schemes) in [(1u8, 0u16), (0, 1), (1, 1), (255, 0xFFFF)] {
+    // The default build has no key for any scheme, so mode 1 is refused with
+    // `UnsupportedScheme`; an unknown mode, or a scheme with mode 0, with
+    // `UnsupportedMode`.
+    for (mode, scheme, expected) in [
+        (1u8, 0u16, code::UNSUPPORTED_SCHEME),
+        (0, 1, code::UNSUPPORTED_MODE),
+        (1, 1, code::UNSUPPORTED_SCHEME),
+        (2, 0, code::UNSUPPORTED_MODE),
+        (2, 1, code::UNSUPPORTED_MODE),
+        (255, 0xFFFF, code::UNSUPPORTED_MODE),
+    ] {
         let args = CreateArgs {
             mode,
-            schemes,
+            scheme,
+            commit_deadline: if mode == 1 { 0 } else { CD },
             ..CreateArgs::new(1)
         };
         env.send_err(
             &[create_ix(&pk(&creator), &bounty, &args)],
             &[&creator],
             0,
-            custom(code::UNSUPPORTED_MODE),
+            custom(expected),
         );
         assert!(env.account(&bounty).is_none());
     }
@@ -924,33 +935,43 @@ fn attack_row_27_use_commit_reveal_instructions_on_a_bounty_in_another_mode() {
     w.env.send_ok(&[w.reveal_ix(0)], &[&w.solvers[0]]); // verified, displaces seq 1
                                                         // From here on the bounty claims to be in mode 1.
     let bounty = w.bounty;
-    w.env.patch(&bounty, |a| a.data[9] = 1);
     let pool = w.bounty_lamports();
 
-    // reveal
-    w.env.send_err(
-        &[w.reveal_ix(2)],
-        &[&w.solvers[2]],
-        0,
-        custom(code::UNSUPPORTED_MODE),
-    );
-    // claim
-    w.env
-        .send_err(&[w.claim_ix(0)], &[], 0, custom(code::UNSUPPORTED_MODE));
-    // close_submission, last case (Verified, same instance, not a winner)
-    w.env.send_err(
-        &[w.close_sub_ix(1)],
-        &[&w.solvers[1]],
-        0,
-        custom(code::UNSUPPORTED_MODE),
-    );
+    // Mode 1 is known and 2 and 255 are not: each instruction takes mode 0 only.
+    for mode in [1u8, 2, 255] {
+        w.env.patch(&bounty, |a| a.data[9] = mode);
+        // reveal
+        w.env.send_err(
+            &[w.reveal_ix(2)],
+            &[&w.solvers[2]],
+            0,
+            custom(code::UNSUPPORTED_MODE),
+        );
+        // claim
+        w.env
+            .send_err(&[w.claim_ix(0)], &[], 0, custom(code::UNSUPPORTED_MODE));
+        // close_submission, last case (Verified, same instance, not a winner)
+        w.env.send_err(
+            &[w.close_sub_ix(1)],
+            &[&w.solvers[1]],
+            0,
+            custom(code::UNSUPPORTED_MODE),
+        );
+    }
     // commit, in the commit phase
     w.env.set_time(NOW + 5);
     let solver = pk(&w.solvers[2]);
     let c = commitment(&bounty, &solver, &w.sol());
     let ix = commit_ix(&solver, &bounty, &w.sub(2), &c);
-    w.env
-        .send_err(&[ix], &[&w.solvers[2]], 0, custom(code::UNSUPPORTED_MODE));
+    for mode in [1u8, 2, 255] {
+        w.env.patch(&bounty, |a| a.data[9] = mode);
+        w.env.send_err(
+            std::slice::from_ref(&ix),
+            &[&w.solvers[2]],
+            0,
+            custom(code::UNSUPPORTED_MODE),
+        );
+    }
     untouched(&w, pool);
 }
 

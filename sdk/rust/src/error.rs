@@ -38,6 +38,41 @@ pub enum Error {
     /// The schedule breaks a limit: see [`Schedule`](crate::Schedule). Nothing was sent.
     #[error("{0}")]
     InvalidSchedule(String),
+    /// A proof-mode schedule names a scheme that is not in the SDK's table
+    /// ([`PROOF_SCHEMES`](crate::PROOF_SCHEMES)), or one without this board size (`docs/spec.md`
+    /// 7.5). Nothing was sent. Whether the deployed program accepts a scheme of the table is the
+    /// program's answer, [`ProgramError::UnsupportedScheme`].
+    #[error("{message}")]
+    UnsupportedScheme {
+        /// The scheme.
+        scheme: u16,
+        /// The board's box side.
+        box_side: u8,
+        /// What is wrong.
+        message: String,
+    },
+    /// No prover registered with the client proves the bounty's scheme for its board size
+    /// (`docs/spec.md` 7.5). Nothing was proved or sent. Register one with
+    /// [`ClientBuilder::prover`](crate::ClientBuilder::prover). For a scheme of the table that
+    /// this SDK has no prover for, schemes 2 and 3, the message says that it can only be proved in a
+    /// browser or with the TypeScript SDK.
+    #[error("{}", prover_required_text(*scheme, *box_side))]
+    ProverRequired {
+        /// The bounty's scheme.
+        scheme: u16,
+        /// The board's box side.
+        box_side: u8,
+    },
+    /// The prover failed. Nothing was sent for this proof.
+    #[error("the prover of scheme {scheme} failed: {source}")]
+    Prover {
+        /// The bounty's scheme.
+        scheme: u16,
+        /// The board's box side.
+        box_side: u8,
+        /// What the prover reported.
+        source: ProverError,
+    },
     /// The mint cannot be used for a bounty, or is not one (`docs/spec.md` 5.6). Nothing was sent.
     #[error(transparent)]
     UnsupportedMint(Box<UnsupportedMint>),
@@ -129,6 +164,20 @@ pub enum Error {
         /// The last failure.
         source: ReadError,
     },
+}
+
+/// The words of [`Error::ProverRequired`].
+fn prover_required_text(scheme: u16, box_side: u8) -> String {
+    match crate::provers::proof_scheme(scheme) {
+        Some(known) if !crate::provers::has_native_prover(scheme) => format!(
+            "scheme {scheme} ({}) has no prover in the Rust SDK: it can only be proved in a \
+             browser or with the TypeScript SDK",
+            known.name
+        ),
+        _ => format!(
+            "no prover for scheme {scheme} and box side {box_side} is registered with this client"
+        ),
+    }
 }
 
 /// Why a mint cannot be used ([`Error::UnsupportedMint`]).
@@ -305,8 +354,49 @@ pub enum StateReason {
     NotAWinner,
     /// Only the creator can do this.
     NotCreator,
-    /// The Submission can still be revealed or paid.
+    /// The Submission can still be revealed or paid, or the winner record's bounty instance still
+    /// exists.
     NotRecoverable,
+    /// Proof mode: every winner slot is taken.
+    BountyFull,
+    /// Proof mode: the wallet has won this bounty instance already.
+    AlreadyWon,
+}
+
+/// Why a prover failed ([`Error::Prover`]).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum ProverError {
+    /// The proving key is not the one the prover carries for this scheme and board size: its
+    /// SHA-256 differs.
+    #[error("the proving key for box side {box_side} is not the one this prover carries")]
+    KeyMismatch {
+        /// The board's box side.
+        box_side: u8,
+    },
+    /// The proving key could not be read.
+    #[error("the proving key for box side {box_side} cannot be read: {message}")]
+    KeyUnreadable {
+        /// The board's box side.
+        box_side: u8,
+        /// What went wrong.
+        message: String,
+    },
+    /// The prover does not prove boards of this size.
+    #[error("the prover does not prove boards of box side {box_side}")]
+    UnsupportedBoard {
+        /// The board's box side.
+        box_side: u8,
+    },
+    /// The solution does not solve the puzzle.
+    #[error("the solution does not solve this puzzle")]
+    InvalidSolution,
+    /// The prover saw the abort signal and stopped.
+    #[error("the proof was aborted")]
+    Aborted,
+    /// Any other failure, in words.
+    #[error("{0}")]
+    Failed(String),
 }
 
 /// The solution store refused an operation ([`Error::SolutionStore`]).

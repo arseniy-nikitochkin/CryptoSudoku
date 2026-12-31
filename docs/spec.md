@@ -25,7 +25,7 @@ The program has no admin, no cancel and no fee. Prize money leaves a bounty only
 The work is in two phases:
 
 - **Phase 1, this spec.** Commit-reveal, as described above.
-- **Phase 2, outlined in [section 15](#15-phase-2-outline-pluggable-proof-schemes).** A solver sends a zero-knowledge proof and is paid in that same transaction. It aims to meet the brief's wording literally.
+- **Phase 2, [section 15](#15-phase-2-pluggable-proof-schemes).** A solver sends a zero-knowledge proof and is paid in that same transaction, which meets the brief's wording literally. Proof mode and its first scheme are designed there; the schemes after it are outlined.
 
 So that phase 2 builds on phase 1, the program keeps two concerns apart: settlement, which holds and pays the pool, and admission, which decides who wins. Commit-reveal is the first admission method. What phase 2 reuses and what it changes is listed in 15.2.
 
@@ -39,8 +39,8 @@ So that phase 2 builds on phase 1, the program keeps two concerns apart: settlem
 | R2 | The pool is deposited at creation in SOL, an SPL token or a Token-2022 token | 5.6 |
 | R3 | The pool is split equally among N winners | 5.6 "Amounts" |
 | R4 | Anyone can submit; the program verifies the solution | 5.3 `commit`, `reveal`; 5.5 |
-| R5 | The first N correct solvers are paid | 5.4. Departure: see 12.1. Phase 2 aims to meet it literally (15) |
-| R6 | The bounty closes after the Nth winner | 5.4. Partly met: see 12.1. Phase 2 aims to meet it literally (15) |
+| R5 | The first N correct solvers are paid | 5.4. Departure: see 12.1. Proof mode meets it literally (15) |
+| R6 | The bounty closes after the Nth winner | 5.4. Partly met: see 12.1. In proof mode nothing more can be won after the Nth winner, and the creator can close the accounts at once (15.10) |
 | R7 | At least two board sizes | 5.5: 4x4, 9x9, 16x16 |
 | R8 | Assume mainnet, real money, self-interested participants | 6 |
 | R9 | TypeScript and Rust SDKs in task terms | 7 |
@@ -72,7 +72,7 @@ Transaction data on Solana is public in three ways:
 So "verify and pay on submit" rewards copying. Any safe design must make sure that seeing a solution is useless to someone who did not already have it. Two families of design do that:
 
 - **Hide the solution until it no longer helps.** This is commit-reveal, used here.
-- **Never show the solution.** This is a zero-knowledge proof. It is deferred to phase 2: [11.4](#114-zero-knowledge-proof-deferred-to-phase-2) gives the reasons and [section 15](#15-phase-2-outline-pluggable-proof-schemes) the outline.
+- **Never show the solution.** This is a zero-knowledge proof. It is deferred to phase 2: [11.4](#114-zero-knowledge-proof-deferred-to-phase-2) gives the reasons and [section 15](#15-phase-2-pluggable-proof-schemes) the design.
 
 ## 4. Architecture
 
@@ -107,13 +107,20 @@ A Bounty records its admission method in a `mode` field, fixed at creation (5.1)
 ```
 program/              Pinocchio program, with Shank annotations for the IDL
   src/settlement/     pool custody, payout, refund and close
-  src/admission/      commit_reveal in phase 1; proof schemes in phase 2
+  src/admission/      commit_reveal, and proof: the proof schemes of phase 2
   tests/              Mollusk instruction tests, LiteSVM flow and attack tests
 crates/sudoku-core/   no_std board and solution checks, shared by the program and the Rust SDK
+circuits/arkworks/    the first proof scheme's circuit, prover, key converter and test-key setup (15.12)
+circuits/arkworks-wasm/ the same prover compiled for the browser (7.5)
+circuits/gnark/       the second scheme's circuit, prover, key converter and test-key setup, in Go (15.14)
+circuits/circom/      the third scheme's circuit and its keys (15.15)
+circuits/vectors/     test vectors of the public inputs, shared by the program and every circuit (15.13)
+prototypes/           the measured prototype behind section 15; not part of the product
 idl/                  generated IDL, committed
 clients/js/           generated TypeScript client (Solana Kit)
 clients/rust/         generated Rust client
 sdk/ts/               hand-written TypeScript SDK
+sdk/ts-prover-circom/ the third scheme's prover, key converter and test-key setup, under GPL-3.0 (15.15)
 sdk/rust/             hand-written Rust SDK
 cli/                  Rust CLI built on the Rust SDK
 app/                  web app, rendered by a Cloudflare Worker (8)
@@ -134,6 +141,10 @@ Versions are the latest stable ones seen on 2026-12-04 on crates.io, the npm reg
 | Client generation | `codama`, `@codama/renderers-js`, `@codama/renderers-rust` | 1.11.0, 2.9.1, 3.2.0 |
 | Rust client | `borsh`, `solana-address`, `solana-instruction`, `solana-account-info`, `solana-cpi`, `solana-program-error`, `num-derive`, `num-traits`, `thiserror` | 1.9.0, 2.8.0, 3.5.1, 3.2.0, 3.1.0, 3.0.1, 0.4.2, 0.2.19, 2.0.21. These are the versions the workspace resolves to already; the renderer's own ranges are not used, because those for `solana-address` and `solana-instruction` cannot share the workspace with LiteSVM and the program tests (16) |
 | Program tests | `mollusk-svm`, `litesvm` | 0.16.4, 0.18.4. Mollusk 0.18.1 cannot share a workspace with LiteSVM 0.18.4: they need different versions of the Solana runtime crates (16) |
+| First proof scheme | `ark-groth16`, `ark-bls12-381`, `ark-r1cs-std`, `ark-relations`, `ark-ff`, `ark-ec`, `ark-serialize`, `ark-snark`, `ark-std` | 0.6.0, seen on 2026-12-29. Used by the circuit crate and by tests, never by the program |
+| Its browser prover | `wasm-bindgen` and its command-line tool | 0.2.130, seen on 2026-12-30 |
+| Second proof scheme | Go, `gnark`, `gnark-crypto` | 1.27.4, 0.16.5, and the commit of `gnark-crypto` that this gnark names; seen on 2026-12-30. Pinned in `circuits/gnark/go.mod` and `go.sum`. Needed only to change the circuit or to build its browser prover |
+| Program on the host | `solana-bls12-381-syscall`, `solana-define-syscall` | 0.1.1, 5.4.0. The first is the runtime's own implementation of the BLS12-381 syscalls: a host build of the program calls it where the deployed program calls the syscall, so the verifier is tested as plain Rust. The second names the curves and operations. Both are versions the workspace resolves to already |
 | TypeScript client | `@solana/kit`, `@solana/kit-plugin-rpc`, `@solana/kit-plugin-wallet`, `@solana/kit-plugin-litesvm` | 8.6.0, 0.23.0, 0.23.0, 0.23.0 |
 | TypeScript SDK | `@solana/kit-plugin-signer`, `@solana-program/token`, `@solana-program/compute-budget`; `litesvm` for its tests | 0.23.0, 0.19.0, 0.20.0; 1.6.5. Seen on 2026-12-28 |
 | Rust SDK | `ureq` with its `rustls` feature, `serde_json`, `base64`, `getrandom`, `thiserror`, `num-traits`; `solana-message`, `solana-transaction`, `solana-transaction-error`, `solana-signature`, `solana-signer`, `solana-hash`, `solana-compute-budget-interface`, `solana-address`, `solana-instruction`, `solana-sha256-hasher`; `litesvm` behind a feature; for tests `solana-account`, `solana-clock`, `solana-keypair` | 3.6.1 (seen on 2026-12-29), 1.0.157, 0.22.1, 0.4.4, 2.0.21, 0.2.19; 4.6.0, 4.3.0, 3.4.0, 3.6.0, 3.0.1, 4.6.0, 3.1.0, 2.8.0, 3.5.1, 3.1.0; 0.18.4; 4.7.0, 3.2.1, 3.1.2. The first group is HTTP, JSON, account data, random pauses, the error type and the program's error codes; the second builds, signs and reads transactions. All but `ureq` are versions the workspace resolves to already; `ureq` brings `rustls` with `aws-lc-rs`, which compiles C code, and the root certificates of `webpki-roots`. `solana-rpc-client` is not used: it repeats a rate-limited request by itself, which 7.2 leaves to the SDK |
@@ -145,7 +156,7 @@ Versions are the latest stable ones seen on 2026-12-04 on crates.io, the npm reg
 
 ### 5.1 Accounts
 
-The program owns two account types. Both are program derived addresses (PDAs), so nobody holds a key for them and their addresses can be computed from known inputs.
+The program owns three account types: the two below and, in proof mode, the winner record of 15.10. All are program derived addresses (PDAs), so nobody holds a key for them and their addresses can be computed from known inputs.
 
 - **Layout.** All multi-byte integers are little-endian and stored as byte arrays, so every struct has alignment 1 and no padding.
 - **Access.** Accounts are read in place, without deserialization, through Pinocchio's borrow-checked accessors. The data length is checked before any cast. Each `unsafe` block carries a written argument for why it is sound.
@@ -165,18 +176,18 @@ Seeds: `["bounty", creator, id]`, where `id` is a `u64` chosen by the client (th
 | `winners_len` | 1 | entries used in `winners` |
 | `claimed` | 1 | prizes paid so far |
 | `refunded` | 1 | `1` once the unwon prizes have gone back to the creator |
-| `mode` | 1 | admission method: `0` commit-reveal. Other values are reserved for phase 2 (15.2) |
-| `schemes` | 2 | `u16` naming the one proof scheme a proof-mode bounty accepts, a bitmask with one bit set until M12 fixes the form (15.2); `0` in commit-reveal mode |
+| `mode` | 1 | admission method: `0` commit-reveal, `1` proof mode (15). Other values are reserved |
+| `scheme` | 2 | `u16`, the id of the one proof scheme a proof-mode bounty accepts (15.2); `0` in commit-reveal mode |
 | `creator` | 32 | who funded it and who gets unwon prizes back |
 | `mint` | 32 | token mint; all zeros for SOL |
 | `vault` | 32 | token account holding the pool; all zeros for SOL |
 | `id` | 8 | the seed value |
 | `prize_per_winner` | 8 | `u64`, in base units of the asset |
 | `created_slot` | 8 | slot of creation; ties submissions to this bounty instance |
-| `commit_deadline` | 8 | `i64` Unix time; commits are accepted before it |
-| `reveal_deadline` | 8 | `i64` Unix time; reveals are accepted before it |
-| `commit_count` | 4 | next sequence number to hand out |
-| `winners` | 128 | up to 32 sequence numbers (`u32`), sorted ascending |
+| `commit_deadline` | 8 | `i64` Unix time; commits are accepted before it; `0` in proof mode |
+| `reveal_deadline` | 8 | `i64` Unix time; reveals are accepted before it; in proof mode the expiry, before which proofs are accepted |
+| `commit_count` | 4 | next sequence number to hand out; stays `0` in proof mode |
+| `winners` | 128 | up to 32 sequence numbers (`u32`), sorted ascending; all zero in proof mode, where each winner has a record (15.10) |
 | `cells` | 256 | the givens in row-major order, `0` for empty; unused tail is zero |
 
 Total: 536 bytes, the same for every bounty.
@@ -216,7 +227,8 @@ For a token bounty the pool sits in the associated token account of the Bounty P
 | `MIN_COMMIT_WINDOW` | 60 s | `commit_deadline` is at least this far after creation |
 | `REVEAL_GAP` | 60 s | reveals open this long after `commit_deadline` |
 | `MIN_REVEAL_WINDOW` | 1 hour | reveals stay open at least this long |
-| `MAX_SCHEDULE` | 365 days | `reveal_deadline` is at most this far after creation |
+| `MIN_PROOF_WINDOW` | 1 hour | in proof mode, `reveal_deadline` is at least this far after creation (15.10) |
+| `MAX_SCHEDULE` | 365 days | `reveal_deadline` is at most this far after creation, in both modes |
 
 - **Why a gap.** Commits must be firmly closed before any solution can usefully be sent (6, row 3).
 - **Why an hour.** Solvers have to come back to reveal, and a short window is easy to crowd out (6, row 20).
@@ -239,19 +251,23 @@ Each instruction starts with a 1-byte discriminator. Arguments follow in a fixed
 | 6 | `close_bounty_sol` |
 | 7 | `close_bounty_token` |
 | 8 | `close_submission` |
+| 9 | `submit_proof_sol` (15.10) |
+| 10 | `submit_proof_token` (15.10) |
+| 11 | `close_winner_record` (15.10) |
 
 #### Rules for every instruction
 
-- **Existence.** A Bounty or Submission "exists" when the account is owned by this program and has the expected discriminator. Lamports sitting at an address do not make an account exist. An existing account whose `version` is not 1 is an error, never treated as absent.
-- **Accounts that may be absent.** The bounty and the vault in `create_bounty_*`; the submission in `commit`; the bounty in `close_submission`. Everywhere else the account must exist.
+- **Existence.** A Bounty, Submission or WinnerRecord "exists" when the account is owned by this program and has the expected discriminator. Lamports sitting at an address do not make an account exist. An existing account whose `version` is not 1 is an error, never treated as absent.
+- **Accounts that may be absent.** The bounty and the vault in `create_bounty_*`; the submission in `commit`; the bounty in `close_submission` and in `close_winner_record`; the winner record in `submit_proof_*`. Everywhere else the account must exist.
 - **PDA checks.**
   - A Bounty address is checked against `(creator, id)`.
   - A Submission address is checked against `(bounty, solver)`. The solver is the signer in `commit`, `reveal` and `close_submission`, and the payee account in `claim`. It is never taken from the fields stored in the account.
+  - A WinnerRecord address is checked against `(bounty, solver)`, where the solver is always the signer (15.10).
   - The program computes the canonical bump at creation and stores it. A bump is never accepted from the client.
 - **Flags.** Signer and writable flags are checked on every account that needs them.
 - **Program ids.** The System, token and Associated Token Account program ids are checked before any cross-program call.
 - **Asset.** The `*_sol` instructions require `asset == 0`. The `*_token` instructions require the token program passed in to match `asset`, the mint to equal `bounty.mint`, and the vault to equal `bounty.vault`.
-- **Mode.** `commit`, `reveal` and `claim_*` require `bounty.mode == 0`. So does the last case of `close_submission`, the only one that reads the Bounty's winners list. `close_bounty_*` asks the bounty's admission method whether its winners list is final, and only commit-reveal has an answer. Any other mode fails with `UnsupportedMode`. No bounty in another mode can exist in phase 1, because creation rejects it. The checks are there so that phase 2 cannot, by omission, let a commit-reveal instruction act on a proof-mode bounty.
+- **Mode.** `commit`, `reveal` and `claim_*` require `bounty.mode == 0`. So does the last case of `close_submission`, the only one that reads the Bounty's winners list. `submit_proof_*` requires `mode == 1`. `close_bounty_*` asks the bounty's admission method whether its winners list is final. A mode that an instruction does not serve, or that the program does not know, fails with `UnsupportedMode`, so an instruction of one mode can never act on a bounty of the other.
 - **Distinct accounts.** Where an instruction takes two accounts of the same kind they must differ. A destination token account is never the vault.
 - **Arithmetic.** All arithmetic is checked.
 
@@ -259,7 +275,7 @@ Below, **s** marks a signer and **w** a writable account. "Now" is `Clock.unix_t
 
 #### `create_bounty_sol` and `create_bounty_token`
 
-Arguments: `id`, `box_side`, `max_winners`, `mode`, `schemes`, `prize_per_winner`, `commit_deadline`, `reveal_deadline`, `cells` (bytes).
+Arguments: `id`, `box_side`, `max_winners`, `mode`, `scheme`, `prize_per_winner`, `commit_deadline`, `reveal_deadline`, `cells` (bytes).
 
 | Variant | Accounts |
 | --- | --- |
@@ -268,12 +284,12 @@ Arguments: `id`, `box_side`, `max_winners`, `mode`, `schemes`, `prize_per_winner
 
 Checks:
 
-- `mode` and `schemes` are both zero. Any other value fails with `UnsupportedMode`. Why the two arguments exist in phase 1 is in 12.9.
+- `mode` is 0 or 1, and with `mode` 0 `scheme` is zero. Any other value fails with `UnsupportedMode`. With `mode` 1 the checks on the scheme and the schedule are those of 15.10; all other checks and all effects are the same in both modes.
 - `box_side` is 2, 3 or 4, and `cells` has exactly `box_side^4` bytes.
 - The givens are well-formed (5.5).
 - `max_winners` is between 1 and 32, and `prize_per_winner` is above zero.
 - `prize_per_winner * max_winners` does not overflow.
-- The schedule respects 5.2: `commit_deadline >= now + MIN_COMMIT_WINDOW`, `reveal_deadline >= commit_deadline + REVEAL_GAP + MIN_REVEAL_WINDOW`, and `reveal_deadline <= now + MAX_SCHEDULE`.
+- With `mode` 0, the schedule respects 5.2: `commit_deadline >= now + MIN_COMMIT_WINDOW`, `reveal_deadline >= commit_deadline + REVEAL_GAP + MIN_REVEAL_WINDOW`, and `reveal_deadline <= now + MAX_SCHEDULE`.
 - The bounty address is the PDA for `(creator, id)`, and no Bounty exists there.
 - Token variant: the token program is SPL Token or Token-2022, it owns the mint, and the mint passes the rules in 5.6.
 
@@ -359,7 +375,7 @@ No arguments.
 Checks:
 
 - The signer is `bounty.creator`.
-- Either now is at or after `reveal_deadline`, or `claimed == max_winners`.
+- The winners list is final, in both modes: either now is at or after `reveal_deadline`, or `claimed == max_winners`.
 - Token variant: the destination token account is not the vault. When a transfer to it is made, it must also be a token account of the bounty's token program whose authority is the creator. That part is checked only then, like the mint read below.
 
 Effects, in two stages:
@@ -391,6 +407,8 @@ Checks:
 A submission that is in `winners` leaves only through `claim`.
 
 ### 5.4 Lifecycle
+
+This section describes commit-reveal. The lifecycle of a proof-mode bounty is in 15.10.
 
 ```mermaid
 stateDiagram-v2
@@ -498,6 +516,7 @@ The program returns distinct error codes, mapped to typed errors in both SDKs. T
 | Tokens | `WrongAsset`, `UnsupportedTokenProgram`, `UnsupportedMintExtension`, `VaultMismatch`, `InvalidVault`, `DepositMismatch`, `DestinationNotOwned` |
 | Phase | `CommitClosed`, `RevealNotOpen`, `RevealClosed`, `ClaimNotOpen`, `CloseNotAllowed` |
 | Submission | `CommitmentMismatch`, `InvalidSolution`, `AlreadyVerified`, `StaleSubmission`, `NotAWinner` |
+| Proof mode (15.10, 15.11) | `UnsupportedScheme`, `BountyExpired`, `BountyFull`, `AlreadyWon`, `InvalidProofLength`, `InvalidProofPoint`, `InvalidProof`, `InvalidVerifyingKey` |
 | Checks without a specific standard error | `AccountNotWritable`, `InvalidAccountSize`, `InvalidSolutionLength`, `NotVerified`, `BountyMismatch`, `DuplicateAccounts`, `MintMismatch` |
 
 Custom error codes start at 6000, so they cannot be confused with the custom codes of the System and token programs, which surface through cross-program calls in the same form. The codes, which never change meaning once deployed:
@@ -515,6 +534,9 @@ Custom error codes start at 6000, so they cannot be confused with the custom cod
 | 6008 | `WrongAsset` | 6019 | `CommitmentMismatch` | 6030 | `MintMismatch` |
 | 6009 | `UnsupportedTokenProgram` | 6020 | `InvalidSolution` | | |
 | 6010 | `UnsupportedMintExtension` | 6021 | `AlreadyVerified` | 6031 | `InvalidVault` |
+| 6032 | `UnsupportedScheme` | 6033 | `BountyExpired` | 6034 | `BountyFull` |
+| 6035 | `AlreadyWon` | 6036 | `InvalidProofLength` | 6037 | `InvalidProofPoint` |
+| 6038 | `InvalidProof` | 6039 | `InvalidVerifyingKey` | | |
 
 Checks that a standard error describes exactly use it, for example a missing signature (`MissingRequiredSignature`) or a wrong program id (`IncorrectProgramId`).
 
@@ -522,12 +544,12 @@ Checks that a standard error describes exactly use it, for example a missing sig
 
 Both are measured, with Mollusk's compute-unit bencher and with tests on the largest transactions, and the results are recorded in the repo.
 
-- **Compute.** The costs are measured for each board size, with an empty and with a full winners list, and for token instructions with SPL Token, with Token-2022, and with a Token-2022 mint that carries every allowed extension. The target is that every instruction, including `reveal` on a 16x16 board, stays well under the default 200,000 units per instruction. The SDK still sets an explicit limit and a priority fee (7.2).
+- **Compute.** The costs are measured for each board size, with an empty and with a full winners list, and for token instructions with SPL Token, with Token-2022, and with a Token-2022 mint that carries every allowed extension. The target is that every instruction, including `reveal` on a 16x16 board, stays well under the default 200,000 units per instruction. The same target holds for `submit_proof_*` with a Groth16 scheme, the costliest instruction: from about 90,000 units for a 4x4 board paid in SOL to 137,000 for a 16x16 board paid in a Token-2022 mint with every allowed extension. The SDK still sets an explicit limit and a priority fee (7.2).
 - **Size.** Every transaction must fit the 1,232-byte limit. The largest are creating a 16x16 token bounty, and `reveal` with `claim_token` and token-account creation on a 16x16 board. Each carries 256 bytes of board data and is estimated to fit.
 
 ## 6. Threat model
 
-The assumption from the brief: mainnet, real money, every participant acts in their own interest. Each row gets at least one test that attempts the attack, except rows 29, 30 and 32. Row 32 is accepted and listed in 14.1. Row 31 is tested in the SDKs. Of the others, row 29 is checked by review of the CI configuration and by an app test of the response headers, and row 30 by app tests that the demo key cannot be exported and is offered only on devnet (9).
+The assumption from the brief: mainnet, real money, every participant acts in their own interest. Each row gets at least one test that attempts the attack, except rows 29, 30, 32 and 38. Row 32 is accepted and listed in 14.1. Row 31 is tested in the SDKs. Of the others, row 29 is checked by review of the CI configuration and by an app test of the response headers, and row 30 by app tests that the demo key cannot be exported and is offered only on devnet (9). Row 38 is checked by the test that looks for test keys in a build (15.6). Rows 33 to 43 are about proof mode.
 
 | # | Attack | Defense |
 | --- | --- | --- |
@@ -550,25 +572,36 @@ The assumption from the brief: mainnet, real money, every participant acts in th
 | 17 | Use a mint that taxes, hooks, seizes or blocks transfers | Extension allowlist and the deposit-delta check |
 | 18 | Overflow the total, a counter or the winners list | Checked arithmetic; fixed bounds on N and the list |
 | 19 | Creator withdraws early, cancels, or takes back prizes that were won | No cancel exists. The refund covers only unwon prizes and only once the winners list is final |
-| 20 | Crowd the Bounty account during the reveal phase so reveals do not land. Solana caps the compute spent on one writable account per block, and any transaction can name the account | Reveal window of at least an hour. The SDK sets a tight compute limit and a priority fee, resends, and signs again with a higher fee, up to the cap of 7.2, until the deadline. Payouts carry no deadline. A residual risk remains (12.4) |
+| 20 | Crowd the Bounty account during the reveal phase so reveals do not land. Solana caps the compute spent on one writable account per block, and any transaction can name the account | Reveal window of at least an hour. The SDK sets a tight compute limit and a priority fee, resends, and signs again with a higher fee, up to the cap of 7.2, until the deadline. Payouts carry no deadline. A residual risk remains (12.4). In proof mode the same attack runs until the expiry, and the creator gains from it, because a win and its payout are one transaction: the expiry is at least an hour away, and the SDKs send `submit_proof_*` by the same rules of 7.2 |
 | 21 | A malicious front end redirects a payout | The destination's authority must be the solver, or the creator for a refund |
 | 22 | Drain the SOL bounty below its rent deposit | Payouts and the refund are exact multiples of the prize, at most N in total; only the final close takes the rest |
 | 23 | Whoever holds the upgrade authority replaces the program | Devnet: one developer key, stated openly. Mainnet: multisig or no authority (14.2) |
 | 24 | Take the refund of unwon prizes twice | The `refunded` flag |
 | 25 | Take the refund before the winners list is final | The refund runs only from `reveal_deadline`, or once all N prizes are paid, when the list can no longer change |
 | 26 | Send someone else's claim into a token account they do not watch | A claim not signed by the solver pays only their associated token account |
-| 27 | Create a bounty in an admission mode the program does not implement, or use a commit-reveal instruction on one | Creation rejects any non-zero `mode` or `schemes`. `commit`, `reveal`, `claim_*` and the last case of `close_submission` require `mode == 0`; `close_bounty_*` fails for any mode the program does not implement |
+| 27 | Create a bounty in an admission mode the program does not implement, or use an instruction of one mode on a bounty of the other | Creation rejects an unknown `mode`, and a non-zero `scheme` with `mode` 0. `commit`, `reveal`, `claim_*` and the last case of `close_submission` require `mode == 0`, `submit_proof_*` requires `mode == 1`, and `close_bounty_*` fails for any mode the program does not implement |
 | 28 | A winner makes their associated token account unpayable by others: required memos on Token-2022, or a new owner set on an SPL Token account, so that the bounty's accounts stay open | Not a theft: the winner can still claim with their own signature to another account they own, and the refund of unwon prizes is unaffected. Only the rent of the Bounty and the vault stays locked (14.1). An account with required memos cannot receive any payout from this program, signed or not, because the program sends no memo; the SDK checks the destination before sending |
 | 29 | Serve a malicious web app, through a leaked Cloudflare token, a malicious push to a deploying branch or a compromised dependency. It reads a solution during the commit phase and commits it first from another wallet, or reveals it early | The token is limited to editing Workers on one account, and is a secret of a GitHub environment that only the deploying branches can use. The app is deployed only by CI, after every check. Dependencies are pinned in the lockfile. A content security policy limits where the page loads scripts from and what it connects to (8); it does not stop a compromised dependency, which is served as the app's own file. A user who types a solution into a web app trusts that app (14.1) |
 | 30 | A script in the page signs with the devnet demo key, or SOL is sent to its address on another cluster | The app offers the key only when the RPC endpoint's genesis hash is devnet's, and the banner and the wallet menu say to fund it only from the devnet faucet. The app checks each transaction before its own signer uses the key (8), which catches the app's own mistakes and not a script in the origin: that can take the key from IndexedDB and sign directly. The key is non-extractable, so its secret cannot be copied out, but any script running in the app's origin, including a compromised dependency or an extension with page access, can sign with it. The content security policy limits injected scripts (8). A script that runs once can also put a key of its own in the stored key's place, and then controls that address from anywhere; the app cannot tell the two apart. What is at stake is what its address holds, on any cluster (14.1) |
 | 31 | A wallet, or a script posing as one, adds an instruction that spends the SOL of a separate fee payer | The SDK has the wallet sign first and compares what it returns. If anything but the wallet's signature changed, the fee payer does not sign and nothing is sent (7.2). In the Rust SDK a signer cannot change the transaction: its signature is checked against the message that was built, the wallet's before the fee payer is asked (7.3) |
 | 32 | An RPC endpoint lies about the clock or the bounty, so that a client reveals while commits are open. The endpoint commits the solution first and withholds the solver's own transactions | Accepted. The clients trust their endpoint for the clock, the accounts and the statuses (14.1). Where a payout goes does not depend on it: the clients derive the destinations and the program checks them |
+| 33 | Copy a proof from another solver's transaction and send it first from another wallet | The wallet is a public input that the program takes from the signer (15.3), so the copy does not verify. Proofs of one solution that share their randomness would let anyone compute one for a further wallet, so the prover never repeats it across statements (15.12) |
+| 34 | Use a proof made for other givens, such as an easier puzzle | The givens are public inputs that the program takes from the Bounty (15.3). On another bounty with the same givens, only the same wallet can use the proof again, and that wallet does know the solution |
+| 35 | Take several slots with one wallet, by sending a proof twice or a re-randomized copy of it | The winner record, one per wallet and bounty instance (15.10) |
+| 36 | Remove the winner record and win again | `close_winner_record` refuses while the bounty instance of the record exists |
+| 37 | Prove a false statement through a rule missing from the circuit | One adversarial-witness test per rule and board size, and a cross-check with `sudoku-core` (15.13). An audit before mainnet (14.2) |
+| 38 | Forge proofs with the secrets of the setup | Keys from a one-party setup are compiled only into the devnet build and carry a marker that a test looks for (15.6). A build without them accepts no scheme. Before mainnet, a ceremony (14.2) |
+| 39 | Send points that are off the curve, outside the subgroup, at infinity or written in two ways | Each case is refused before the pairing check (15.11, 15.16) |
+| 40 | Create a bounty whose scheme or key accepts anything, and win it back | Verifiers and keys are compiled in, and creation accepts only a scheme this build verifies for the board size (15.2) |
+| 41 | Submit after expiry, after the refund or after the Nth winner | `BountyExpired` and `BountyFull`, checked before anything else about the solver (15.10) |
+| 42 | Close a proof-mode bounty after its Nth winner, re-create it at the same address, and use a leftover winner record | The record holds `bounty_created_slot`. All of it within one slot is possible for a creator who has N winners at hand; the record then keeps its own wallet from winning the second instance, and nothing else changes |
+| 43 | Forge a PLONK proof through a value that a challenge does not cover, the two opening proofs in the last one above all | The list of what each challenge hashes (15.16). Once the scheme is built: every challenge that gnark has compared with gnark's, and a forgery that works when `W` or `W'` is left out |
 
 **Clock.** Deadlines use `Clock.unix_timestamp`, a stake-weighted median of validator vote times, bounded against drift. Treat deadlines as accurate to seconds, not exact. The design assumes this value never decreases from one block to the next (12.7).
 
 **Not defended.** These are stated as limitations in 14.1:
 
-- One person with N wallets can take all N prizes.
+- One person with N wallets can take all N prizes. In proof mode one solution is enough for N proofs, sent at once.
 - A creator who knows the solution can win their own bounty.
 - Solvers can share a solution off-chain during the commit phase.
 - The same puzzle can be posted in two bounties. A reveal in the one that opens first publishes the solution while the other still accepts commits.
@@ -610,7 +643,7 @@ The assumption from the brief: mainnet, real money, every participant acts in th
 - **Saving at the same time.** A save never changes an entry that exists: of several saves of one identity, one creates the entry and the others find it with its records as they are. An update puts a whole entry in place of the old one. The browser store keeps this within one tab, and across tabs when the caller keeps commits apart, as the app does (8, Order). In the file store, saves and updates of all stores of one process run one after another. Between processes it keeps this too, with two limits. Of two updates at the same moment one can be lost (14.1). And on a file system without hard links the entry's file is visible while it is being written, so a file that is not an entry is read again for up to half a second before it is taken for a damaged one. A damaged file is renamed aside, its bytes kept and never deleted, and the entry is created.
 - **Progress.** The send-and-confirm functions take an optional progress callback. For each transaction it reports the signature, each stage (signed, sent, processed, confirmed, finalized) with its slot where it has one, its blockhash and last valid block height, each resend, its expiry, each new signature with its fee, and the error of a failure. It ends with the outcome of the action: landed, failed or unknown. The instruction-level functions report nothing. The web app builds its view of chain activity from these reports and sends no transaction outside these functions (8).
 - **Typed errors.** Program error codes map to named errors.
-- **Mode-aware.** The SDK reads a bounty's `mode` before acting on it. In phase 1 it knows only commit-reveal: it lists only bounties whose `mode` is 0 and refuses to act on any other with a typed error. Each admission method sits behind one internal interface, so adding a mode does not touch the others. Phase 2 adds a `solve` action that picks the admission method from the mode, and a `SolutionProver` interface with one implementation per proof scheme (15.2).
+- **Mode-aware.** The SDK reads a bounty's `mode` before acting on it. It knows commit-reveal and proof mode (7.5). It leaves a bounty of any other mode out of its listings and refuses to act on it with a typed error. An action of one mode on a bounty of the other is refused with the same error before anything is sent. Each admission method sits behind one internal interface, so adding a mode does not touch the others.
 
 ### 7.3 Shape
 
@@ -695,9 +728,10 @@ A Rust binary, `sudoku-bounty`, on the Rust SDK. It has one subcommand per actio
 
 | Subcommand | What it does |
 | --- | --- |
-| `create` | Creates a bounty from a board, a prize per winner, a number of winners and a relative schedule. `--mint` makes it a token bounty; `--id` repeats a create that was interrupted or whose outcome is unknown (7.2) |
+| `create` | Creates a bounty from a board, a prize per winner, a number of winners and a relative schedule. `--scheme` with `--expires-in`, in place of `--commit-for` and `--reveal-for`, makes it a proof-mode bounty (7.5). `--mint` makes it a token bounty; `--id` repeats a create that was interrupted or whose outcome is unknown (7.2) |
 | `commit`, `reveal`, `claim`, `close`, `recover-rent` | The action on one bounty. `commit --replace` names the commitment to replace, in hex as `status` prints it. `reveal` waits for reveals to open unless `--no-wait` is given, claims in the same transaction when the prize can be paid at once (5.4) unless `--no-claim` is given, and takes the solution when none is stored. `claim --solver` pays another winner |
 | `status`, `list` | The state of one bounty, with the winners not paid yet, and with the solver's side when a solver or a key file is given; the bounties, by phase, by creator and by solver |
+| `solve` | Solves one bounty (7.5): in proof mode it proves, submits and is paid; in commit-reveal it is `commit` |
 | `prune` | Deletes stored solutions that are no longer needed (8, Stored solutions) |
 | `e2e` | The whole scenario, below |
 
@@ -725,30 +759,75 @@ Each step reads the chain at or after the slot in which the steps before it land
 
 When a step fails, `e2e` stops, still prints the signatures so far, and gives the commands that finish the run: the subcommands that are left, and a transfer with the Solana CLI for the SOL in the solver wallets. After a create whose outcome is unknown the first of them is `status`, since the others need the bounty. The lines between the commands are comments that hold no character a shell acts on, so that the block can be pasted into a shell that does not know comments. If someone else's commit takes a place before a solver's, the prizes and the close wait for the reveal deadline; `e2e` then stops after the reveals and says from when to go on.
 
-It is run once each for SOL, SPL Token and Token-2022, and takes a few minutes per asset. What a run costs is the fees and, for a token, the rent of the test mint and of the creator's and the solvers' token accounts. The transactions that are not the SDK's (steps 2, 3 and 8) are signed once, resent unchanged until they land or can no longer land (7.2, Resending), and are not signed again.
+With `--scheme` it runs the scenario of proof mode instead: steps 1 to 3, then a bounty of that scheme with N = 2 and the shortest expiry, `solve` from both wallets at the same time, the close, the recovery of both winner records, and steps 7 to 9. Nothing in it waits for a deadline. A wallet that loses its slot to a stranger ends the run as a failed step.
+
+It is run once each for SOL, SPL Token and Token-2022 in both modes, and takes a few minutes per asset in commit-reveal. What a run costs is the fees and, for a token, the rent of the test mint and of the creator's and the solvers' token accounts. The transactions that are not the SDK's (steps 2, 3 and 8) are signed once, resent unchanged until they land or can no longer land (7.2, Resending), and are not signed again.
+
+### 7.5 Proof mode in the SDKs
+
+What 7.2 says holds in proof mode as well, with the additions here. Both SDKs have the same actions, under the same names but for the language's own style.
+
+**Creating.** The schedule of a proof-mode bounty names its scheme and its expiry, and that form of the schedule is what makes the bounty a proof-mode one: `schedule: { scheme: 1, expiresIn: hours(2) }`, or `expiresAt` for a fixed time. `expiresIn` is at least `MIN_PROOF_WINDOW` plus 30 seconds to land. A signed create is no longer resent once the clock is less than `MIN_PROOF_WINDOW` before the expiry. Each SDK holds a table of the schemes it knows: id, name, board sizes, and whether the keys come from a one-party setup. A scheme that is not in the table, or not for the board size, is refused before anything is sent. Whether the deployed program accepts it is the program's answer, `UnsupportedScheme`.
+
+**`solve`** takes a bounty and a solution, and reads the mode:
+
+- In commit-reveal it is `commit`, and the caller goes on with `reveal`. The result says which of the two it was.
+- In proof mode it proves, submits and is paid, in one call:
+  1. It reads the clock, the Bounty and the caller's winner record in one request. Before proving, it refuses, in this order, a wallet that has won this instance, a bounty that has expired or is full, a solution that is wrong (5.5), and a scheme without a registered prover for the board size, each with a typed error. The win comes first because a caller whose earlier call ended with an unknown outcome learns here that it was paid, also when that win took the last slot or the bounty has expired since. When no Bounty exists at the address but the wallet's winner record does, the answer is that the wallet has won a bounty at this address. For a token bounty it also checks the solver's token account as a claim does.
+  2. It proves. The progress callback reports when proving starts, and when it ends with the time it took and the size of the proof. An abort ends the call at once. No transaction exists yet, so nothing is unknown.
+  3. It sends `submit_proof_*`, with the creation of the solver's associated token account when it is missing. The proof is bound to the wallet, not to the transaction, so every version carries the same one. Like a reveal, it is signed again until the deadline, here the expiry.
+  4. Before each signature after the first it reads the Bounty and the winner record again. If the wallet has won this instance, an earlier version has landed: nothing more is sent, and the call succeeds. If the last slot went to someone else, or the bounty is gone, the call ends with a typed error. After a failure with `AlreadyWon` or `BountyFull` it reads the record in the same way: the program looks for a full bounty first, so a win of this wallet that took the last slot shows as `BountyFull`. A call that succeeds because of a win it did not land itself says so and names no signature for it. The versions it signed are in the progress reports, and what they cost in fees is not known to the call. A read that keeps failing ends the call after two minutes.
+- The result carries the prize, the scheme, the proving time and the proof's size, and what every action's result carries.
+- The compute limit is the measured cost for the proof system, the board size and the token (5.8), plus the address searches, plus 10%. The fee follows 7.2 as for a reveal.
+- The SDK keeps no reference to the solution after the call, and never stores, sends or reports it. A prover that is kept for the next proof does not wipe its WebAssembly memory, so copies can stay there until they are overwritten or the page closes; only code of the same page can read them. A proof cannot be stopped halfway in Node or in Rust: after an abort the prover runs on with its copy of the solution until it is done, and its proof is dropped.
+
+**Provers.** A prover turns a statement into the bytes of a proof:
+
+```ts
+interface SolutionProver {
+  readonly scheme: number;
+  supports(boxSide: 2 | 3 | 4): boolean;
+  prove(input: {
+    boxSide: 2 | 3 | 4; givens: Uint8Array; solution: Uint8Array; wallet: Address; signal?: AbortSignal;
+  }): Promise<Uint8Array>;
+}
+```
+
+- `@sudoku-bounty/sdk/provers/gnark` is the prover of the second scheme (15.14), and the package `@sudoku-bounty/prover-circom` that of the third (15.15), in the same form. What is said below of the module and the randomness is about the first; theirs is in those sections.
+- The caller registers the provers it wants: `sudokuBounty({ provers: [arkworksGroth16()] })`, or `.prover(...)` on the Rust builder. Without one, everything but proving works.
+- A prover comes from its own entry point, `@sudoku-bounty/sdk/provers/arkworks`, so that an app that does not use it does not ship it. In Rust it is behind a crate feature, `arkworks`. The Rust prover blocks its thread like every other call.
+- The TypeScript prover is the circuit crate compiled to WebAssembly, committed with its loader and built by `pnpm build:prover`. In a browser it runs in a worker, because a 16x16 proof takes seconds (15.12), and an abort ends the worker. In Node it runs in the calling thread. The module and the key of a board size are fetched on first use and kept.
+- It refuses a proving key whose SHA-256 is not the one it carries for the scheme and board size.
+- Its 32 bytes of randomness come from `crypto.getRandomValues`, in Rust from the operating system, fresh for each proof.
+
+**Status.** The status of a proof-mode bounty has the phase `open` until the expiry or the last slot, then `settlement` while prizes can be returned, and `closed` once all N are won. It carries the scheme and the expiry. Its commit deadline is 0, and it has no commits and no list of sequence numbers. The solver's side carries the winner record. Its next action is `solve` while the bounty is open and the wallet has not won.
+
+**Winner records.** `listWinnerRecords` finds them by bounty, which gives the winners, or by solver, which gives the records whose rent can be recovered: those whose bounty instance no longer exists. `recoverRent` closes the caller's Submission on a bounty, or its winner record once the bounty is closed. It says which it was, and refuses a record that the program would still keep (15.10). When the address holds one of each, from two bounties of different modes, a call closes the Submission and the next one the record.
+
+**Listings.** `listBounties` lists both modes, and filters by mode. By solver it finds the bounties on which the wallet has a Submission or a winner record. A client without a prover for a bounty's scheme lists it all the same.
 
 ## 8. Web app
 
-- **Stack.** TypeScript and React, built with TanStack Start on Vite. Pages are rendered on the server for the first paint and hydrated in the browser. Routes and heavy parts are split into chunks that load on first use, and are fetched ahead while the browser is idle or when the pointer or focus reaches the control that needs them. Phase 2 prover modules and their keys are the exception: because of their size they are fetched only when the solver selects the bounty's scheme in the "Prove with" menu, never while idle and never on hover or focus (15.2). The app talks to the chain through one interface, `ChainGateway`. On devnet an adapter over the TypeScript SDK implements it; the simulation below is its other implementation.
+- **Stack.** TypeScript and React, built with TanStack Start on Vite. Pages are rendered on the server for the first paint and hydrated in the browser. Routes and heavy parts are split into chunks that load on first use, and are fetched ahead while the browser is idle or when the pointer or focus reaches the control that needs them. Prover modules and their keys are the exception: because of their size they are fetched only when the solver starts a proof, never while idle and never on hover or focus (15.2). The app talks to the chain through one interface, `ChainGateway`. On devnet an adapter over the TypeScript SDK implements it; the simulation below is its other implementation.
 - **Wallet.** Wallet Standard discovery and signing through `@solana/kit-plugin-wallet`. A wallet remembered from an earlier visit is shown as disconnected, and nothing is read or shown for it, until the user reconnects it. The app also offers a demo key, on the simulation and on devnet only. On the simulation it is an identity in the simulated world (below). On devnet it is an Ed25519 key that the app generates in the browser with WebCrypto as non-extractable and keeps in IndexedDB. No script, the app's own included, can read its secret, but any script running in the app's origin can sign with it while a page is open. The app treats the endpoint as devnet, for every read and action on devnet, the demo key, the no-SOL banner, the wallet menu's devnet block and the account button's devnet balance, only when its genesis hash is devnet's, `EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG`; otherwise it offers none of them and says why. It generates one only when none is stored, and never replaces a stored key; when IndexedDB is refused or the browser's WebCrypto has no Ed25519, it offers none. The app signs with it only transactions its own send functions build for this program (7.2), and never signs a message with it. Before each signature it checks the transaction itself: an action of the app is running for this key, the key is the fee payer, no address lookup table is used, and every instruction is one of this program's, one of the compute-budget program's, or the creation of an associated token account. Anything else is refused. Clearing the site's data, or the browser removing it, loses the key and what its address holds. On devnet the wallet menu shows at any balance the address of the connected wallet or of the devnet demo key, its SOL balance, and the no-SOL warning's threshold as what a commit needs, from the same reads as that warning (Warnings the app shows, below), with a button that copies the full address, that warning's faucet link, and a line to fund the address only from the devnet faucet. The header's account button opens the wallet menu and, once an account is chosen, shows a status dot and the short address, its first and last four characters; on narrow screens the same button is in the menu, at full width. On devnet, once the endpoint's genesis hash is confirmed as devnet's, and while a wallet is connected or the devnet demo key is in use, the button also shows that SOL balance beside the short address, from the same reads and with no read of its own, cut, never rounded, to at most 4 decimal places, trailing zeros dropped, in SOL. It shows a placeholder from each time the account is connected, made or changed, or devnet is selected, until a read for that account then succeeds. The balance and the dot take the no-SOL banner's warning colour only while the no-SOL warning shows for that account. When devnet is selected, until the endpoint's genesis hash is confirmed, and when it is not devnet's, the button shows the address alone. On the simulation, once this tab has loaded the simulated world, the button shows the account's simulated SOL balance beside the short address, cut, never rounded, to at most 4 decimal places, trailing zeros dropped, in SOL, with no warning colour. The button never loads or creates the world itself; a screen that shows chain data, or the wallet menu, does. Until then it shows the address alone, even when another tab or an earlier visit has saved a world. From then, and from each time the account is chosen or changed, it shows a placeholder until a read for that account succeeds. After a simulated operation finishes, the simulated clock moves or another tab changes the world, it reads the balance again; events close together may share one read, and a failed read changes nothing until a read succeeds. In the header the button has a minimum width, the width it has with no account and the one the server renders; above it, the button grows to fit its content, and no part of it is truncated to fit.
 - **Hosting.** A Cloudflare Worker on a `workers.dev` subdomain, deployed only by CI, once every check passes (10).
 - **Network.** The chain is devnet, through the public RPC endpoint unless another is configured at build time. A network switch offers devnet and the simulation described below, in that order; both run the whole of phase 1. A first visit opens devnet, on the server and in the browser alike, and the network a visitor chose, either one, is remembered in this browser.
-- **After a deploy.** A page opened before a deploy can ask for a file that is no longer served. It then reloads once by itself, unless a board holds digits that would be lost, an action of the user is running, whose resends a reload would stop, or this page has kept a solution or the record of a create in its memory only (Stored solutions, One deposit per create). In these cases, when it reloaded less than 30 seconds ago, and when the browser refuses session storage, where the time of the last reload is kept, the screen says that a newer version is out and offers the reload.
+- **After a deploy.** A page opened before a deploy can ask for a file that is no longer served. It then reloads once by itself, unless a board holds digits that would be lost, an action of the user is running, whose resends a reload would stop, or this page has kept a solution or the record of a create in its memory only (Stored solutions, One deposit per create). In these cases, when it reloaded less than 30 seconds ago, and when the browser refuses session storage, where the time of the last reload is kept, the screen says that a newer version is out and offers the reload. The same holds when a prover's files cannot be loaded, and the screen then also says that the reload clears the digits.
 
 **What runs where.** There is still no backend in the sense of 4: the Worker renders pages and serves files, and holds no state.
 
 | Part | Where | Why |
 | --- | --- | --- |
 | Rendering each page's HTML, serving static files | Worker | Fast first paint. Chain data is not rendered on the server: the page shows placeholders until the browser has read it |
-| Reading the chain, building and sending transactions | Browser, through the TypeScript SDK. The app itself reads only the balance, the clock, the genesis hash and the rent-exempt minimum, through Solana Kit's RPC client | No server sits between the user and the program |
+| Reading the chain, building and sending transactions | Browser, through the TypeScript SDK. The app itself reads only the balance, the clock, the genesis hash, the rent-exempt minimum and, for the compute a proof used, its landed transaction, through Solana Kit's RPC client | No server sits between the user and the program |
 | Signing | Browser wallet, or the devnet demo key. On the simulation nothing is signed | Wallet keys never leave the wallet. The devnet demo key's secret cannot be read out of the browser |
 | The solution, its commitment, and the stored solution between commit and reveal (7.2, 8) | Browser | A server that saw the solution could claim the prize |
 | Board checks before sending, puzzle generation and solving | Browser | On devnet the SDK's port of 5.5 and its commitment decide what is sent. The app has its own port of both, for the simulation and for pointing at cells on the board; tests hold the two to the same answers |
-| Proving, in phase 2 | Browser | No server sees the solution (15.1) |
+| Proving | Browser, in a worker of its own (7.5) | No server sees the solution (15.1) |
 
 The Worker holds no Solana key and signs nothing. It exposes no server functions and no API routes, only pages and files. No solution, witness, proof, commitment or stored solution is ever put in a URL, a cookie or a request to it. Every page carries a content security policy: scripts only from the app's origin, inline scripts only with a per-response nonce, connections only to the app's origin and the configured RPC endpoint, no framing. If an RPC provider that needs a private API key is chosen (13.8), a read-only proxy route in the same Worker is where that key would live. It is not built. If it is, sections 6 and 8 are revised first, because the Worker would then sit in the path of the listings and of the chain's clock (6, row 3).
 
-**The simulation.** The app also runs against a simulation of the program inside the browser. It lets a visitor try every step without a wallet or SOL, move the clock past the deadlines, and see the proof-mode preview below. The simulation never touches a network, and every screen marks it as simulated.
+**The simulation.** The app also runs against a simulation of the program inside the browser. It lets a visitor try every step without a wallet or SOL, move the clock past the deadlines, and see proof mode with the schemes that are not built yet (Proof mode, below). The simulation never touches a network, and every screen marks it as simulated.
 
 - It evaluates the checks of 5.3 that depend on the instruction's arguments, the accounts' state, the clock and balances, in their order, with the errors of 5.7 and the timing of 5.4.
 - The account checks (signer, owner, writable, PDA, program ids, distinct accounts) cannot fail from the app's own inputs. They are shown as not simulated.
@@ -757,7 +836,7 @@ The Worker holds no Solana key and signs nothing. It exposes no server functions
 - Simulated creators and solvers act now and then, through the same actions as the user, the user's bounties included, so that lists and races are not empty. One tab runs them, and a control in the view of on-chain activity (Showing what happens on-chain, below) can turn them off.
 - It stays as a demo mode beside devnet (13.18).
 
-**Devnet.** When devnet is selected, the app reads and acts on the deployed program through the SDK (7), at the SDK's program address. Every screen marks it as devnet, where SOL and tokens have no value. The proof-mode controls, the clock controls and the simulated creators and solvers are not offered.
+**Devnet.** When devnet is selected, the app reads and acts on the deployed program through the SDK (7), at the SDK's program address. Every screen marks it as devnet, where SOL and tokens have no value. The clock controls and the simulated creators and solvers are not offered.
 
 - **Genesis hash.** Nothing is read from the program and nothing is signed or sent until the endpoint's genesis hash is confirmed as devnet's (Wallet, above). When it is another cluster's or cannot be read, every list, page and action says so.
 - **Who acts.** The chosen account is the SDK's `identity` and `payer`. An action uses the account it was started with, also when another is chosen while it runs. A wallet that can only sign and send by itself is refused with the reason (7.3).
@@ -773,15 +852,25 @@ The Worker holds no Solana key and signs nothing. It exposes no server functions
 
 **Showing what happens on-chain.** Each action is shown while it runs: the transactions it sends, each one's stage (signed, sent, processed, confirmed, finalized), slot and resends, and the checks of 5.3 that each instruction makes. A narrator describes every step in plain words. On a real network the stages come from the SDK's progress reports (7.2), and the checks are shown from the result: all of them, marked as inferred from success, for a transaction that landed; for a failed one, the check or checks its error code (5.7) maps to, or the raw error when it maps to none.
 
-**Proof-mode preview in phase 1.** The creator form shows the admission mode switch and the choice of one scheme (15.2), as one group of radio buttons set out under a heading per proof system, so that exactly one scheme is chosen, and the solver page shows the "Prove with" menu with the bounty's scheme. In phase 1 they act only on the simulation, through stub provers. Nothing is sent to devnet in proof mode until phase 2 builds it. The preview is not phase 2 code (15), and follows the revision of section 15 in M12. Until then it assumes, provisionally:
+**Proof mode.** Both networks offer it. On devnet it runs through the SDK (7.5) with real provers and the program's own verifier; on the simulation through stub provers.
 
-- The simulation's creation accepts what the program refuses in phase 1 (5.3): `mode = 1` with `schemes` naming exactly one known scheme that supports the board size. With `mode = 1` it refuses any other `schemes`, with `UnsupportedMode` until M12 assigns an error. A simulated world saved before 2026-12-28 may hold a preview bounty with several schemes; its "Prove with" menu shows each of them. Its listing shows those bounties, marked as previews, where the SDK leaves them out (7.2).
-- The scheme ids, and their bits in `schemes`, are a table in the app, not in the program, until M12 fixes them.
-- A proof-mode bounty has one deadline, after which the creator takes back unwon prizes (13.16).
-- One winner record per wallet and bounty instance (15.2). The checks of `submit_proof_*` run in an illustrative order, the one sketched in [plan.md](plan.md), section 2.3.
-- A STARK proof is uploaded in chunks of about 1,000 bytes to a buffer account bound to the signer, because it is larger than one transaction allows (1,232 bytes). The preview then verifies it over several transactions, assuming that verification needs more compute than one transaction allows (1.4 million units). The stub verifier counts about 9.4 million compute units in all, the target of Mosaic's unfinished FRI-STARK verifier (15.7), which is neither a Plonky3 figure nor one for this statement. It works in steps of at most 1.2 million each, leaving room for the rest of each transaction: 8 steps. Two STARK verifiers of other statements fit one transaction after their upload (15.4). The cost of a sudoku-sized proof is not measured. A Groth16 or PLONK proof is assumed to travel in the one transaction that verifies it and pays; for PLONK this is not checked (15.8). The STARK path is designed only if step 3 of 15.4 starts, so the preview only illustrates it (15.2, 15.7).
+- **Creating.** The form has the switch for the admission mode and, in proof mode, one expiry in place of the two deadlines, and the choice of one scheme: one group of radio buttons under a heading per proof system, so that exactly one is chosen. On devnet it offers the schemes for which the SDK knows the board size and the app has a prover: ids 1 to 3. The simulation also offers the schemes of 15.5 that are not built, each marked as a preview.
+- **A one-party setup.** Where a scheme's keys come from one (15.6), the form beside the choice and the bounty's page say in plain words that whoever made the keys could forge a proof and take the prizes, so that the scheme is for devnet only.
+- **A program without the scheme.** When the deployed program refuses a creation with `UnsupportedScheme` or `UnsupportedMode`, the app says that the program on this network does not accept this kind of bounty yet, and that nothing was deposited.
+- **Solving.** The solver's page shows the "Prove with" menu with the bounty's scheme. The board is checked before proving starts (5.5). While the proof is made, the page shows that it runs in this browser, the time so far beside the time measured for this board size, and a button that cancels it; cancelling sends nothing. Leaving the page or choosing another account cancels it too, but only until the proof is made: from then on the transaction is sent, and signed again when needed, like that of any other action (Who acts). When the action ends, the page shows the proving time and the proof's size, and once the transaction is read, the compute it used. There is no commit, reveal or claim, and no countdown to one.
+- **The solution is not stored.** A proof can be made again until the expiry, so the app keeps no copy beyond the board on the page.
+- **Winners.** A bounty's page lists the wallets that won it, from their winner records. A wallet that has won sees that it was paid, and is not offered another proof.
+- **The solver's list** holds the bounties on which the account has a winner record. Once such a bounty is closed, its record's rent can be recovered there.
+- **A scheme without a prover in this app** is shown with its id. Its bounty can be read, and closed by its creator, and the page says that it cannot be solved here.
+- **Figures.** The app shows for a scheme what is measured (15.4, 15.12, `docs/compute.md`), marked as measured and on what, and otherwise the estimates of 15.4 and 15.7, marked as estimates. Where the spec gives none, it shows a placeholder marked as such.
+- **Content security policy.** Only the policy of the files under `/assets/`, which is the one that workers run under, allows WebAssembly and connections to the app's own origin. The policy of the pages allows no WebAssembly.
 
-The stubs show the figures of 15.4 and 15.7 as estimates, not measurements. For the STARK, the compute shown is the 9.4 million of 15.7, the target of an unfinished verifier on another route. Beside it are named the two examples of 15.4 that verify in one transaction after a multi-transaction upload, as verifiers of other statements. Where the spec gives none, such as proving time in a browser, they show a placeholder marked as such.
+The simulation follows the program: the ids of 15.2, one `scheme` per bounty, the checks of creation, `submit_proof_*` and `close_winner_record` in the order of 15.10, and their errors. It differs in these points:
+
+- The schemes that are not built have ids of the simulation's own, from 65,001, which the program will not use.
+- Its stub provers wait and return random bytes that carry a tag of the statement, and its verifier checks the tag. Its check order ends where the program's verifier begins.
+- A STARK proof is uploaded in chunks of about 1,000 bytes to a buffer account bound to the signer, because it is larger than one transaction allows (1,232 bytes). The preview then verifies it over several transactions, assuming that verification needs more compute than one transaction allows (1.4 million units). The stub verifier counts about 9.4 million compute units in all, the target of Mosaic's unfinished FRI-STARK verifier (15.7), which is neither a Plonky3 figure nor one for this statement. It works in steps of at most 1.2 million each, leaving room for the rest of each transaction: 8 steps. Two STARK verifiers of other statements fit one transaction after their upload (15.4), and are named beside that figure as verifiers of other statements. The cost of a sudoku-sized proof is not measured. A PLONK proof is assumed to travel in the one transaction that verifies it and pays, which is not checked (15.8). The STARK path is designed only if step 3 of 15.4 starts, so the preview only illustrates it (15.2, 15.7).
+- A world saved by a version of the app from before this section is replaced by a new one.
 
 **Under the hood.** For each of the three proof systems of 15.4, the app shows what the prover and the verifier do, stage by stage. Every stage has its own animated drawing, in SVG drawn by the app. Beside it, a few short sentences of plain words, six at most, say what the drawing shows and what the stage does. They are written for a reader who sees the stage for the first time and knows little about zero-knowledge proofs: the stage keeps its usual name as its title, and a term of the field is explained in everyday words where the proof system's stages first use it, counted in the order of the stages across their words, notes, labels and hints, so a reader who jumps ahead may meet a term that an earlier stage explained. Where this section or section 9 asks the words to name a check or a part, they keep that name. The stage's notes and labels are written in the same plain language, and each label still opens with its mark: "toy parameters", "drawn, not computed", "simplified constraints", "stub", "fixed seed", a spec estimate with its section, or "placeholder". The plain words keep every mark and qualifier that the stage or this specification attaches to what it shows, and claim nothing about the program, its figures, its stubs or how a proof system is used here that this specification does not. The drawing is never replaced by text alone. Each drawing has a text equivalent for screen readers. In every stage's drawing, the parts that hold a value or stand for a step respond to the pointer: pointing at one, or tapping it on a touch screen, brings it forward with the parts linked to it, such as a value and the cells it comes from, or a leaf and its path to the root, fades the rest, and shows a hint with the part's name and, in one or two short sentences in the same plain language, what it holds or does. Only a part already drawn responds, and pointing at one does not pause the run. A hint adds no value or figure the stage does not show, and a value or figure in it carries the same mark as in the stage: computed with toy parameters, drawn, not computed, a spec estimate or a placeholder. A hint does not cover its part and stays while the pointer is on its part or on the hint. Pointing away from every part, leaving the drawing, a second tap on the part, a tap outside its parts, Escape, a change of stage, or the drawing starting again from its beginning clears the highlight. Hints are an aid for the pointer and add nothing the drawing's text equivalent does not say: the text equivalent names each part that has a hint and gives what its hint says. Each drawing is one image to assistive technology, so hints are hidden from screen readers, and its parts are not controls: the keyboard does not reach them. With reduced motion the highlight changes without transition. The stages are:
 
@@ -803,9 +892,10 @@ The stubs show the figures of 15.4 and 15.7 as estimates, not measurements. For 
 
 In a live run, the solver page's proof run from the "Prove with" menu and the How it works page (`/how`), which runs on its own simulated world, show these stages as the run progresses:
 
-- In a live run the stages are drawn, not computed. The view says that the stub prover and verifier perform none of them, and that the shares below are placeholders.
-- The stub's loading and witness stages drive the first prover stage. Its proving stage is divided among the other prover stages in fixed placeholder shares. Its serialising stage drives the proof's stage.
-- For an inline proof, the verifier's stages play once the transaction is sent, at a pace a person can follow, and the verdict waits for the transaction's result. The view says that on-chain they all happen inside that one transaction. When the result names a check made before the verifier (plan.md 2.3, checks 1 to 4), the verifier's stages are marked as not reached.
+- In a live run the stages are drawn, not computed. On the simulation the view says that the stub prover and verifier perform none of them, and that the shares below are placeholders. On devnet it says that the proof is really made in this browser and checked by the program, and that the drawings illustrate the stages without showing its values.
+- On devnet the prover reports only its start and its end (7.5). The prover stages follow placeholder shares of the time measured for the board size, marked as such, and the last of them ends when the proof is there.
+- On the simulation, the stub's loading and witness stages drive the first prover stage. Its proving stage is divided among the other prover stages in fixed placeholder shares. Its serialising stage drives the proof's stage.
+- For an inline proof, the verifier's stages play once the transaction is sent, at a pace a person can follow, and the verdict waits for the transaction's result. The view says that on-chain they all happen inside that one transaction. When the result names a check made before the verifier (plan.md 2.3, checks 1 to 7), the verifier's stages are marked as not reached.
 - For a STARK, the upload and each verification step follow their transactions.
 - When a run ends and it is not known whether a transaction it signed landed (`OutcomeUnknown`, 7.2), also when no send was reported for it, the verdict says so, and shows the run neither as accepted nor as a failure. When the transaction that records the winner and pays was signed, the verdict says that it is not known whether the winner was recorded and paid, which happen together. When it was never signed, the verdict says that neither happened. A signed transaction that the app cannot name, as when no send was reported for it, counts as the one that pays, so that a solver who may have been paid is never told otherwise. A stage that happens partly or wholly in the transaction in question is marked as not known, for an inline proof every stage of the verifier, and a stage whose transactions were all never signed as not reached. When the app cannot name the transaction in question, it can belong to any on-chain stage that is not done, so each of them is marked as not known. Other stages keep their state. The simulation never ends a run this way.
 - Once the run ends, its stages can be stepped through again, with the controls and shortcuts of the Proof lab (below), in the same bar, which stays in view as in the lab. From the start of the run, the bar shows a line that the run is in progress and can be stepped through once it ends or, for an inline proof, that it waits for the transaction's result. The view's name, or the current stage while the bar is held under the header, stays at the left of the bar beside that line. The controls replace that line when the run ends, and the bar is at least one row of controls tall, so the stages do not move. The shortcuts act only while focus is in the view, its bar included, because the board on the same page takes the same keys; a click or tap in the view outside a control puts focus on the view.
@@ -822,13 +912,13 @@ In a live run, the solver page's proof run from the "Prove with" menu and the Ho
 - A shortcut takes the key alone: with Ctrl, Alt, Meta or Shift held, during text composition, or when Space, Home or R repeats from being held down, the key keeps its usual action. R is matched by its character or, on other keyboard layouts, by its physical key, as on the board. The key is also left to the focused element when it is a text field, the board, a button or link (Space), or a radio group such as the speed, the proof system or the variation (the arrows, Home and Space). No shortcut acts while a menu, dialog or sheet is open.
 - Two variations show a failure. A wrong solution has no valid witness, so no valid proof can exist: the prover stops at the first constraint it breaks, in the witness (Groth16), the gate table (PLONK) or the trace (STARK). A proof made for one wallet and sent from another fails, because the public inputs differ: at the pairing check (Groth16, PLONK) or at the out-of-domain check (STARK).
 - Where the lab computes a value, it uses toy parameters and says so. The Merkle tree hashes the rows of the extended trace with SHA-256, and its hiding randomness comes from a fixed seed, which the page states. FRI folds over a small prime field, with challenges drawn from a hash of the transcript. A real Plonky3 configuration chooses its own field and hash. Elliptic-curve points and pairings are drawn, not computed, and say so.
-- Nothing in the lab is phase 2 code (15). Every size, time and compute figure in it is a spec estimate or a placeholder marked as such.
+- Nothing in the lab proves or verifies anything (15). Every size, time and compute figure in it is marked as a measurement, a spec estimate or a placeholder.
 
 With reduced motion, the stages change without movement: whatever brings a stage on screen shows it whole at once. A jump pauses the run and shows the chosen stage whole, without a loop. The stage control and R are not offered, and each stage can still be stepped through or jumped to.
 
 **Board input.** A board is filled with the keyboard, the mouse or touch, the same way when a creator enters a puzzle and when a solver enters a solution. The creator form can generate a puzzle whose givens pass 5.5 and have exactly one solution; for 16x16 it says when uniqueness was not proved. The solver page can fill in a solution found by a solver in the browser, and says so when the puzzle has none or the solver gives up after 10 seconds. Both work on the simulation and on devnet, so that the chain actions can be tested without typing a board each time. They add nothing the program does not already allow (14.1).
 
-**Where the data comes from.** On devnet the app lists accounts with `getProgramAccounts`, filtered by account size, discriminator and the `mode` byte, plus the creator or solver address for the "mine" views. The mode filter keeps a phase 1 client from showing a bounty it cannot handle. The simulation's listing is the one exception, for the proof-mode preview above. Phase is computed from the deadlines and the chain's clock. This needs no infrastructure and is enough for devnet. It does not scale (12.6).
+**Where the data comes from.** On devnet the app lists accounts with `getProgramAccounts`, filtered by account size, discriminator and the `mode` byte, plus the creator or solver address for the "mine" views. A bounty of a mode the SDK does not know is left out. Winner records are listed the same way, by bounty and by solver. Phase is computed from the deadlines and the chain's clock. This needs no infrastructure and is enough for devnet. It does not scale (12.6).
 
 **Creator mode.**
 
@@ -868,23 +958,30 @@ With reduced motion, the stages change without movement: whatever brings a stage
 | Unit | `cargo test`, property tests | `sudoku-core`: valid boards pass, any single-cell change fails, malformed givens fail |
 | Instruction | Mollusk | Each instruction alone: the success path, and one test per check that makes it fail |
 | Flow | LiteSVM | Whole lifecycles with real SPL Token, Token-2022 and Associated Token Account programs; clock moved across deadlines |
-| Attack | LiteSVM | Every row of the threat model except 29, 30 and 32, and 31, which the SDK tests cover |
+| Attack | LiteSVM | Every row of the threat model except 29, 30, 32 and 38, and 31, which the SDK tests cover |
+| Circuit and verifier | `cargo test`, Mollusk, LiteSVM | The levels of 15.13 |
 | Compute | Mollusk bencher | Compute units per instruction and board size, with the variants of 5.8, committed as a report |
 | SDK | LiteSVM through the Kit plugin, and the Rust crate; for landing, a fake transport that drops, delays and lands transactions and reports block heights and statuses | Each SDK action end to end; both SDKs produce the same commitment for shared vectors. Landing: no new signature while the old transaction can still land, while a status exists or while a status query fails; a higher fee after expiry, within the cap; the limit of three signatures; an unknown outcome; a wallet that changes the blockhash or can only sign and send. Committing: a repeated solution sends nothing and is stored, a different one is refused unless replacing is asked for, and refused when the commitment named for replacing is not the one held, also when an earlier commit lands while the call waits, a Submission of an earlier bounty instance does not count, a pending commit blocks another, also after a restart. The reveal gate, the reveal sent alone when its claim fails, and the schedule limits of 7.2. Reads: repeated with growing pauses, until the deadline for a commit and a reveal and for two minutes otherwise, and not after a malformed request; a lagging node's answer is never used, for a repeated commit, a repeated reveal or a simulation; a list for a solver with no Submission is empty at once, on a transport that gives an empty read the slot 0. A blockhash the node does not know, a transaction already processed, a limit that is too low. Compute limits with a full winners list and with Token-2022, with and without every allowed extension. A fee payer never acts, and does not sign what the wallet changed. A stored solution is not deleted on separate reads or on an answer older than its `created_slot`. A failed commit keeps its entry and removes its own records, also when the same solution was committed through another client and that commit is pending or has landed. Several saves of one entry at once, also while the first is still writing, and in the TypeScript SDK without hard links; a later save keeps the entry's records; updates at once in one process lose no record; a damaged file is renamed aside and the entry created. A stored solution that does not give its commitment is not revealed, and one kept in memory is found when the configured store cannot be read. A reveal started before its Bounty is finalized waits for it, or fails with `RevealNotOpen` when told not to wait. `recoverRent` refuses a Submission that can still win, also at the instruction level. The modes of the store's directories and files, and a link placed under a temporary name. Expiry noticed by the slots of answers, under rate limits, slow answers and late timers. A request without an answer: the 30 seconds, an abort, a send that counts as sent while resends go on, and a failed simulation that arrives after a resend: no second version is signed while the first can land. Running out of compute under both of its names, over RPC and LiteSVM, in the reveal and after it. A missing Submission with and without a record of a landed commit, and from a lagging node; the Submission read again after a failed reveal. An unknown create carries the address and the `id`, and the same `id` funds no second bounty. The wallet signs alone before a separate fee payer that pays for a token account; a claim for another solver without a fee payer. In the Rust SDK, in place of the wallets that change a transaction or can only sign and send: a signature that does not fit the message, from the wallet and from a separate fee payer. Also in the Rust SDK: a request whose thread ends without an answer; one client used from two threads; the text of the TypeScript file store, read and written; the finalization handle; and that `Debug` shows no solution. Its RPC transport against a local HTTP server: the requests it sends, a rate limit with and without the pause asked for, a refused request, a node that is behind, a failed simulation, and a list of more than 100 accounts |
-| App | Vitest, Testing Library | The app's port of 5.5 and of the commitment; the simulation against the checks of 5.3, the timing of 5.4 and the errors of 5.7; puzzle generation and the uniqueness it reports; board input by keyboard and pointer; that the Worker serves no server function or API route, that no request to it carries a solution, and the security headers of every page and of the static files; the creator's solvability check and its confirmation; that an identical repeat commit on the same bounty instance sends no transaction and stores the solution, and that one on a re-created bounty does; that a cancelled repeat-commit warning sends nothing; that no second commit is sent while one is pending; that a commit never overwrites another commitment's stored solution and that the reveal uses the entry the Submission holds; each deletion condition for stored solutions, and that none deletes an entry whose Submission still holds it in state `Committed` before `reveal_deadline`; that on the simulation a failed commit removes its entry only when known to have had no effect, and keeps an earlier entry with the same identity; that a transaction landed in one tab survives a save in another, and that two tabs never hand out one sequence number; the memory-only and mismatch warnings; that a commit asks first when the solution can be kept in memory only, and that a reveal does not wait behind that question, nor the question outlive the commit phase; that a board with one more or one fewer filled cell counts as the same board, and another board does not; that a page does not reload itself while an action runs, nor when it keeps a solution or a create's record in its memory only; devnet, through the SDK against the real program on LiteSVM and against a transport that fails, delays and limits the rate: create, commit, reveal with its claim, a claim for another solver, close and recover rent, for SOL and a token, from the screens' own actions; each rule of Devnet in 8, among them that nothing is read from the program or signed before the genesis hash is devnet's, that an unknown outcome is never shown as a failure, that a second create after an unknown one cannot make a second deposit, also after a reload after a create in between that the user cancelled in the wallet or that failed before it was sent, and after a refresh in this or another tab that showed the bounty, that a create started while another runs is refused, that a first visit opens devnet and hydrates without a mismatch, that a confirmation to replace a commit does not cover another commitment, and that a mint outside the app's list is never shown by its own name; that its full address is on the bounty's page and in the warning; that the create form shows the warnings about a mint; that each kind of SDK error and each progress report reaches the screen; that the app's and the SDK's board checks and commitments give the same answers on the shared vectors; on every network, that a remembered wallet is shown as disconnected and nothing is read for it before it reconnects; that the simulated creators and solvers run in one tab only and stop when turned off; that the demo key signs no message and no transaction built outside the app's send functions, nor one with another fee payer, an address lookup table or an instruction outside the list of 8, nor any while no action runs, and is not offered when IndexedDB is refused or Ed25519 is missing; that storage persistence is requested; that a chosen network is remembered, the simulation as well as devnet; that the devnet demo key is non-extractable, kept across reloads, never replaced, and offered only when the endpoint's genesis hash is devnet's; the no-SOL banner below, at and above its threshold, on every page, its refresh on its interval and on focus, its faucet link, its copy button and its switch to the simulation; the wallet menu's devnet balance, what a commit needs, copy button and faucet link, above the banner's threshold too; that the banner and the wallet menu say to fund the address only from the devnet faucet, and that before a click the link or a line beside it says that clicking it copies the address; that a click on the faucet link, in the banner and in the wallet menu, writes the full address to the clipboard and says to paste it on the faucet page and choose devnet, and that this line stays until the page has been visible for 10 seconds in a row after the click; that when the write is refused or the clipboard is missing it shows the full address to copy and says to paste it on the faucet page and choose devnet, and keeps that line while its banner or menu is shown; and that in every case the click's default action stands, with the link's address, new tab and `rel` unchanged; that on devnet, once the genesis hash is devnet's, the account button shows the balance from the same reads and makes no balance read of its own, cut, never rounded, to at most 4 decimal places with trailing zeros dropped, in SOL; a placeholder before a read for that account succeeds, including after switching to another account and back; the warning colour only while the no-SOL warning shows for that account; no balance with no account; no devnet balance on the simulation; on devnet, the address alone while the genesis hash is unread, unreadable or not devnet's; that on the simulation, once this tab has loaded the world, it shows the simulated balance cut the same way, with a placeholder before a read for that account succeeds, including after switching account or network and back, follows a change to the account's SOL made in this tab or in another tab, never takes the warning colour and makes no devnet read; that it never loads or creates the world itself, showing the address alone until a screen or the wallet menu loads it, even when a world is saved; and that in the header its width style in every state is the minimum width it has with no account, with no fixed or maximum width, and nothing in it is truncated to fit; that the STARK stub's verification steps follow from its total compute and the 1.2 million limit, 8 steps with none above the limit, and that each inline scheme's stub verification fits one transaction; that the STARK compute names the two examples of 15.4 beside it; in the proof-mode preview, that the creator's schemes form one radio group, so exactly one is chosen; that the simulation's creation with `mode = 1` accepts one known scheme that supports the board size and refuses no scheme, two schemes, an unknown scheme and one the board size lacks, with `UnsupportedMode`; that the solver's "Prove with" menu shows only the bounty's scheme; for each proof system, the stages of Under the hood in order, each with its drawing, its plain words and a text equivalent; that the first Groth16 on-chain stage's plain words and text equivalent name the point check before the folding of the public inputs; in a live run, on the solver page and on the How it works page, that the stages are labelled as drawn, not computed, with placeholder shares, that the prover's stages follow the stub's stages, that an inline proof's verdict waits for the transaction's result and the view says its verifier stages happen in one transaction, that a refusal by a check before the verifier marks the verifier's stages as not reached, that the verdict of a run that ended without a failed check names what ended it and is never shown as rejected by the verifier, that a run whose outcome is not known is shown neither as accepted nor as a failure, says that the winner and the prize are not known when the transaction that pays, or one that the app cannot name, was signed and that neither happened when it was not, and marks the stages of the transaction in question as not known and those never signed as not reached, the endings that the simulation does not produce tested with a run given to the view directly, that the STARK's upload and each verification step follow their transactions, that each verification step names what it checks, and that the stages can be stepped through after the run; the link from a proof operation's entry in the view of on-chain activity to the lab for its proof system; that the lab makes no RPC request and uses no connected wallet or simulated world, that it opens on the proof system its address names and its address carries nothing else, that the keyboard reaches every control, and that play, pause, step, speed, restart and the jump list work; that a jump from the list pauses a playing run and loops the chosen stage, from its beginning to its end, a rest and again, until the run is played or restarted or another stage is stepped or jumped to; that the stage control stops a looping stage, in its rest too, and that the stage goes on looping when continued or replayed; that the bar puts the view's name, the playback controls and the speed control in that DOM order, in the lab and in a live run's view after the run; that the bar's tooltips are set to open below it; that the bar, in the lab and in a live run, while it shows the run's line and after, names the view at its left, with the scheme in a live run, names the current stage with its number and the number of stages while it is held under the header, follows the current stage as it changes, and names the view again once it is back in place, with the view's name kept for screen readers; that for each proof system every stage's drawing has parts that respond, and that its text equivalent gives each part's hint; that pointing at a part, or tapping it, brings it and its linked parts forward, fades the rest and shows its hint, hidden from screen readers, with no part of a drawing focusable; that pointing away, leaving the drawing, a second tap, a tap outside its parts, Escape, a change of stage or the drawing starting again clears it; that where the bar is too narrow for the four speeds the speed control is one button naming the current and the next speed, and that presses go ¼×, ½×, 1×, 2× and back to ¼×; that the controls, apart from the list of stages, sit in a bar before the stages, the stage control among them; that a step starts the stage it lands on from its beginning, goes on through the run while it plays, and while paused, a looping stage included, plays that stage to its end and stops; that pause stops the drawing where it is; that the stage control stops a moving drawing, continues a stopped one, replays one that has ended, and pauses a playing run; each shortcut in the lab, Space, the arrows and Home with focus anywhere on the page and R with focus in the view, and none with Ctrl, Alt, Meta or Shift held, with focus in a text field, on a button (Space) or on the speed, proof-system or variation choice (the arrows, Home and Space), while a dialog or sheet is open, or for a disabled control; in a live run, the bar with the run's line from the start, replaced by the controls when the run ends, and the shortcuts only with focus in the view; that the wrong-solution and copied-proof variations fail at their stage for each proof system; the toy-parameter, fixed-seed and "drawn, not computed" labels; that its Merkle root and FRI folding equal values the test computes on its own; and that with reduced motion whatever brings a stage on screen shows it whole at once, the stage control is not offered, each stage can still be stepped through, and a jump pauses the run and shows its stage whole without looping, the bar's names change without sliding, and the highlight changes without transition; on devnet, each name a node has for a fee payer that cannot pay gives a message that asks for SOL; a landed one says that the fee was paid; a screen whose first read fails does not say that nothing was sent, and a failed read runs again by itself after 20 seconds, only while the page is visible; a bounty seen and then gone is shown as closed, and one never seen, or seen before a change of network, is not; the reader's own paid win is shown as theirs; a fully paid bounty shows no countdown to its reveal deadline; the submissions of an account that has none are shown as none |
+| App | Vitest, Testing Library | The app's port of 5.5 and of the commitment; the simulation against the checks of 5.3, the timing of 5.4 and the errors of 5.7; puzzle generation and the uniqueness it reports; board input by keyboard and pointer; that the Worker serves no server function or API route, that no request to it carries a solution, and the security headers of every page and of the static files; the creator's solvability check and its confirmation; that an identical repeat commit on the same bounty instance sends no transaction and stores the solution, and that one on a re-created bounty does; that a cancelled repeat-commit warning sends nothing; that no second commit is sent while one is pending; that a commit never overwrites another commitment's stored solution and that the reveal uses the entry the Submission holds; each deletion condition for stored solutions, and that none deletes an entry whose Submission still holds it in state `Committed` before `reveal_deadline`; that on the simulation a failed commit removes its entry only when known to have had no effect, and keeps an earlier entry with the same identity; that a transaction landed in one tab survives a save in another, and that two tabs never hand out one sequence number; the memory-only and mismatch warnings; that a commit asks first when the solution can be kept in memory only, and that a reveal does not wait behind that question, nor the question outlive the commit phase; that a board with one more or one fewer filled cell counts as the same board, and another board does not; that a page does not reload itself while an action runs, nor when it keeps a solution or a create's record in its memory only; devnet, through the SDK against the real program on LiteSVM and against a transport that fails, delays and limits the rate: create, commit, reveal with its claim, a claim for another solver, close and recover rent, for SOL and a token, from the screens' own actions; each rule of Devnet in 8, among them that nothing is read from the program or signed before the genesis hash is devnet's, that an unknown outcome is never shown as a failure, that a second create after an unknown one cannot make a second deposit, also after a reload after a create in between that the user cancelled in the wallet or that failed before it was sent, and after a refresh in this or another tab that showed the bounty, that a create started while another runs is refused, that a first visit opens devnet and hydrates without a mismatch, that a confirmation to replace a commit does not cover another commitment, and that a mint outside the app's list is never shown by its own name; that its full address is on the bounty's page and in the warning; that the create form shows the warnings about a mint; that each kind of SDK error and each progress report reaches the screen; that the app's and the SDK's board checks and commitments give the same answers on the shared vectors; on every network, that a remembered wallet is shown as disconnected and nothing is read for it before it reconnects; that the simulated creators and solvers run in one tab only and stop when turned off; that the demo key signs no message and no transaction built outside the app's send functions, nor one with another fee payer, an address lookup table or an instruction outside the list of 8, nor any while no action runs, and is not offered when IndexedDB is refused or Ed25519 is missing; that storage persistence is requested; that a chosen network is remembered, the simulation as well as devnet; that the devnet demo key is non-extractable, kept across reloads, never replaced, and offered only when the endpoint's genesis hash is devnet's; the no-SOL banner below, at and above its threshold, on every page, its refresh on its interval and on focus, its faucet link, its copy button and its switch to the simulation; the wallet menu's devnet balance, what a commit needs, copy button and faucet link, above the banner's threshold too; that the banner and the wallet menu say to fund the address only from the devnet faucet, and that before a click the link or a line beside it says that clicking it copies the address; that a click on the faucet link, in the banner and in the wallet menu, writes the full address to the clipboard and says to paste it on the faucet page and choose devnet, and that this line stays until the page has been visible for 10 seconds in a row after the click; that when the write is refused or the clipboard is missing it shows the full address to copy and says to paste it on the faucet page and choose devnet, and keeps that line while its banner or menu is shown; and that in every case the click's default action stands, with the link's address, new tab and `rel` unchanged; that on devnet, once the genesis hash is devnet's, the account button shows the balance from the same reads and makes no balance read of its own, cut, never rounded, to at most 4 decimal places with trailing zeros dropped, in SOL; a placeholder before a read for that account succeeds, including after switching to another account and back; the warning colour only while the no-SOL warning shows for that account; no balance with no account; no devnet balance on the simulation; on devnet, the address alone while the genesis hash is unread, unreadable or not devnet's; that on the simulation, once this tab has loaded the world, it shows the simulated balance cut the same way, with a placeholder before a read for that account succeeds, including after switching account or network and back, follows a change to the account's SOL made in this tab or in another tab, never takes the warning colour and makes no devnet read; that it never loads or creates the world itself, showing the address alone until a screen or the wallet menu loads it, even when a world is saved; and that in the header its width style in every state is the minimum width it has with no account, with no fixed or maximum width, and nothing in it is truncated to fit; that the STARK stub's verification steps follow from its total compute and the 1.2 million limit, 8 steps with none above the limit, and that each inline scheme's stub verification fits one transaction; that the STARK compute names the two examples of 15.4 beside it; in proof mode, that the creator's schemes form one radio group, so exactly one is chosen, and that devnet offers only those the SDK knows and the app can prove; that the warning about a one-party setup is on the form and on the bounty's page; that the simulation's creation and submission make the checks of 15.10 in their order and with their errors, and refuse no scheme, an unknown scheme and one the board size lacks with `UnsupportedScheme`; that the solver's "Prove with" menu shows only the bounty's scheme; on devnet, through the SDK with the real prover against the devnet build of the program on LiteSVM: create, prove and be paid, for SOL and a token, the winners on the bounty's page, close and recover the record's rent; that a cancelled proof sends nothing, that a program without the scheme is reported as such, that no prover module or key is fetched before a proof starts, that no solution of a proof-mode bounty is stored, and that a bounty with an unknown scheme is shown and not offered for solving; the policy that allows WebAssembly on `/assets/` and on no page; for each proof system, the stages of Under the hood in order, each with its drawing, its plain words and a text equivalent; that the first Groth16 on-chain stage's plain words and text equivalent name the point check before the folding of the public inputs; in a live run, on the solver page and on the How it works page, that the stages are labelled as drawn, not computed, with placeholder shares, that the prover's stages follow the stub's stages, that an inline proof's verdict waits for the transaction's result and the view says its verifier stages happen in one transaction, that a refusal by a check before the verifier marks the verifier's stages as not reached, that the verdict of a run that ended without a failed check names what ended it and is never shown as rejected by the verifier, that a run whose outcome is not known is shown neither as accepted nor as a failure, says that the winner and the prize are not known when the transaction that pays, or one that the app cannot name, was signed and that neither happened when it was not, and marks the stages of the transaction in question as not known and those never signed as not reached, the endings that the simulation does not produce tested with a run given to the view directly, that the STARK's upload and each verification step follow their transactions, that each verification step names what it checks, and that the stages can be stepped through after the run; the link from a proof operation's entry in the view of on-chain activity to the lab for its proof system; that the lab makes no RPC request and uses no connected wallet or simulated world, that it opens on the proof system its address names and its address carries nothing else, that the keyboard reaches every control, and that play, pause, step, speed, restart and the jump list work; that a jump from the list pauses a playing run and loops the chosen stage, from its beginning to its end, a rest and again, until the run is played or restarted or another stage is stepped or jumped to; that the stage control stops a looping stage, in its rest too, and that the stage goes on looping when continued or replayed; that the bar puts the view's name, the playback controls and the speed control in that DOM order, in the lab and in a live run's view after the run; that the bar's tooltips are set to open below it; that the bar, in the lab and in a live run, while it shows the run's line and after, names the view at its left, with the scheme in a live run, names the current stage with its number and the number of stages while it is held under the header, follows the current stage as it changes, and names the view again once it is back in place, with the view's name kept for screen readers; that for each proof system every stage's drawing has parts that respond, and that its text equivalent gives each part's hint; that pointing at a part, or tapping it, brings it and its linked parts forward, fades the rest and shows its hint, hidden from screen readers, with no part of a drawing focusable; that pointing away, leaving the drawing, a second tap, a tap outside its parts, Escape, a change of stage or the drawing starting again clears it; that where the bar is too narrow for the four speeds the speed control is one button naming the current and the next speed, and that presses go ¼×, ½×, 1×, 2× and back to ¼×; that the controls, apart from the list of stages, sit in a bar before the stages, the stage control among them; that a step starts the stage it lands on from its beginning, goes on through the run while it plays, and while paused, a looping stage included, plays that stage to its end and stops; that pause stops the drawing where it is; that the stage control stops a moving drawing, continues a stopped one, replays one that has ended, and pauses a playing run; each shortcut in the lab, Space, the arrows and Home with focus anywhere on the page and R with focus in the view, and none with Ctrl, Alt, Meta or Shift held, with focus in a text field, on a button (Space) or on the speed, proof-system or variation choice (the arrows, Home and Space), while a dialog or sheet is open, or for a disabled control; in a live run, the bar with the run's line from the start, replaced by the controls when the run ends, and the shortcuts only with focus in the view; that the wrong-solution and copied-proof variations fail at their stage for each proof system; the toy-parameter, fixed-seed and "drawn, not computed" labels; that its Merkle root and FRI folding equal values the test computes on its own; and that with reduced motion whatever brings a stage on screen shows it whole at once, the stage control is not offered, each stage can still be stepped through, and a jump pauses the run and shows its stage whole without looping, the bar's names change without sliding, and the highlight changes without transition; on devnet, each name a node has for a fee payer that cannot pay gives a message that asks for SOL; a landed one says that the fee was paid; a screen whose first read fails does not say that nothing was sent, and a failed read runs again by itself after 20 seconds, only while the page is visible; a bounty seen and then gone is shown as closed, and one never seen, or seen before a change of network, is not; the reader's own paid win is shown as theirs; a fully paid bounty shows no countdown to its reveal deadline; the submissions of an account that has none are shown as none |
 | CLI | LiteSVM through the Rust SDK's transport, with the genesis hash given by the test; the built binary for usage and exit codes | Each subcommand end to end, and `e2e` for SOL, SPL Token and Token-2022 with a clock that moves as it waits; that nothing is signed or deleted on mainnet-beta or when the genesis hash cannot be read, that `e2e` refuses any other cluster but devnet and the same computer, and that it sends nothing when the creator holds too little; that a create's `id` is printed before it signs; that a node that lags behind the step before does not stop `e2e`; that a commit whose solution cannot be stored is not sent; that each cluster has its own store, also under `--store`; that `create` prints the whole deposit before it signs, and `status` and `commit` a mint's authorities; that no control character of a node's text reaches the terminal; amounts and durations at their limits; that a solution or an endpoint's access key appears in no output; the modes of the key files; the exit code of each kind of failure, with every signature of an unknown outcome; that the commands a failed `e2e` gives finish the run |
 | Devnet | CLI `e2e` | The full scenario for SOL, SPL Token and Token-2022 |
-| Manual | Web app | Creator and solver walkthroughs with a real wallet on devnet, and a pass on the simulation for the proof-mode preview and on the Proof lab, including that the bar of controls stays in view on a tall drawing, on a desktop and on a phone, and that the bar's tooltips open below it and do not cover the header; that the bar's name gives way to the current stage when the bar is held under the header and returns when scrolled back, on a desktop and on a phone; that the playback controls sit centred in the bar, with the view's name at their left where it fits and the speed control at their right, and that value chips are rounded, on a desktop and on a phone; that a mouse and a phone tap highlight a drawing's parts and show their hints, and that a hint of two sentences does not cover its part on a phone; and a read of each stage's words, notes, labels and hints for a term of the field left unexplained |
+| Manual | Web app | Creator and solver walkthroughs with a real wallet on devnet, and a pass on the simulation, proof mode with a preview scheme included, and on the Proof lab, including that the bar of controls stays in view on a tall drawing, on a desktop and on a phone, and that the bar's tooltips open below it and do not cover the header; that the bar's name gives way to the current stage when the bar is held under the header and returns when scrolled back, on a desktop and on a phone; that the playback controls sit centred in the bar, with the view's name at their left where it fits and the speed control at their right, and that value chips are rounded, on a desktop and on a phone; that a mouse and a phone tap highlight a drawing's parts and show their hints, and that a hint of two sentences does not cover its part on a phone; and a read of each stage's words, notes, labels and hints for a term of the field left unexplained |
 
 **Coverage rule.** Each item of the manual security checklist maps to at least one failing test that asserts the specific error (5.7): wrong signer, wrong owner, not writable, wrong PDA, wrong account type, re-initialization, duplicate accounts, wrong program id in a cross-program call, overflow, incorrect close. Each `unsafe` block has a test at its length boundary.
 
 **Token matrix.** Flow tests run on an SPL Token mint, a plain Token-2022 mint, a Token-2022 mint with allowed extensions, and one mint per rejected extension.
 
-**Mode.** Creation fails for a non-zero `mode` and for a non-zero `schemes`. `commit`, `reveal`, `claim_*`, `close_bounty_*` and the last case of `close_submission` fail on a Bounty account built by the test with `mode` set to 1. Both SDKs leave such a bounty out of their listings.
+**Mode.** Creation fails for an unknown `mode` and, with `mode` 0, for a non-zero `scheme`. `commit`, `reveal`, `claim_*` and the last case of `close_submission` fail on a proof-mode bounty, `submit_proof_*` fails on a commit-reveal bounty, and all of them and `close_bounty_*` fail on a Bounty account built by the test with an unknown `mode`. Both SDKs leave a bounty of a mode they do not know out of their listings.
+
+**Verifier.** Each check of 15.11, and of 15.16 once it is built, has a test that makes it fail and asserts its error (15.13).
 
 ## 10. Deployment
 
-- **Build.** `cargo build-sbf`.
+- **Build.** There are two builds of one source, and they go to different directories so that neither is taken for the other.
+  - `cargo build-sbf` writes `target/deploy/sudoku_bounty.so`. It verifies no proof scheme (15.6).
+  - `cargo build-sbf --features devnet-test-keys --sbf-out-dir target/deploy-devnet` writes `target/deploy-devnet/sudoku_bounty.so`, the only one deployed to devnet. Deploying the other one over it would leave funded proof-mode bounties unwinnable until they expire.
+  - Both files have the same name, and leaving out `--sbf-out-dir` puts the devnet build where the other belongs. So before a deploy the file itself is searched for the marker of 15.6: a build for devnet has it, and a build that has it is never deployed anywhere else.
+  - The tests need both, and the test program of 15.13 in `target/deploy-harness`. A missing one fails them. CI builds all three.
 - **Deploy.** `solana program deploy` to devnet, run by the developer. The program id comes from a keypair kept outside the repo.
 - **Upgrade authority.** The developer's devnet key for the duration of the project. This is stated in the README.
 - **IDL on-chain.** Published with the Program Metadata program, so explorers can decode the program's instructions and accounts.
@@ -930,12 +1027,12 @@ The solver proves "I know a valid solution, and this proof is bound to my wallet
 - **For.**
   - The only design that meets the brief literally under its threat assumption: one transaction, instant payout, close after the Nth winner.
   - The solution never becomes public, and a proof cannot be reused by another wallet. There is no reveal phase, so no waiting for a commit deadline, no missed reveals (12.3) and no leak between bounties that share a puzzle.
-  - On-chain verification is affordable: about 80,000 to 120,000 compute units for 1 to 8 public inputs over BLS12-381, estimated from the runtime's syscall costs, rounded outward to allow for the program's own work, and not measured (15.4).
+  - On-chain verification is affordable: about 91,000 compute units for a 4x4 board over BLS12-381, measured, and more for the larger ones (15.4).
 - **Against.**
   - **Setup secret.** Groth16 needs a setup per circuit, and the setup uses secret random values. Whoever keeps them can forge a proof without a solution and drain every bounty of that board size. Nobody can verify that the values were destroyed. Unlike an upgrade authority, this power cannot be revoked or seen on-chain. The defence is a ceremony with several independent participants, repeated after every circuit change.
   - **Missing constraint.** The sudoku rules must be restated as equations, and a proof covers only what the equations pin down. One missing equation lets a non-solution pass. For example, checking that a row sums to 45 and multiplies to 362,880 accepts `1,2,4,4,4,5,7,9,9`. Tests with honest inputs still pass, so the flaw stays silent until someone exploits it. Finding such flaws is specialist review work.
   - **Own verifier.** No Solana crate verifying Groth16 over BLS12-381 was found, so the program carries its own (15.4). A check missing from it is as silent as a missing constraint.
-  - **A circuit per board size.** A circuit has a fixed size, so 4x4, 9x9 and 16x16 each need their own circuit, setup and verifying key.
+  - **A circuit per board size.** A circuit has a fixed size, so 4x4, 9x9 and 16x16 each need their own setup and verifying key, even when one source describes all three (15.12).
   - **Proving in two places.** Both SDKs submit solutions, so proofs are made in the browser and in Rust with identical encodings. Depending on the toolchain that is one prover or two (15.5). Each client ships circuit files and proving keys.
   - **A second kind of code.** The circuits sit next to the program, whether written in a circuit language or with a Rust library. Review effort moves from account security, which the brief's review focuses on, to cryptography.
 - **Does not fix.** One person using several wallets, or a creator who solves their own puzzle (12.2).
@@ -1015,7 +1112,7 @@ The build proceeds on the choices made in this spec. A reviewer's decision on an
    - that `Clock.unix_timestamp` never decreases between blocks;
    - the current per-account compute cap per block.
 8. **The devnet program is upgradeable by a single developer key.**
-9. **Phase 1 carries two fields that only phase 2 uses.** `mode` and `schemes` cost three bytes per bounty, two instruction arguments with a zero check at creation, a mode check in seven other instructions, one error and their tests. The benefit is modest: both phases share one account layout with no version change or migration, and the commit-reveal instructions refuse other modes from the first deployment. The creation arguments may still change in phase 2 (13.16). If phase 2 is not wanted, the fields should be removed before the build.
+9. **Two fields of the Bounty serve only proof mode.** `mode` and `scheme` cost three bytes per bounty, two instruction arguments with a check at creation, a mode check in the other instructions, one error and their tests. In return both modes share one account layout with no version change or migration, and the commit-reveal instructions refused other modes from the first deployment.
 
 ## 13. Open questions
 
@@ -1031,20 +1128,20 @@ The build proceeds on the choices made in this spec. A reviewer's decision on an
 10. Should `PermissionedBurn` be allowed? From its description it does not affect transfers.
 11. Should `claim` stay open to any sender, or be limited to the solver and the creator?
 
-Questions 12 to 17 are about phase 2 (15) and do not block phase 1.
+Questions 12 to 17 are about phase 2 (15). All six are answered.
 
-12. Which toolchain comes first? arkworks is proposed (15.5).
-13. How are the givens and the wallet address encoded as public inputs? Is the bounty address bound into the proof as well?
+12. Which toolchain comes first? Answered on 2026-12-30: arkworks. One prover, in the program's own language, serves both SDKs (15.5), and the prototype proved in a browser in about 0.1 s.
+13. How are the givens and the wallet address encoded as public inputs? Is the bounty address bound into the proof as well? Answered on 2026-12-30: in chunks of 31 bytes (15.3). The bounty address is not bound: a proof can be used again only by its own wallet and only for the same givens, and that wallet knows the solution.
 14. May one bounty accept several proof schemes, given that it is then as safe as the weakest? Answered by the developer on 2026-12-28: no, a bounty accepts exactly one scheme (15.2).
-15. Which board sizes get a circuit first?
-16. When does a proof-mode bounty expire, so that the creator can take back unwon prizes, and which schedule arguments does its creation take?
-17. How is a scheme that turns out to be broken switched off, and what happens to funded bounties that accept it? With one scheme per bounty, a revoked scheme leaves its funded bounties with no way to win before expiry.
+15. Which board sizes get a circuit first? Answered on 2026-12-30: all three at once for the first scheme, because one circuit written for any board side serves them all. Each has its own key and its own tests.
+16. When does a proof-mode bounty expire, so that the creator can take back unwon prizes, and which schedule arguments does its creation take? Answered on 2026-12-30: at `reveal_deadline`, from one hour to 365 days after creation, with `commit_deadline` zero (15.10).
+17. How is a scheme that turns out to be broken switched off, and what happens to funded bounties that accept it? Answered on 2026-12-30: an upgrade removes its keys. Its funded bounties can then no longer be won, and their creators take the unwon prizes back at expiry (15.2).
 
-Questions 18 and 19 are about the clients, and question 20 about phase 2.
+Questions 18 and 19 are about the clients, and question 20 about phase 2. 18 and 20 are answered; 19 is open.
 
 18. Does the app's simulation of the program stay as a demo mode once the SDK is wired (8)? Answered by the developer on 2026-12-28: yes. A first visit opens devnet.
 19. Is it right that both SDKs refuse a commit that would replace the caller's earlier one, unless the caller asks for it (7.2, Committing again)? The alternative is to leave the guard to the app (8) and the CLI.
-20. PLONK (step 2 of 15.4) and its verifier `mosaic-plonk` use BN254, which the Ethereum Foundation now says to treat as insecure. Does PLONK stay on BN254 as a devnet-only cost comparison, move to BLS12-381, which needs a PLONK verifier for Solana over it, or leave 15.4?
+20. Which curve does PLONK (step 2 of 15.4) use, now that the Ethereum Foundation says to treat BN254 as insecure? Answered by the developer on 2026-12-30: BLS12-381, with gnark and a verifier written for this program. BN254 is not used anywhere in phase 2.
 
 ## 14. Limitations and pre-mainnet work
 
@@ -1066,6 +1163,11 @@ This list is updated during the build and delivered with the project.
 - Anyone can make every winner of a bounty wait for `reveal_deadline`, for a few signature fees, by re-committing from one wallet until the sequence counter passes N (6, row 6). Exhausting the `u32` counter, which would close commits for good, costs on the order of hundreds of SOL in fees.
 - If the cluster's rent rate per byte rises while a SOL bounty is live, the last payouts fail until someone tops the Bounty account up to the new minimum. The top-up goes back to the creator at the final close. A fall in the rate has no effect.
 - At most 32 winners. Three board sizes.
+- In proof mode, one solution gives one person with N wallets all N prizes within seconds, and a bounty's pool is only as safe as its scheme (15.8).
+- In proof mode, anyone who can crowd the Bounty account until the expiry keeps proofs from landing, and the creator gains from it (6, row 20).
+- On devnet, whoever ran the setup of a Groth16 scheme and kept its secrets can take every pool that accepts it (15.6).
+- A scheme that is revoked leaves the pools that accept it locked until their expiry (15.2).
+- A solver's winner record keeps its rent locked until the creator closes the bounty (15.10). A creator who never closes a fully won bounty keeps it locked for good. The record could be released once every slot is taken, but the rule would then have a second case for about 0.0014 SOL.
 - Deadlines are accurate to seconds, not exact.
 - The web app's bounty list relies on `getProgramAccounts`.
 - A commit first sent within about 90 seconds of `commit_deadline` gets one signature, so its fee cannot be raised if it does not land.
@@ -1092,11 +1194,11 @@ This list is updated during the build and delivered with the project.
 - Re-check the mint rules of 5.6 against each Token-2022 upgrade, in particular that no rejected extension can be added to an initialized mint.
 - Rent and compute costs calculated per bounty and per solver.
 - A decision on each open question in section 13.
-- If phase 2 ships: the BLS12-381 syscalls active on mainnet; a powers-of-tau phase over BLS12-381, since those made for BN254 do not serve; a setup ceremony with several independent participants for each Groth16 circuit, an audit of every circuit and verifier, and a build that contains no test-setup key.
+- If phase 2 ships: the BLS12-381 syscalls active on mainnet; a powers-of-tau phase over BLS12-381, since those made for BN254 do not serve; a setup ceremony with several independent participants for each Groth16 circuit, an audit of every circuit and verifier, and a build that contains no test-setup key, checked in the file that is deployed (10).
 
-## 15. Phase 2 outline: pluggable proof schemes
+## 15. Phase 2: pluggable proof schemes
 
-This section is an outline, not a design to build from. It records the direction and the research behind it, so that phase 1 leaves the right seams. A revision of this spec, written after a prototype, replaces it before any phase 2 code is written. The web app's proof-mode preview on the simulation (8) is not phase 2 code; it follows that revision when it comes.
+Sections 15.1 to 15.3, 15.6 and 15.10 to 15.13 are the design of proof mode and of its first scheme, Groth16 with arkworks. They follow the prototype in `prototypes/groth16-4x4/`, whose measurements they cite. The later schemes of 15.4 and 15.5 remain an outline: each gets a revision of this section before its code.
 
 ### 15.1 Goal and requirements
 
@@ -1113,31 +1215,41 @@ Requirements:
 
 ### 15.2 How it plugs in
 
-| Where | Phase 1 | Phase 2 |
+| Where | Commit-reveal | Proof mode |
 | --- | --- | --- |
-| Program | `mode` and `schemes` exist on the Bounty and must be zero | `mode = 1` is proof mode. Two new instructions, `submit_proof_sol` and `submit_proof_token`, take a scheme id and a proof. Each checks that the bounty accepts the scheme, verifies the proof, records the winner and pays, in one transaction |
+| Program | `mode = 0`, `scheme = 0` | `mode = 1`, and `scheme` names the one scheme the bounty accepts. `submit_proof_sol` and `submit_proof_token` take a proof, verify it with the bounty's scheme, record the winner and pay, in one transaction. `close_winner_record` returns the record's rent (15.10) |
 | Shared statement | Not needed | One written statement that every circuit implements (15.3) |
-| SDKs | `commit`, then `reveal` | `solve` reads the bounty's mode. In proof mode it loads the prover for the bounty's scheme, makes the proof and submits it. When none is registered, as in the Rust SDK for a browser-only scheme, `solve` refuses with a typed error before proving. Each prover is a separate module behind a `SolutionProver` interface, fetched only when used |
+| SDKs | `commit`, then `reveal` | `solve` reads the bounty's mode. In proof mode it loads the prover for the bounty's scheme, makes the proof and submits it (7.5). When none is registered, as in the Rust SDK for a browser-only scheme, `solve` refuses with a typed error before proving. Each prover is a separate module behind a `SolutionProver` interface, fetched only when used |
 | Web app | No choice to make | The creator picks the mode and one scheme. The solver proves with the bounty's scheme and sees its proving time, proof size and compute used |
 
-What phase 2 does to the phase 1 program:
+What proof mode does to the program of commit-reveal:
 
-- **Reused as built.** The settlement routines (4), the Bounty layout, the token rules (5.6) and `close_bounty_*`.
-- **Added.** The two submit instructions, one per asset kind for the reason in 11.8, a winner record, and the verifiers and their keys.
-- **Changed for proof mode.** The checks in `create_bounty_*`: `schemes` names exactly one known scheme, and that scheme supports the board size. The schedule checks change too, because proof mode has no commit or reveal window (13.16).
-- **Not used in proof mode.** `commit`, `reveal`, `claim_*` and the ranking by sequence number. A verified proof takes the next free slot and is paid at once, so `winners_len` and `claimed` rise together. Phase 1's mode checks (5.3) keep these instructions off a proof-mode bounty.
+- **Reused as built.** The settlement routines (4), the size and layout of the Bounty, the token rules (5.6) and `close_bounty_*`.
+- **Added.** The two submit instructions, one per asset kind for the reason in 11.8, the winner record and the instruction that closes it, the verifier and its keys.
+- **Changed.** The creation checks for `mode = 1` (15.10), and the name of one field: `schemes` became `scheme`.
+- **Not used in proof mode.** `commit`, `reveal`, `claim_*` and the ranking by sequence number. A verified proof takes the next free slot and is paid at once, so `winners_len` and `claimed` rise together.
 
 Rules:
 
 - **A scheme is a pair:** a proof system and the toolchain that makes its proofs. The program has one verifier per proof system and one verifying key per scheme and board size.
+- **Scheme ids.** `scheme` is a number from 1 to 65,535, and `0` names no scheme. The ids are a table in the program:
+
+  | Id | Scheme | Keys | Built |
+  | --- | --- | --- | --- |
+  | 1 | Groth16 over BLS12-381, arkworks | the one-party test setup of 15.6, for 4x4, 9x9 and 16x16 | only with `devnet-test-keys` |
+  | 2 | Groth16 over BLS12-381, gnark (15.14) | a one-party test setup of its own, for 4x4, 9x9 and 16x16 | only with `devnet-test-keys` |
+  | 3 | Groth16 over BLS12-381, Circom (15.15) | a one-party test setup of its own, for 4x4, 9x9 and 16x16 | only with `devnet-test-keys` |
+
 - **Verifiers and keys are compiled into the program.** A creator chooses among them and cannot supply one. A verifier that accepts anything would let a creator take the pool back, which is the cancel this design refuses (6, row 19). A verifier in a separate program is allowed only if that program has no upgrade authority and its address is fixed in this one. Otherwise its upgrade authority could change what counts as a valid proof.
-- **One slot per wallet.** A submit instruction creates a winner record at an address derived from the bounty and the wallet, and fails if one exists for this bounty instance. The record stores the Bounty's `created_slot`, so a record left from an earlier bounty at the same address is overwritten, not counted. The solver pays its rent, and a separate instruction returns it once the Bounty is closed. Duplicates are caught by wallet, never by proof bytes, because a valid Groth16 proof can be re-randomized into a different valid proof of the same statement. Without this rule one wallet could take every slot with one proof, and an action signed twice whose versions both land would be paid twice.
+- **One slot per wallet.** A submit instruction creates a winner record at an address derived from the bounty and the wallet, and fails if one exists for this bounty instance. Duplicates are caught by wallet, never by proof bytes, because a valid Groth16 proof can be re-randomized into a different valid proof of the same statement. Without this rule one wallet could take every slot with one proof, and an action signed twice whose versions both land would be paid twice.
 - **Expiry and full bounties.** A submit instruction fails at or after the bounty's expiry, once `refunded` is set, and once all N winner slots are taken. The refund of unwon prizes then still runs only when the list of winners can no longer change (6, row 25).
 - **A scheme id never changes meaning.** A changed circuit or key gets a new id. Replacing the key behind an existing id would change the rules of bounties that are already funded.
-- **No test key in a mainnet build.** Keys from a one-person setup (15.6) are compiled in only under a devnet build feature, and a test checks that the mainnet build has none.
+- **Retiring a scheme.** An upgrade makes creation refuse its id. Bounties that already accept it keep it.
+- **Revoking a broken scheme.** An upgrade removes its keys. Creation and `submit_proof_*` then both fail with `UnsupportedScheme`. A funded bounty that accepts it can no longer be won, and its creator takes the unwon prizes back at expiry. There is no earlier way out, because an instruction that returns a pool early is a cancel.
+- **No test key in a mainnet build.** Keys from a one-person setup (15.6) are compiled in only under a devnet build feature, and a test checks that the build without it has none.
 - **One mode per bounty.** A bounty is commit-reveal or proof mode, never both.
-- **One scheme per bounty.** A bounty accepts exactly one scheme, which its creator chooses (13.14), so its pool rests on that scheme alone, given that the submit instructions refuse any other scheme id (plan section 2.6); one that accepted several would be as safe as the least safe of them. Schemes are compared side by side on separate bounties. Whether `schemes` stays a bitmask with one bit set or becomes a scheme id is fixed by M12.
-- **Smallest board first.** Each scheme starts with the 4x4 board. Which board sizes a scheme supports is a table in the program.
+- **One scheme per bounty.** A bounty accepts exactly one scheme, which its creator chooses (13.14), so its pool rests on that scheme alone. The submit instructions take no scheme argument: the Bounty names it. A bounty that accepted several would be as safe as the least safe of them. Schemes are compared side by side on separate bounties.
+- **Board sizes.** Which board sizes a scheme supports is a table in the program. The first scheme has all three; later ones start with the 4x4 board (13.15).
 - **Rust SDK.** It supports commit-reveal and the schemes whose prover runs natively in Rust. Other schemes are browser-only, and the SDK says so. The CLI's `e2e` run (7.4) covers only the native ones; browser-only schemes are tested through the TypeScript SDK.
 - **Large proofs.** A proof that does not fit in one transaction would be uploaded to a temporary account and might be verified over several transactions. The interface leaves room for that path. It is designed only if step 3 in 15.4 is reached.
 
@@ -1149,9 +1261,21 @@ Every scheme proves the same statement:
 
 - **Public inputs.** The givens and the solver's wallet address. The program derives both itself, from the Bounty account and from the signer. They are never read from instruction data.
 - **Private input.** The solution.
-- **One encoding per field.** How the givens and the address are packed into field elements is defined once for each field and used by every circuit over it, so the program builds the public inputs the same way for every scheme on that field. Groth16 runs over BLS12-381 and PLONK over BN254, so each of their scalar fields has its own encoding; the two may pack the same bytes per element, which step 2 of 15.4 needs (13.13). A STARK over a small field needs its own as well. Each encoding has test vectors shared by the program and both SDKs. The encodings are open (13.13).
-- **One-to-one.** Two different sets of givens, or two different addresses, never pack into the same public inputs.
-- **Every public input is constrained.** Each one appears in at least one constraint of the circuit. In some toolchains an input that no constraint uses is not bound by the proof, and a copied proof would then pay the copier.
+- **Encoding.** For a field that holds every 31-byte number, as the scalar fields of BLS12-381 and BN254 both do:
+  1. Cut the wallet's 32 bytes into chunks of 31 bytes: one of 31, then one of 1.
+  2. Cut the `n * n` givens, one byte per cell in row-major order, into chunks of 31 bytes. The last chunk is shorter.
+  3. Read each chunk as a little-endian number. The public inputs are the wallet's chunks, then the givens' chunks.
+
+  | Board | Wallet | Givens | Public inputs |
+  | --- | --- | --- | --- |
+  | 4x4 | 2 | 1 | 3 |
+  | 9x9 | 2 | 3 | 5 |
+  | 16x16 | 2 | 9 | 11 |
+
+  A field too small for 31 bytes, as in a STARK, gets an encoding of its own when its scheme is designed. The encoding has test vectors shared by the program, the circuits and, once they have proof mode, both SDKs.
+- **One-to-one.** Two different sets of givens for one board size, or two different addresses, never give the same public inputs: a chunk of 31 bytes is below the field's modulus, so no two chunks of one length are the same field element. Board sizes cannot be confused either, because each has its own key.
+- **The circuit unpacks the givens.** It takes each given as a private value and requires their packed sum to equal the public input. That determines the givens only if each of them is known to be a byte. The rule for givens provides it: `given * (cell - given) = 0` makes a given 0 or its cell, and a cell is from 1 to n.
+- **Every public input is constrained.** Each one appears in at least one constraint of the circuit. In some toolchains an input that no constraint uses is not bound by the proof, and a copied proof would then pay the copier. The sudoku rules do not use the wallet, so the circuit squares its two inputs.
 - **Negative tests, per scheme and board size.** A proof made for one wallet fails when another wallet sends it. A proof made for one set of givens fails on a bounty whose givens differ in a single cell.
 
 ### 15.4 Three proof systems, tried in order
@@ -1160,34 +1284,34 @@ Every scheme proves the same statement:
 | --- | --- | --- | --- |
 | Security rests on | Elliptic-curve pairings | Elliptic-curve pairings | Hash functions |
 | Setup | A secret per circuit, generated by whoever runs the setup | One public ceremony, reused by every circuit | None |
-| Proof size | 192 bytes compressed, 384 not, over BLS12-381 | Under 1 KB, estimated from the proof's layout | Kilobytes to about a hundred kilobytes (15.7) |
-| Verifying on Solana | About 80,000 to 120,000 compute units, one transaction: an estimate from the runtime's BLS12-381 syscall costs, rounded outward to allow for the program's own work, not a measurement | About 968,000 compute units, one transaction | 1.1 to 1.3 million compute units after a multi-transaction upload in two examples; spread over several transactions in a third |
-| Verifier available | The program's own, over the BLS12-381 syscalls, unaudited; none for BLS12-381 was found on crates.io on 2026-12-28. `groth16-solana`, used in production by Light Protocol, verifies only BN254 | `mosaic-plonk`, unaudited | None that is reusable |
+| Proof size | 192 bytes compressed, 384 not, over BLS12-381 | 624 bytes compressed over BLS12-381, in the form of 15.16; gnark writes 664 | Kilobytes to about a hundred kilobytes (15.7) |
+| Verifying on Solana | 91,131 compute units for a 4x4 proof in the prototype, one transaction. The syscalls alone cost 86,029 for a 4x4 board, 95,539 for 9x9 and 124,069 for 16x16. The program's own figures are in `docs/compute.md` | Not measured. The syscalls are estimated at about 148,000 units, and the field arithmetic comes on top (15.16). Over BN254, `mosaic-plonk` gives about 968,000 | 1.1 to 1.3 million compute units after a multi-transaction upload in two examples; spread over several transactions in a third |
+| Verifier available | The program's own, over the BLS12-381 syscalls, unaudited; none for BLS12-381 was found on crates.io on 2026-12-28. `groth16-solana`, used in production by Light Protocol, verifies only BN254 | None over BLS12-381: the program's own is to be written, unaudited. `mosaic-plonk` verifies only BN254 | None that is reusable |
 | Hides the solution | Yes | Yes | Only in a hiding mode, which not every library has |
 | Post-quantum | No | No | Believed so |
 
 Post-quantum standing is recorded but is not a selection criterion. Solana's own signatures are not post-quantum, and a bounty lives for hours or days.
 
-**The curve.** Groth16 runs over BLS12-381, not BN254. On 6 December 2026 the Ethereum Foundation warned that BN254 "should now be treated as insecure, including against classical, non-quantum attackers", without an estimate in bits or a named attack. Solana's runtime has BLS12-381 syscalls (SIMD-0388): addition and multiplication in G1, decompression and validation (the on-curve and subgroup checks) in G1 and G2, and a product of pairings. The feature has been active on devnet since epoch 1059; this was checked on 2026-12-28 with the pinned CLI, and mainnet was not checked. No crate on crates.io was found on 2026-12-28 that verifies Groth16 over BLS12-381 on Solana, so the program carries its own verifier over these syscalls. It decodes the proof, checks that each of its three points is on its curve and in its subgroup, folds the public inputs into one point, and makes one pairing check of four pairs. The verifying key is compiled in, so its points are checked when it is converted, not on each call. The estimate above adds the costs in solana-program-runtime 4.3.2 of decompressing and validating a compressed proof's three points (12,348 units), a pairing check of four pairs (64,514) and 4,755 per public input: 81,617 to 114,902 for 1 to 8 public inputs. It leaves out the program's own work, which the rounded figure above allows for. Whether decompression already makes the subgroup check, which would count it twice, is not checked. The encoding the program accepts, compressed or not, and the verifier's errors are fixed by the phase 2 revision (plan M12). PLONK stays on BN254 for now (13.20).
+**The curve.** Groth16 runs over BLS12-381, not BN254. On 6 December 2026 the Ethereum Foundation warned that BN254 "should now be treated as insecure, including against classical, non-quantum attackers", without an estimate in bits or a named attack. Solana's runtime has BLS12-381 syscalls (SIMD-0388): addition and multiplication in G1, decompression and validation (the on-curve and subgroup checks) in G1 and G2, and a product of pairings. The feature has been active on devnet since epoch 1059; this was checked on 2026-12-28 with the pinned CLI, and mainnet was not checked. No crate on crates.io was found on 2026-12-28 that verifies Groth16 over BLS12-381 on Solana, so the program carries its own verifier over these syscalls. How it works is in 15.11. Its syscalls cost, in solana-program-runtime 4.3.2, 7,250 units to decompress a proof's three points, 64,514 for a pairing check of four pairs, and 4,755 per public input. Decompression makes the subgroup check itself, so no separate validation is needed. LiteSVM 0.18.4's list of mainnet features, dated 2026-12-09, has the syscalls active; mainnet itself was not asked. PLONK uses the same curve (13.20).
 
 | Step | Proof system | Why this position | Gate to start |
 | --- | --- | --- | --- |
-| 1 | Groth16 over BLS12-381: arkworks first, then the other two toolchains in 15.5 | It is the cheapest to verify, and each of its toolchains has a BLS12-381 backend; gnark's browser build and a Rust prover for Circom are not checked for it (15.5). Its verifier is ours, over the runtime's syscalls, and unaudited, so it stays on devnet until audited (14.2) | Phase 1 has shipped |
-| 2 | PLONK | The Circom circuit written for a Groth16 scheme also produces PLONK proofs once compiled for BN254, provided both encodings pack the same bytes per element (13.13). It shows what removing our own setup costs: about ten times the compute, though PLONK runs over BN254 and Groth16 over BLS12-381, so the ratio also reflects the curve. Devnet only, because the verifier is unaudited | Step 1 works on devnet with the Circom scheme |
+| 1 | Groth16 over BLS12-381: arkworks first, then the other two toolchains in 15.5 | It is the cheapest to verify, and each of its toolchains has a BLS12-381 backend; a Rust prover for Circom is not checked for it (15.5). Its verifier is ours, over the runtime's syscalls, and unaudited, so it stays on devnet until audited (14.2) | None |
+| 2 | PLONK over BLS12-381, with gnark (15.16) | The circuit of the gnark scheme (15.14) also compiles for PLONK: 307, 3,407 and 19,211 gates for the three board sizes. It shows what removing our own setup costs, on the same curve and with the same statement and encoding as step 1. Devnet only, because the verifier is ours and unaudited | Step 1 works on devnet |
 | 3 | Hash-based STARK, with Plonky3 in its hiding mode | No setup at all, but no reusable Solana verifier. A time-boxed experiment whose success criterion is fixed in advance: a 4x4 proof verified on devnet, with the transactions and compute measured | Steps 1 and 2 work |
 
 ### 15.5 Candidate toolchains
 
-The facts below were read from each project's own repository or documentation between 2026-12-09 and 2026-12-11, and their BLS12-381 support on 2026-12-28. The PLONK compute figure of 15.4 is Mosaic's own benchmark. Nothing was built or measured for this spec.
+The facts below were read from each project's own repository or documentation between 2026-12-09 and 2026-12-11, and their BLS12-381 support on 2026-12-28. The BN254 figure for PLONK in 15.4 is Mosaic's own benchmark. Only the arkworks scheme was built and measured, as a 4x4 prototype on 2026-12-30.
 
 | Scheme | Circuit written in | Browser prover | Rust SDK prover | On-chain verifier |
 | --- | --- | --- | --- | --- |
-| Groth16, arkworks 0.6.0 with `ark-bls12-381` 0.6.0 | Rust | Our prover compiled to WebAssembly | The same code, native | The program's own BLS12-381 verifier; the key and proof conversion is written by hand |
-| Groth16, gnark 0.16.5, its BLS12-381 backend | Go | gnark's own WebAssembly build, experimental and unaudited; its BLS12-381 support is not checked | Needs a bridge to Go | The program's own BLS12-381 verifier; gnark's key and proof format is converted by hand. The circuit uses no commitment extension, so it uses none of gnark's gadgets that call `Commit`. The key converter refuses a gnark key that has a commitment key, and the program refuses a proof whose length is not that of three points |
-| Groth16, Circom with snarkjs 0.8.1 | Circom, compiled with `--prime bls12381`; each circomlib template used is checked for that prime | snarkjs, over `bls12381` | A second prover, in Rust | The program's own BLS12-381 verifier; the conversion from snarkjs's key and proof files is written by hand |
-| PLONK, Circom with snarkjs | Circom, compiled with `--prime bn128` | snarkjs | Not checked | `mosaic-plonk`; whether its crates fit a Pinocchio program is not checked |
+| Groth16, arkworks 0.6.0 with `ark-bls12-381` 0.6.0 | Rust | Our prover compiled to WebAssembly: 0.1 s for a 4x4 board in headless Chrome, with a module of 132 KB and a key of 60 KB after brotli. All three board sizes are measured in 15.12 | The same code, native | The program's own BLS12-381 verifier. Proofs need no conversion: arkworks writes points in the encoding of 15.11. The verifying key's conversion is written by hand |
+| Groth16, gnark 0.16.5, its BLS12-381 backend | Go | gnark's CPU prover compiled to WebAssembly by the Go compiler (15.14). gnark's own browser build, which uses WebGPU, is experimental and not used | None: it would need a bridge to Go | The program's own BLS12-381 verifier. gnark writes points in the encoding of 15.11, so only the order and the signs of the key's points are converted. The circuit uses no commitment extension, so it uses none of gnark's gadgets that call `Commit`. The key converter refuses a gnark key that has a commitment key, and the program refuses a proof whose length is not that of three points |
+| Groth16, Circom 2.2.3 with snarkjs 0.8.1 (15.15) | Circom, compiled with `--prime bls12381`. The circuit uses no circomlib template | snarkjs, over `bls12381`. It is licensed under GPL-3.0, so its prover is a package of its own and the web app that ships it is under GPL-3.0 | None: it would need a second prover, in Rust | The program's own BLS12-381 verifier; the conversion from snarkjs's key and proof files is written by hand |
+| PLONK, gnark 0.16.5, its BLS12-381 backend (15.16) | The Go circuit of 15.14 | gnark's CPU prover compiled to WebAssembly, as in 15.14 | None | The program's own, to be written over the BLS12-381 syscalls |
 
-arkworks is proposed first because one prover, in the program's own language, serves both SDKs.
+arkworks comes first because one prover, in the program's own language, serves both SDKs.
 
 Noir with Sunspot is not a candidate: Sunspot proves and verifies only over BN254. Its README says so, and its Solana verifier library, `gnark-verifier-solana` 2.0.0, depends on `ark-bn254` and the `alt_bn128` syscalls.
 
@@ -1202,9 +1326,14 @@ Mosaic also has an adapter from arkworks keys and proofs to the on-chain byte la
 
 ### 15.6 Setup on devnet
 
-- **Groth16 schemes** use a setup run by one person, who could therefore forge proofs. Each key from such a setup is compiled only under the devnet build feature, together with a fixed marker string, `sudoku-bounty/insecure-test-setup/v1`, kept in the binary's read-only data. A test builds the mainnet binary and fails if the marker, or the bytes of any key from such a setup in the form the program compiles in, are in it; the marker can be found in the deployed devnet binary (15.2).
-- **The PLONK scheme** uses the output of a public ceremony and needs no setup of ours.
-- **Before real funds,** every Groth16 circuit needs a ceremony with several independent participants (14.2).
+- **Groth16 schemes** use a setup run by one party. Whoever ran it could have kept its secrets and forge proofs.
+  - **Randomness.** The setup draws its secrets from the operating system and drops them when it ends. They are not derived from a published seed, with which anyone could take every devnet pool.
+  - **Files.** It writes one proving key and one verifying key per board size, and both are committed. A proving key is not secret.
+  - **Marker.** The verifying key's file starts with the text `sudoku-bounty/insecure-test-setup/v1`. The program compiles the whole file in and refuses to read a test key without the marker (`InvalidVerifyingKey`), so the marker is in every binary that holds such a key.
+  - **Build feature.** These keys are compiled in only under the program's `devnet-test-keys` feature, which is off by default. Without it no scheme has a key, and creating a proof-mode bounty fails with `UnsupportedScheme`.
+  - **Test.** A test reads both binaries. The one built without the feature contains neither the marker nor any point of a test key; the form of a point at infinity, which is almost all zeros, is not searched for. The one built with it contains the marker and every key.
+- **The PLONK scheme** uses the output of a public ceremony and needs no setup of ours. Its keys are still compiled in only with `devnet-test-keys`, because its verifier is unaudited. They carry a marker of their own, `sudoku-bounty/unaudited-verifier/v1`, and the test above looks for it in both binaries in the same way.
+- **Before real funds,** every Groth16 circuit needs a ceremony with several independent participants (14.2). Its keys get a new scheme id.
 
 ### 15.7 Research track
 
@@ -1223,24 +1352,277 @@ These were examined and are not planned. Step 3 in 15.4 would start from the fou
 
 - **Total and silent failures.** A leaked setup secret, a missing constraint or a missing check in the program's own verifier lets an outsider take every pool that accepts that scheme, and ordinary tests show none of them (11.4).
 - **The chosen scheme.** A bounty's pool is only as safe as the one scheme its creator chose (15.2).
-- **A broken scheme stays live until an upgrade.** Verifiers are compiled in, so switching one off takes a program upgrade. Bounties that accept it stay exposed until then (13.17).
+- **A broken scheme stays live until an upgrade.** Verifiers are compiled in, so switching one off takes a program upgrade. Bounties that accept it stay exposed until then (15.2).
 - **Many circuits.** Every scheme needs a circuit, a key and a review per board size.
-- **Unaudited parts.** arkworks describes itself as an academic prototype. Mosaic is unaudited. gnark's browser build is experimental. The program's own BLS12-381 verifier is new code that no one else uses: it gets its own review and tests, including points off the curve and outside the subgroup.
-- **BN254.** PLONK and its verifier `mosaic-plonk`, which Mosaic's README lists as a KZG-PLONK BN254 verifier, use BN254, which the Ethereum Foundation now says to treat as insecure (15.4). Step 2 is devnet only; whether it moves to another curve is open (13.20).
-- **The BLS12-381 syscalls.** They are active on devnet; mainnet was not checked. Program tests need the feature on in Mollusk 0.16.4 and LiteSVM 0.18.4, and the syscalls' declarations must build with Pinocchio and platform tools v1.57. Neither the test runtimes nor the declarations are confirmed yet (plan section 7).
-- **Tight limits for PLONK.** Verification leaves about 400,000 compute units for the rest of the transaction. Whether the proof fits in one transaction next to the token accounts is not checked.
+- **Unaudited parts.** arkworks describes itself as an academic prototype. gnark's PLONK backend over BLS12-381 has not been checked for an audit. The program's own BLS12-381 verifier is new code that no one else uses: it gets its own review and tests, including points off the curve and outside the subgroup.
+- **A PLONK verifier of our own.** No reusable one exists over BLS12-381, so the program gets a second hand-written verifier. It is larger than the first: it replays the proof's transcript and does field arithmetic for which Solana has no syscall. It stays on devnet until audited.
+- **The BLS12-381 syscalls.** They are active on devnet; mainnet was not asked (15.4). They work in Mollusk 0.16.4 and LiteSVM 0.18.4, and their declarations build with Pinocchio and platform tools v1.57.
+- **Limits for PLONK.** Its compute is not measured. By calculation its largest transaction leaves 11 bytes free, with a separate fee payer (15.16).
 - **Crowding still applies.** Every submission writes the one Bounty account (12.4).
 
-The open questions for this phase are 13.12, 13.13, 13.15 to 13.17 and 13.20.
+No question of section 13 is open for this phase.
 
 ### 15.9 Sources
 
 - Groth16 on Solana: [groth16-solana](https://github.com/Lightprotocol/groth16-solana) (BN254 only); [SIMD-0388, BLS12-381 syscalls](https://github.com/solana-foundation/solana-improvement-documents/pull/388) and [their implementation](https://github.com/anza-xyz/cryptography)
+- PLONK's setup and verifier: [Ethereum's KZG ceremony](https://github.com/ethereum/kzg-ceremony), [its verifier and set sizes](https://github.com/ethereum/kzg-ceremony-verifier), [the last challenge attack](https://eprint.iacr.org/2024/398)
 - BN254: [Ethereum Foundation, "A security warning about the BN254 curve"](https://blog.ethereum.org/2026/12/06/bn254-security-warning)
 - Toolchains: [arkworks groth16](https://github.com/arkworks-rs/groth16), [gnark's BLS12-381 Groth16 backend](https://github.com/Consensys/gnark/tree/v0.16.5/backend/groth16/bls12-381), [Circom's primes](https://github.com/iden3/circom/blob/master/mkdocs/docs/getting-started/compilation-options.md), [snarkjs](https://github.com/iden3/snarkjs), [Sunspot](https://github.com/reilabs/sunspot) and [its Solana verifier library](https://github.com/reilabs/sunspot/tree/main/gnark-solana/crates/verifier-lib) (BN254 only), [gnark WebGPU and WebAssembly backend](https://github.com/Consensys/gnark/tree/v0.16.5/backend/accelerated/webgpu), [Plonky3](https://github.com/Plonky3/Plonky3)
 - Verifier libraries and reference code: [Mosaic](https://github.com/wienerlabs/mosaic)
 - Hash-based routes: [PQZK full-chain](https://github.com/pqzk-labs/solana-pqzk-fullchain) and [its paper](https://eprint.iacr.org/2025/1741), [Aspis ZK](https://github.com/DJBarker87/aspisZK), [ShorStop](https://github.com/LimeChain/ShorStop), [Winterfell](https://github.com/facebook/winterfell), [STARKPack](https://www.nethermind.io/blog/starkpack-aggregating-starks-for-shorter-proofs-and-faster-verification)
 - Survey: [ZK on Solana in 2026: a practical comparison](https://aspis.djbmaths.uk/research/zk-on-solana-2026/), written by the author of Aspis
+
+### 15.10 Proof mode in the program
+
+#### Creation
+
+`create_bounty_*` with `mode = 1` makes the checks of 5.3, in the same order, with these in place of the schedule check:
+
+- `scheme` names a scheme that this build has a key for, at this `box_side`. Anything else fails with `UnsupportedScheme`: `0`, an unknown id, and a scheme without a key for the board size.
+- `commit_deadline` is zero, `reveal_deadline >= now + MIN_PROOF_WINDOW` and `reveal_deadline <= now + MAX_SCHEDULE`. Otherwise `InvalidSchedule`.
+
+`reveal_deadline` is the bounty's **expiry**. Proofs are accepted before it, and from it the creator can take back unwon prizes. The minimum of one hour is there because a shorter window is easy to crowd out (6, row 20).
+
+#### Winner record
+
+Seeds: `["winner", bounty, solver]`. One per winning wallet per bounty.
+
+| Field | Size | Meaning |
+| --- | --- | --- |
+| `discriminator` | 1 | `3` for a WinnerRecord |
+| `version` | 1 | layout version, `1` |
+| `bump` | 1 | canonical PDA bump |
+| `bounty` | 32 | the bounty that was won |
+| `solver` | 32 | who won |
+| `bounty_created_slot` | 8 | copy of the bounty's `created_slot` |
+
+Total: 75 bytes. The solver pays the rent deposit and gets it back with `close_winner_record`. The rules of 5.3 for a Submission hold for it as well: when it exists, how its version is treated, and that its address is checked against the signer, never against its own `solver` field.
+
+#### `submit_proof_sol` and `submit_proof_token`
+
+Arguments: `proof` (bytes).
+
+| Variant | Accounts |
+| --- | --- |
+| `submit_proof_sol` | solver (s, w), bounty (w), winner record (w), System Program |
+| `submit_proof_token` | solver (s, w), bounty (w), winner record (w), mint, vault (w), solver token account (w), token program, System Program |
+
+Checks, in this order, so that the costly one comes last:
+
+- The Bounty's `asset` matches the instruction, and its `mode` is 1.
+- Now is before `reveal_deadline`, and the unwon prizes have not been refunded (`BountyExpired`). The second condition matters only if the clock ever went back (6, Clock).
+- `winners_len < max_winners` (`BountyFull`).
+- This build has a key for the bounty's `scheme` and `box_side` (`UnsupportedScheme`).
+- The winner record is the PDA for `(bounty, signer)`. It does not exist, or it belongs to an earlier instance: its `bounty_created_slot` differs from the Bounty's `created_slot`. Otherwise `AlreadyWon`.
+- Token variant: the mint and the vault are the bounty's own, and the destination is a token account whose authority is the solver and is not the vault, as in `claim_token`. The solver signs, so it need not be their associated token account.
+- The proof verifies for the public inputs of 15.3, built from the signer's address and the Bounty's givens (15.11).
+
+Effects:
+
+- Create the winner record, tolerating lamports already at its address, or overwrite the earlier one.
+- Increment `winners_len`, then pay one prize to the solver with the settlement routine, which increments `claimed`. `winners` and `commit_count` stay zero.
+
+There is no second step: the solver is paid in the transaction that carries the proof. "The first N solvers" are the first N whose transactions land.
+
+#### `close_winner_record`
+
+No arguments.
+
+Accounts: solver (s, w), winner record (w), bounty.
+
+Lets a winner recover the record's rent once the bounty is gone.
+
+Checks:
+
+- The record is the PDA for `(record.bounty, signer)`.
+- The bounty account passed in is at the address stored in `record.bounty` (`BountyMismatch`).
+- No Bounty exists at that address, or its `created_slot` differs from the record's. Otherwise `CloseNotAllowed`: while the instance exists, the record is what keeps the wallet from winning again.
+
+Effect: close the record and return all its lamports to the solver.
+
+#### Lifecycle
+
+| Action | When it is allowed |
+| --- | --- |
+| `submit_proof_*` | before the expiry, while a slot is free |
+| `close_bounty_*`: refund and close | from the expiry, or as soon as all N prizes are paid |
+| `close_winner_record` | once the bounty is closed |
+
+Every winner is paid at once, so `claimed == winners_len` always holds, and one `close_bounty_*` both refunds and closes. After the Nth winner nothing more can be won and the creator can close the bounty at once (R5, R6).
+
+### 15.11 The Groth16 verifier
+
+It answers one question: does this proof hold for these public inputs under this key? It uses the BLS12-381 syscalls and no other cryptography.
+
+**Encoding.** Every point is in the big-endian encoding of the Zcash specification, which the syscalls read and arkworks writes.
+
+- **Proof.** A in G1 (48 bytes), B in G2 (96) and C in G1 (48), compressed: exactly 192 bytes. It is the only form accepted.
+- **Verifying key.** Uncompressed: `-alpha` in G1 (96 bytes), `beta`, `-gamma` and `-delta` in G2 (192 each), then points in G1 (96 each): one constant, and one per public input. Three points are stored negated, so the program never negates one.
+
+**Steps and errors.** The first that fails decides the error.
+
+| Step | Refuses | Error |
+| --- | --- | --- |
+| 1. The key has one point per public input, and the constant | A key of another size | `InvalidVerifyingKey` |
+| 2. The proof has 192 bytes | Any other length | `InvalidProofLength` |
+| 3. None of A, B and C has the infinity flag set | The point at infinity, which decompression would accept | `InvalidProofPoint` |
+| 4. Decompress A, B and C | A coordinate that is not below the field's prime, a missing compression flag, a point off its curve or outside its subgroup | `InvalidProofPoint` |
+| 5. Fold the public inputs: `X` = the constant plus each input times its point | Nothing a caller can cause. A failing syscall means a bad key | `InvalidVerifyingKey` |
+| 6. The pairing syscall on `(A, B)`, `(-alpha, beta)`, `(X, -gamma)` and `(C, -delta)` | Nothing a caller can cause: the points of the proof have passed step 4. A failing syscall means a bad key | `InvalidVerifyingKey` |
+| 7. The product of the four pairings is 1 | Every proof that does not hold | `InvalidProof` |
+
+- **Where the key is checked.** The converter refuses a key with a point off its curve, outside its subgroup or at infinity, or with another number of points than the board size needs, and a test repeats those checks on every key compiled in. The multiplication and the pairing check the curve and the subgroup of their points once more on each call. The addition checks the curve only. The constant point is only ever added, so its subgroup is covered by the pairing's check of `X`.
+- **Return values.** A syscall reports a refused input by its return value and leaves the result unwritten. The program checks the value of every call and never reads a result after a failure.
+- **Malleability.** A valid proof can be turned into another valid proof of the same statement. Nothing in the program treats a proof's bytes as unique (15.2).
+- **Host builds.** Off-chain, the same steps call `solana-bls12-381-syscall`, which the runtime itself uses for these syscalls. That is a second code path, so tests on the host say nothing about how the program calls the syscalls (15.13).
+
+### 15.12 The first scheme's circuit and keys
+
+`circuits/arkworks/` holds the circuit, the native prover, the key converter and the setup. The program does not depend on it.
+
+**Circuit.** One circuit for a board of any side `n = box_side^2`. The board side is fixed when the key is made. Its rules:
+
+| Rule | Constraints | 4x4 | 9x9 | 16x16 |
+| --- | --- | --- | --- | --- |
+| Each given is 0 or its cell | 1 per cell | 16 | 81 | 256 |
+| Each cell is from 1 to n: the product of `cell - k` for k from 1 to n is 0 | `n - 1` per cell | 48 | 648 | 3,840 |
+| Any two cells that share a row, column or box differ: their difference has an inverse | 1 per pair | 56 | 810 | 4,992 |
+| The packed givens equal the public input | 1 per chunk | 1 | 3 | 9 |
+| The wallet's inputs are used | 1 per chunk | 2 | 2 | 2 |
+| Total | | 123 | 1,544 | 9,099 |
+
+**Prover.** It refuses a solution that does not satisfy the circuit. arkworks makes that check in debug builds only, and otherwise returns a proof that does not verify. It refuses a proving key of another board size. Its random scalars `r` and `s` are drawn from a generator seeded with the SHA-256 of a tag, 32 bytes of entropy, the wallet, the givens and the solution. The entropy must be fresh for every proof: whoever can guess it can test guesses of the solution against the proof. The statement is hashed in because repeating `r` and `s` is worse: from two or three proofs of one solution for different wallets that share them, anyone can compute a proof for a further wallet without the solution.
+
+**Keys.** Each board size has a proving key, `circuits/arkworks/keys/<n>x<n>.pk`, in arkworks' uncompressed form, and a verifying key in the form of 15.11, `program/src/admission/proof/keys/<n>x<n>.vk`. The setup writes all of them in one run, or nothing when one of the files exists, and a test checks that each pair belongs together. Whoever swaps the proving key a client loads can test guesses of the solution against its proofs, so the SDKs carry the SHA-256 of each proving key and refuse another. Reading a key does not check its points, so the hash is the only check of the file. The uncompressed form was chosen by measuring both in headless Chrome on one laptop:
+
+| | 4x4 | 9x9 | 16x16 |
+| --- | --- | --- | --- |
+| Key, uncompressed | 73,584 bytes, read in 2 ms | 939,984 bytes, 8 ms | 5,942,640 bytes, 45 ms |
+| Key, compressed | 36,816 bytes, read in 0.2 s | 470,016 bytes, 1.8 s | 2,971,344 bytes, 10.9 s |
+| Proving, one thread | 0.09 s | 0.8 s | 4.6 s |
+
+Reading a compressed key takes a square root per point, which costs about twice the time of the proof itself.
+
+### 15.13 Tests of proof mode
+
+| Level | What it covers |
+| --- | --- |
+| Encoding | Shared vectors, checked by the program and by the circuit crate |
+| Circuit | It agrees with `sudoku-core` on valid and invalid grids of every board size. Adversarial witnesses, set directly in the constraint system and not by the honest witness generator, that break one instance of one rule and nothing else leave it unsatisfied: every pair of cells that shares a row, column or box, by `sudoku-core`'s answer, and no other pair; the range and the given of every cell; every byte of the packed givens and of the wallet. The table of 15.12 |
+| Verifier | In the built program: rows 2, 3, 4 and 7 of 15.11, for each of A, B and C where the row applies, with the error. In a small SBF program made only for tests, which compiles the same verifier source and takes the key from an account: rows 1, 5 and 6, by keys that make each syscall fail. On the host: the same answer as `ark-groth16` on valid and invalid proofs. A public input of zero and one of 31 bytes of `0xFF` |
+| Keys | Every compiled-in point is on its curve, in its subgroup and not at infinity, except that a `Q` point of a PLONK key may be (15.16); each verifying key belongs to its proving key; the two binaries of 15.6. Once a scheme is on devnet, the SHA-256 of each of its keys, pinned by scheme id and board size |
+| Instructions | One failing test per check of 15.10, with its error, and the success paths, `close_winner_record` and a winner record address that already holds lamports included |
+| Shared scheme tests | A valid proof wins. These fail: one sent by another wallet, one made for other givens, a second one from the same wallet, one sent after the last slot is taken, after expiry or after the refund, and one for a bounty that is not in proof mode or whose scheme this build does not have |
+| Flows | Whole lifecycles for SOL, SPL Token and Token-2022: N winners and a close at once, fewer than N and a refund at expiry, a bounty re-created at the same address, in a later slot and in the same one |
+| Attacks | Rows 33 to 36 and 39 to 42 of section 6 in the built program, and row 43 once PLONK is built. Row 37 is the Circuit level and row 38 the Keys level |
+| Measurements | Compute units of `submit_proof_*` for each board size and asset kind, and the largest transaction, in `docs/compute.md` |
+
+### 15.14 The second scheme: Groth16 with gnark
+
+`circuits/gnark/` is a Go module with the circuit, the prover, the key converter and the setup. The statement, its encoding and the rules are those of the first scheme (15.3, 15.12), and the program verifies its proofs with the verifier of 15.11. The scheme adds to the program three keys, `program/src/admission/proof/keys/gnark/<n>x<n>.vk`, and their rows in the scheme table.
+
+- **Circuit.** One circuit for a board of any side. gnark's compiler writes some rules as two rows, so it has 156, 1,709 and 9,620 constraints for the three board sizes.
+- **Public inputs.** Every public input, the givens' included, is multiplied by itself in a row of its own. The argument that a seen proof cannot be changed into one for other public inputs needs each of them to be present in the first factors of the constraints, independently of every other variable. arkworks adds a row per public input for this. gnark does not, so the circuit does.
+- **No commitment.** The converter refuses a key with a commitment key, and the prover a proof with a commitment. Of the key's points the converter checks what 15.11 asks for.
+- **Prover.** Only the TypeScript SDK has one: `@sudoku-bounty/sdk/provers/gnark`, gnark's CPU prover compiled for the browser with Go 1.27.4. gnark draws the randomness of each proof from Go's `crypto/rand`, which is `crypto.getRandomValues` in a browser and in Node. The Rust SDK knows the scheme and has no prover for it (15.2).
+- **Files.** The prover reads two files per board size: the proving key, `keys/<n>x<n>.pk`, in gnark's raw form, whose points are not checked on reading, and the compiled constraint system, `keys/<n>x<n>.r1cs`, which a gnark key does not contain. The SDK carries the SHA-256 of both and refuses others (15.12).
+- **Setup.** A one-party setup as in 15.6, with its own secrets and the same marker in the binary. It writes all files or, when one exists, none.
+
+Measured in Node 24 on one laptop, in one thread, beside the first scheme:
+
+| | arkworks | gnark |
+| --- | --- | --- |
+| Module, and with brotli | 0.45 MB, 0.13 MB | 10.7 MB, 2.2 MB |
+| Proving key and constraint system, 4x4, 9x9, 16x16 | 74 KB, 940 KB, 5.9 MB | 93 KB, 901 KB, 5.5 MB |
+| Proof, 4x4, 9x9, 16x16 | 0.09 s, 0.8 s, 4.7 s | 0.3 s, 1.3 s, 6.9 s |
+
+The tests of 15.13 apply to this scheme as well: the shared scheme tests, the adversarial witnesses, and the checks of its keys and of the converter. The verifier's own tests are not repeated, because no line of it changes.
+
+### 15.15 The third scheme: Groth16 with Circom
+
+`circuits/circom/` holds the circuit in Circom and its keys; the key converter and the setup, which use snarkjs, are in the prover's package. As with the second scheme, the statement, its encoding, the rules and the program's verifier stay as they are, and the program gets three keys, `program/src/admission/proof/keys/circom/<n>x<n>.vk`, and their rows.
+
+- **Circuit.** One template for a board of any side, compiled per board size with `--prime bls12381`. It uses no circomlib template, so none has to be checked for that prime. A value that the circuit assigns without a constraint (`<--`) is always one that the next line constrains: the inverses of the differing cells are the only ones. Every public input is squared in a constraint of its own, as in 15.14. snarkjs adds a row per public input itself; the squares keep the property in the circuit and not in the tool.
+- **Setup.** snarkjs's own two phases, run by one party: a powers-of-tau phase over BLS12-381 and a contribution to each circuit's key. A key without that contribution has `delta` equal to `gamma`, and anyone can forge proofs for it. The converter refuses such a key, one whose powers of tau nobody contributed to (`alpha` or `beta` is the generator), and what 15.11 asks it to refuse. The setup writes all files or, when one exists or a write fails, none. Tests compare each proving key with the constraint system beside it, so that a key of a weaker circuit is found.
+- **Randomness.** snarkjs draws a proof's two random values from a ChaCha20 stream that it seeds once per thread, from `crypto.getRandomValues` in a browser and the operating system in Node. Where `getRandomValues` is missing it would use `Math.random`, so the prover refuses to prove there.
+- **Prover.** snarkjs, in the browser and in Node, from a package of its own, `@sudoku-bounty/prover-circom` in `sdk/ts-prover-circom/`. snarkjs starts no workers of its own: in a browser the prover runs in one worker and in Node in the calling thread, like the others (7.5). It reads two files per board size from `circuits/circom/keys/`, the proving key, `<n>x<n>.zkey`, and the witness program that Circom compiled to WebAssembly, `<n>x<n>.wasm`, and refuses either when its SHA-256 is not the one it carries. The constraint system beside them, `<n>x<n>.r1cs`, is for tests. CI compiles the circuit again and compares it and the witness program with the committed files.
+- **Licence.** snarkjs is under GPL-3.0. The package and the web app, which ships it, are therefore under GPL-3.0, and the app's footer links to its source code. The program, the circuits and the SDKs do not contain snarkjs.
+- The Rust SDK knows the scheme and has no prover for it (15.2).
+
+Measured on one laptop. Compute is for the whole `submit_proof_sol` instruction with the winner record's address at the first candidate; each further candidate adds 356 units (`docs/compute.md`):
+
+| | 4x4 | 9x9 | 16x16 |
+| --- | --- | --- | --- |
+| Constraints, non-linear and linear | 123 and 1 | 1,544 and 3 | 9,099 and 9 |
+| Proving key and witness program | 92 KB and 41 KB | 1.15 MB and 65 KB | 7.2 MB and 197 KB |
+| Proof in headless Chrome, one thread, files loaded | 0.15 s | 0.8 s | 4.2 s |
+| `submit_proof_sol` | 90,170 | 100,416 | 131,030 |
+
+The tests are those named at the end of 15.14.
+
+Circomspect 0.9.0 was run with `--curve BLS12_381` on `sudoku.circom` itself: it does not report on included files, so a run on `9x9.circom` finds nothing whatever the circuit holds. It gives no error, three warnings and twelve notes. Each warning is meant: the inverse is assigned with `<--` and constrained on the next line, and the inverse and the square of a public input each occur in one constraint only. The notes say that field arithmetic wraps, which the rules account for, and that a loop counter is compared, which stays below 17.
+
+### 15.16 Design of the PLONK scheme
+
+Step 2 of 15.4. This is a design: nothing of it is built, and it starts once a proof of step 1 has been verified on devnet. It would get scheme id 4.
+
+- **Statement and circuit.** Those of 15.14, compiled with gnark's PLONK compiler. The proof system is gnark 0.16.5's PLONK over BLS12-381 with KZG commitments and SHA-256 challenges, without its commitment extension.
+- **Setup.** One public ceremony for every circuit: the KZG ceremony of Ethereum, over BLS12-381. It is sound if one contributor was honest. Its output has four independent sets, of 2^12, 2^13, 2^14 and 2^15 points in G1. gnark needs three more points than the power of two that holds the gates:
+
+| | 4x4 | 9x9 | 16x16 |
+| --- | --- | --- | --- |
+| Gates | 307 | 3,407 | 19,211 |
+| Points needed | 515 | 4,099 | 32,771 |
+| Set | 2^12 | 2^13 | none: the largest has 32,768 |
+
+- **Board sizes.** 4x4 and 9x9. 16x16 needs a larger ceremony, such as Filecoin's over the same curve, or a circuit of at most 16,384 gates. Neither is planned.
+- **Key preparation.** A tool reads the ceremony's published transcript, checks its SHA-256 against one written in the repository, checks with pairings that the points of a set are powers of one secret, checks that each set starts at the standard generators of G1 and G2, which the program uses, and derives gnark's files. Every step is deterministic, so anyone can repeat it and compare. The proving key's points in Lagrange form are derived, not taken from elsewhere.
+- **Reference.** gnark v0.16.5, `backend/plonk/bls12-381/verify.go`, with the commit of gnark-crypto that `circuits/gnark/go.mod` pins. Where this section and that code differ and the difference is not listed below, the code is right and this section is corrected.
+- **Proof.** Exactly 624 bytes, in one accepted form: nine points in G1, compressed as in 15.11 (48 bytes each), then six field elements, big-endian (32 bytes each), in this order: `L`, `R`, `O`, `Z`, `H0`, `H1`, `H2`, `W`, `W'`, `l`, `r`, `o`, `s1`, `s2`, `zw`. `W` opens at `zeta` and `W'` at `omega * zeta`; `l` to `s2` are the values at `zeta`, and `zw` is the value of `Z` at `omega * zeta`. All fifteen are chosen by whoever sends the proof. gnark writes 664 bytes: two length fields more, and the value of the linearised polynomial, which the verifier computes. The prover module converts, and is the only code that does.
+- **Size.** The largest transaction, `submit_proof_token` with the creation of the token account, has 1,125 bytes, and 1,221 with a separate fee payer: 693 and 789 with a Groth16 proof of 192 (`docs/compute.md`), plus 432. The limit is 1,232.
+- **Verifying key.** A marker, the text `sudoku-bounty/unaudited-verifier/v1`; eight points in G1, uncompressed: `S1`, `S2`, `S3`, `Ql`, `Qr`, `Qm`, `Qo`, `Qk`; the secret of the ceremony's set for this board size times the generator of G2, uncompressed; then `1/n`, `omega` and the coset shift `u`, big-endian. The size of the domain `n`, the power of two that holds the gates, and the number of public inputs `k` are in the scheme table. The key tool refuses a key with commitment points (`Qcp`), another `k` than 15.3 gives for the board, or a point off its curve or outside its subgroup. A `Q` point may be at infinity: a selector that is zero everywhere commits to it. The other points may not.
+- **Hashes.** All are SHA-256. A point is hashed as its 96 uncompressed bytes, those of the key and those the program computes included; the point at infinity is the byte `0x40` and 95 zeros. A field element is hashed as 32 bytes, big-endian. A hash becomes a field element when it is read as a big-endian number and reduced by the prime. A name is hashed as its ASCII letters. `previous` is the 32 bytes of the hash before it, not reduced.
+
+| Challenge | Hash of |
+| --- | --- |
+| `gamma` | `"gamma"`, `S1`, `S2`, `S3`, `Ql`, `Qr`, `Qm`, `Qo`, `Qk`, the public inputs, `L`, `R`, `O` |
+| `beta` | `"beta"`, previous |
+| `alpha` | `"alpha"`, previous, `Z` |
+| `zeta` | `"zeta"`, previous, `H0`, `H1`, `H2` |
+| `v`, which folds the openings at `zeta` | `"gamma"`, `zeta`, `D`, `L`, `R`, `O`, `S1`, `S2`, `d`, `l`, `r`, `o`, `s1`, `s2`, `zw` |
+| `lambda`, which joins the two openings | `"lambda"`, `F`, `W`, `Z`, `W'`, `zeta`, `v` |
+
+  `D` is the commitment to the linearised polynomial, `d` its value at `zeta`, and `F` the folded commitment (steps 6 and 7). In the last two rows `zeta` and `v` are the reduced elements.
+
+**Steps and errors.** The first that fails decides the error. The public inputs are `p[0]` to `p[k-1]`.
+
+| Step | Refuses | Error |
+| --- | --- | --- |
+| 1. The key has the marker and the length above, and the public inputs are `k` | A key of another form | `InvalidVerifyingKey` |
+| 2. The proof has 624 bytes | Any other length | `InvalidProofLength` |
+| 3. None of the nine points has the infinity flag set, and each decompresses | As steps 3 and 4 of 15.11 | `InvalidProofPoint` |
+| 4. Each of the six field elements is below the prime | A second way to write an element | `InvalidProof` |
+| 5. Derive `gamma`, `beta`, `alpha`, `zeta`. Invert the product of `zeta - omega^i` for `i` from 0 to `k-1`, and compute from it `L1`, the first Lagrange polynomial at `zeta`, and `PI`, the sum of each public input times its Lagrange polynomial at `zeta` | A product of zero, which has no inverse | `InvalidProof` |
+| 6. Compute `d = -(PI - alpha^2*L1 + alpha*(l + beta*s1 + gamma)*(r + beta*s2 + gamma)*(o + gamma)*zw)`, and `D` from the key's points, `Z`, `H0`, `H1` and `H2` as gnark does | Nothing a caller can cause. A failing syscall means a bad key | `InvalidVerifyingKey` |
+| 7. Derive `v`. Compute `F = D + v*L + v^2*R + v^3*O + v^4*S1 + v^5*S2`, and the value `f` from `d`, `l`, `r`, `o`, `s1`, `s2` in the same way | As step 6 | `InvalidVerifyingKey` |
+| 8. Derive `lambda`. The pairing syscall on `(F + lambda*Z - (f + lambda*zw)*G1 + zeta*W + lambda*omega*zeta*W', G2)` and `(-(W + lambda*W'), secret*G2)` | As step 6 | `InvalidVerifyingKey` |
+| 9. The product of the two pairings is 1 | Every proof that does not hold | `InvalidProof` |
+
+**Differences from gnark's verifier.** These are all of them, and each is intended:
+
+- gnark accepts a point at infinity in a proof. The program refuses it, as in 15.11.
+- gnark receives `d` and compares it with the value it computes. The program is not sent it and uses its own, which goes into the same hash.
+- gnark's inversion turns zero into zero and goes on. The program refuses.
+- **The last challenge.** gnark joins the two openings with a random number of its own. A program has no randomness, so it hashes. The hash covers everything step 8 depends on: `F`, `Z`, `W`, `W'` and `zeta` directly, and every value through `v`. A verifier that left out `W` or `W'` could be given a forged proof; that flaw was found in gnark's Solidity verifier in 2023 (GHSA-7p92-x423-vwj6).
+
+**The rest of the design:**
+
+- **Inversion.** The program computes the one inverse itself. The runtime has a syscall for modular powers, which would give it cheaply, behind a feature that was not checked for devnet (first steps, below). An inverse sent with the proof and checked by one multiplication would cost far less compute, but 32 bytes, and with a separate fee payer the largest transaction would no longer fit.
+- **Prover.** gnark's own, with fresh randomness from the system for every proof, as 15.12 asks, and with SHA-256 for both of its hashes, its default. It refuses a wrong solution before proving.
+- **Cost.** Estimated, not measured. The syscalls: 9 decompressions, 19 multiplications and their additions in G1, and a pairing of two pairs, about 148,000 compute units at the prices of the pinned runtime. The field arithmetic runs in the program itself and comes on top, the inversion above all. The total is likely above the default 200,000 units per instruction and has to leave room below 1.4 million per transaction. The target of 5.8 therefore does not hold for this scheme, and the SDK sets the limit per scheme.
+- **First steps of the build.** Before anything else, the compute of the field arithmetic is measured in a small program, and it is asked whether the syscall for modular powers is active on devnet and in the test runtimes. How the group syscalls treat infinity is checked too: a key point at infinity, and the results at infinity that a sender causes with `l`, `r` or `o` equal to zero. If they refuse one, the program leaves out that term. If the total leaves less than half of the transaction's units free, the design is revised here first. The alternative is then to send the inverse, and to create the token account in a transaction of its own when there is a separate fee payer.
+- **Tests.** Those of 15.13 and 15.14, with the steps above in place of those of 15.11. The verifier's own tests also compare it with gnark's on valid proofs and on proofs damaged in every element, compare every intermediate challenge with gnark's but the last, which gnark does not have, check that a proof with `l`, `r` or `o` set to zero fails with `InvalidProof`, and make a proof that would pass if the last hash left out `W` or `W'`.
+- **Where it runs.** Devnet only, although its setup is not a one-party one: its verifier is ours and unaudited. Its keys are compiled in only with `devnet-test-keys`, like those of the other schemes (15.6).
 
 ## 16. Change log
 
@@ -1291,3 +1673,16 @@ Every change to this spec made after it was accepted as the basis for the build 
 | 2026-12-29 | 4.2: the tool that publishes the IDL is a pinned development dependency | The README gave the upgrade authority's key to a tool whose dependencies no lockfile fixed |
 | 2026-12-29 | 8: the words of Under the hood beside each drawing and the hints are written for a reader who sees a stage for the first time and knows little about zero-knowledge proofs: a few short sentences, six at most, that say what the drawing shows and what the stage does, with a term of the field explained in everyday words where the proof system's stages first use it, in the order of the stages, where they had been a line or two that named the stage; the stage's name stays as its title; a stage's notes and labels are written in the same plain language, each label still opening with its mark; the plain words keep every mark and qualifier that the stage or the specification attaches to what it shows, keep the name of a check or a part that section 8 or 9 asks them to name, and claim nothing about the program that the specification does not; a hint may take two short sentences, where it took one. 9: the App row speaks of a stage's plain words, not of a line, and the Manual row adds a two-sentence hint on a phone and a read for unexplained terms. No stage, drawing, value or figure changes | Asked for by the developer: the words beside the drawings and the hints were dense with terms, and a first-time reader could not follow what the screen showed |
 | 2026-12-30 | 8: the verdict of Under the hood names what ended a live run in which no check failed, and says so when it is not known whether a transaction landed, with that transaction's stages marked as not known, and a signed transaction that the app cannot name counted as the one that pays. 9: the App row tests both | A run that was declined, cancelled or expired was shown as rejected by the verifier, and one whose outcome is not known would have been shown as accepted. No run of phase 1 ends that way, because the simulation never does and proof mode is not offered on devnet |
+| 2026-12-30 | 15: the outline becomes the design of proof mode and of its first scheme, Groth16 with arkworks: creation, the winner record, `submit_proof_*`, `close_winner_record`, the public-input encoding, the verifier with its encoding, steps and errors, the circuit's rules, the test keys and their build feature, how a scheme is retired and revoked, and the tests. The estimates of 15.4 give way to measurements. 5: the field `schemes` becomes `scheme`, one id instead of a bitmask; three instructions, one account type, one constant and eight errors. 6: rows 33 to 42. 13: questions 12, 13 and 15 to 17 answered. 4, 8, 9, 10, 12 and 14 follow | Milestone M12, after the prototype of M11: a 4x4 proof made in a browser verified in the test runtimes for 91,131 compute units. An id cannot name two schemes and does not run out after sixteen. The point at infinity passes decompression, so the verifier refuses it itself |
+| 2026-12-30 | After an independent review of the revision above. 15.11: the program checks every syscall's return value; a failing pairing syscall is `InvalidVerifyingKey`; what the addition syscall checks is stated correctly. 15.13: the verifier is tested in a built program and not only on the host; adversarial witnesses cover every pair, cell and byte; attacks and measurements added. 5.3: the winner record in the rules for existence, absent accounts and PDA checks. 6, row 20, and 14.1: crowding a proof-mode bounty. 10: the two builds and where each goes. 15.12: the SDKs check a proving key's hash. Stale statements in 2.1, 4.1, 8, 11.4, 15.2 and 15.4 corrected. After the security review of the program: 10 and 14.2, the marker is searched for in the file before a deploy |
+| 2026-12-30 | 7.5: proof mode in both SDKs: creating, `solve`, provers, status, winner records and listings. 7.2 Mode-aware and 7.4 follow: `solve`, `create --scheme` and `e2e --scheme` in the CLI. 15.12: proving keys are kept uncompressed, and all three board sizes are measured in a browser | Milestone M14. A compressed 16x16 key takes 10.9 s to read in a browser, an uncompressed one 45 ms |
+| 2026-12-30 | 15.12: the prover derives its randomness from the entropy and the statement together, and refuses a key of another board size; the setup writes nothing when a key file exists. 15.11: the converter refuses a key with the wrong number of points. 6, row 33, names the attack | The security review of the circuit computed a valid proof for a wallet of its choice from three proofs that had been given the same entropy |
+| 2026-12-30 | 8: Proof mode replaces the proof-mode preview: devnet offers it through the SDK, the simulation takes the program's ids, checks and errors, and both say when a scheme's keys come from one party. Under the hood says what is real in a devnet run. Prover modules load when a proof starts. 9: the App row follows | Milestone M14 |
+| 2026-12-30 | 15.14: the second scheme, Groth16 with gnark, id 2, for all three board sizes; 15.2 and 15.5 follow. It comes before the Circom scheme | gnark's proofs passed the program's verifier unchanged on all three board sizes. snarkjs, the browser prover for Circom, is licensed under GPL-3.0, and whether the app may ship it is undecided |
+| 2026-12-30 | 13.20, 15.4, 15.5, 15.8: PLONK runs over BLS12-381 with gnark and the program's own verifier, not over BN254 with Circom and `mosaic-plonk`, and starts once step 1 works on devnet. 15.15: the third scheme, Groth16 with Circom, id 3; the web app is under GPL-3.0 because it ships snarkjs | Decided by the developer. The gnark circuit compiled for PLONK unchanged and its proofs are 656 bytes. Circom's proofs for 4x4 and 9x9 boards passed the program's verifier unchanged |
+| 2026-12-31 | 15.16: the design of the PLONK scheme, for 4x4 and 9x9 boards. 15.15: measurements of the Circom scheme and Circomspect's result. 7.5: a prover's memory after a proof | Ethereum's ceremony covers these sizes and is three points short for 16x16. The review of the gnark scheme found copies of the solution in a prover's memory |
+| 2026-12-31 | 7.5: `solve` looks for a win of the wallet before the expiry and the free slots, and finds it also when the bounty is closed; what an aborted prover does; fees of a win found later | The review of the SDKs. A wallet whose win took the last slot, after a call with an unknown outcome, was told that the bounty was full |
+| 2026-12-31 | 15.15: where the Circom prover's randomness comes from, and that it refuses to prove without a secure source; the setup leaves no part of its output when a write fails; the proving keys are compared with the constraint systems | Independent review of the Circom scheme |
+| 2026-12-31 | 8: leaving the page or choosing another account cancels a proof only until it is made, not the sending of its transaction; the reload is also offered when a prover's files cannot be loaded; the app also reads a proof's landed transaction, for the compute it used | A signed transaction that is no longer resent can cost the prize. A deploy removes the files an open page still names |
+| 2026-12-31 | 15.15: the compute of the Circom scheme, measured like that of the other two | The earlier figures were single runs that included address searches of different lengths. The three schemes cost the same within 3 units |
+| 2026-12-31 | 15.16: the PLONK proof is 624 bytes without the linearised value and without a sent inverse; the bytes of the key and of every hash; steps with errors; every difference from gnark; keys only with `devnet-test-keys`, with a marker of their own (15.6). 6: row 43. 5.8, 7.5: compute per proof system. 15.4: the proof's size. 15.13: a key point that may be at infinity. 4.1, 8, 13, 15.8: stale statements corrected | Independent review: the text left the transcript open, gave no errors, and its largest transaction did not fit with a separate fee payer |

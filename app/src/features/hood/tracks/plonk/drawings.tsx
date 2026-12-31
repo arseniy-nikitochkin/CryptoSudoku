@@ -84,7 +84,7 @@ function Flight({ a, b, t, className }: { a: Pt; b: Pt; t: number; className: st
 /** What each row of the transcript absorbs and which challenges it then draws. */
 const ROWS: readonly { absorbs: string; short: string; draws: readonly ChallengeName[] }[] = [
   { absorbs: "vk, public inputs", short: "vk, inputs", draws: [] },
-  { absorbs: "[a] [b] [c]", short: "[a] [b] [c]", draws: ["beta", "gamma"] },
+  { absorbs: "[a] [b] [c]", short: "[a] [b] [c]", draws: ["gamma", "beta"] },
   { absorbs: "[z]", short: "[z]", draws: ["alpha"] },
   { absorbs: "[t_lo] [t_mid] [t_hi]", short: "[t] × 3", draws: ["zeta"] },
   { absorbs: "6 evaluations", short: "6 evaluations", draws: ["v"] },
@@ -101,8 +101,8 @@ const ROW_HINTS: readonly { name: string; text: string }[] = [
     text: "A running hash of everything said so far: the key, the public inputs and each round's output. The random numbers are read from it, so the browser cannot pick them.",
   },
   {
-    name: "[a] [b] [c] in, β and γ out",
-    text: "The three wire commitments are hashed in. Only then are β and γ read out, when the browser can no longer change its wires.",
+    name: "[a] [b] [c] in, γ and β out",
+    text: "The three wire commitments are hashed in. Only then are γ and β read out, when the browser can no longer change its wires.",
   },
   {
     name: "[z] in, α out",
@@ -118,7 +118,7 @@ const ROW_HINTS: readonly { name: string; text: string }[] = [
   },
   {
     name: "Opening proofs in",
-    text: "[W_ζ] and [W_ζω] are hashed in last. The browser draws nothing more, and the verifier draws u from them.",
+    text: "[W_ζ] and [W_ζω] are hashed in last. The browser draws nothing more, and the verifier draws u from the whole transcript.",
   },
 ];
 
@@ -128,11 +128,11 @@ const CHALLENGE_HINTS: Readonly<
 > = {
   beta: {
     name: "Challenge β",
-    text: "A random number from the hash. In round 2 it ties each wire's value to its position in the table.",
+    text: "A second random number from the hash. In round 2 it ties each wire's value to its position in the table.",
   },
   gamma: {
     name: "Challenge γ",
-    text: "A second random number from the hash. With β, it lets z return to 1 only if every copy constraint holds.",
+    text: "A random number from the hash. With β, it lets z return to 1 only if every copy constraint holds.",
   },
   alpha: {
     name: "Challenge α",
@@ -2164,13 +2164,13 @@ function proofHints(): HoodHint[] {
     },
     {
       id: "uncompressed",
-      name: "snarkjs layout, uncompressed",
-      text: "Each point as two coordinates, 64 bytes, then the six values at 32 bytes each: 768 bytes in all.",
+      name: "Uncompressed, 1,056 bytes",
+      text: "Each point as two coordinates, 96 bytes, then the six values at 32 bytes each: 1,056 bytes in all.",
     },
     {
       id: "compressed",
-      name: "Compressed, 480 bytes",
-      text: "Each point as one coordinate plus one bit, 32 bytes. The six values stay the same: 480 bytes in all.",
+      name: "Compressed, 624 bytes",
+      text: "Each point as one coordinate, with a mark for the other, 48 bytes. With the six values, unchanged, it is 624 bytes, the form that is sent.",
     },
   ];
 }
@@ -2182,14 +2182,14 @@ export function ProofDrawing({ ctx, frame }: P) {
   const pack = span(p, 0.36, 0.7);
   const small = span(p, 0.74, 0.9);
   const x0 = 24;
-  const k = 432 / 768;
+  const k = 432 / 1_056;
   const chipXY = (i: number): Pt => [24 + (i % 3) * 72, 34 + Math.floor(i / 3) * 30];
   const evalXY = (i: number): Pt => [256 + (i % 2) * 108, 34 + Math.floor(i / 2) * 30];
   const segments = [
     ...POINT_CHIPS.map((label, i) => ({
       key: label,
-      bytes: 64,
-      small: 32,
+      bytes: 96,
+      small: 48,
       from: chipXY(i),
       point: true,
     })),
@@ -2271,13 +2271,13 @@ export function ProofDrawing({ ctx, frame }: P) {
       })}
     </g>
   );
-  const pointBytes = 9 * 64 * k;
+  const pointBytes = 9 * 96 * k;
   const layout = span(p, 0.34, 0.44);
   const stripNode = (
     <g>
       <Part hint="uncompressed" shown={layout > 0}>
         <Eyebrow x={x0} y={150} opacity={layout}>
-          snarkjs layout
+          Uncompressed
         </Eyebrow>
       </Part>
       <g opacity={n2(layout)}>
@@ -2324,7 +2324,7 @@ export function ProofDrawing({ ctx, frame }: P) {
         </Part>
         <Part hint="uncompressed" tags={kind(true)} shown={layout > 0}>
           <Label x={x0} y={210} size={10.5} className="fill-ink-muted" mono>
-            9 × 64 B
+            9 × 96 B
           </Label>
         </Part>
         <Part hint="uncompressed" tags={kind(false)} shown={layout > 0}>
@@ -2334,7 +2334,7 @@ export function ProofDrawing({ ctx, frame }: P) {
         </Part>
         <Part hint="uncompressed" shown={layout > 0}>
           <Label x={x0 + 432} y={150} size={12} anchor="end" className="fill-ink" mono>
-            768 B
+            1,056 B
           </Label>
         </Part>
       </g>
@@ -2359,8 +2359,8 @@ export function ProofDrawing({ ctx, frame }: P) {
           </Part>
         ))}
         <Part hint="compressed" shown={small > 0}>
-          <Label x={x0 + 480 * k + 10} y={244} size={11} className="fill-ink-muted" mono>
-            480 B compressed
+          <Label x={x0 + 624 * k + 10} y={244} size={11} className="fill-ink-muted" mono>
+            624 B compressed, as sent
           </Label>
         </Part>
       </g>
@@ -2404,7 +2404,7 @@ export function ProofDrawing({ ctx, frame }: P) {
 
 // ---------------------------------------------------------------- the transcript, replayed
 
-/** The hint of a replayed challenge: β and γ come from one row, so they share theirs. */
+/** The hint of a replayed challenge: γ and β come from one row, so they share theirs. */
 function replayHint(name: ChallengeName): string {
   return name === "beta" || name === "gamma" ? "re-bg" : `re-${name}`;
 }
@@ -2442,17 +2442,17 @@ function transcriptReplayHints(ctx: Ctx): HoodHint[] {
     },
     {
       id: "re-bg",
-      name: "β and γ",
+      name: "γ and β",
       text: copied
-        ? "Hashed from public inputs with another wallet, so they differ from the β and γ the proof was made with."
-        : "Hashed from the key, the public inputs and [a], [b], [c]. The same β and γ the browser drew in round 1.",
+        ? "Hashed from public inputs with another wallet, so they differ from the γ and β the proof was made with."
+        : "Hashed from the key, the public inputs and [a], [b], [c]. The same γ and β the browser drew in round 1.",
       links: ["givens", "wallet", "from-proof"],
     },
     {
       id: "re-alpha",
       name: "α",
       text: copied
-        ? "Drawn after β and γ, which already differ, so α differs too."
+        ? "Drawn after γ and β, which already differ, so α differs too."
         : "Drawn after [z], as in round 2. It weights the copy checks against the gate check.",
       links: ["from-proof"],
     },
@@ -2476,8 +2476,8 @@ function transcriptReplayHints(ctx: Ctx): HoodHint[] {
       id: "re-u",
       name: "u",
       text: copied
-        ? "Hashed only from the two opening proofs, which did not change. So u is the same as the proof's own."
-        : "Drawn from the two opening proofs only. It merges the two openings into the one final check.",
+        ? "Drawn last. The openings did not change, but ζ and v did, so u differs too."
+        : "Drawn last, from the two opening proofs and what came before them. It merges the two openings into the one final check.",
       links: ["from-proof"],
     },
     copied
@@ -2679,7 +2679,7 @@ export function TranscriptDrawing({ ctx, frame }: P) {
       })}
       <Part hint={copied ? "re-u" : "match"} shown={rowT(5) > 0}>
         <Label x={214} y={196} size={10} className="fill-ink-faint" opacity={rowT(5)}>
-          {copied ? "u hashes only the two openings" : "The same as the prover's"}
+          {copied ? "Each hash feeds the next: all differ" : "The same as the prover's"}
         </Label>
       </Part>
     </g>

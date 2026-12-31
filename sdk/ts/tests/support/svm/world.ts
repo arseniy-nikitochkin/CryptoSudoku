@@ -58,6 +58,15 @@ export const PROGRAM_PATH = new URL(
   import.meta.url,
 ).pathname;
 
+/**
+ * The build with the test keys of proof schemes 1 and 2 (`devnet-test-keys`), which the tests load
+ * and never rebuild. `PROGRAM_PATH` is the build without a scheme.
+ */
+export const DEVNET_PROGRAM_PATH = new URL(
+  "../../../../../target/deploy-devnet/sudoku_bounty.so",
+  import.meta.url,
+).pathname;
+
 /** The clock at the start of every test. */
 export const NOW = 1_700_000_000n;
 export const SLOT = 1_000n;
@@ -84,9 +93,18 @@ export interface ClientOptions {
 
 export type World = Awaited<ReturnType<typeof createWorld>>;
 
-export async function createWorld(options: { recentFees?: readonly bigint[] } = {}) {
+export async function createWorld(
+  options: {
+    recentFees?: readonly bigint[];
+    /** The build to load: the one without a scheme (default) or the one with schemes 1 and 2. */
+    build?: "plain" | "devnet";
+  } = {},
+) {
   const svm = new LiteSVM();
-  svm.addProgramFromFile(PROGRAM_ID, PROGRAM_PATH);
+  svm.addProgramFromFile(
+    PROGRAM_ID,
+    options.build === "devnet" ? DEVNET_PROGRAM_PATH : PROGRAM_PATH,
+  );
   setClock(svm, SLOT, NOW);
 
   const inner = createLiteSvmTransport(svm, { recentFees: options.recentFees ?? [] });

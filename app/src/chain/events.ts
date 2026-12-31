@@ -20,8 +20,9 @@
  *    `operation.finished`. A dropped transaction gives `tx.expired`, then
  *    `tx.awaiting-signature`, `tx.signed` and `tx.resent` with the raised fee,
  *    and continues as after `tx.sent`.
- * 4. proof mode: `proof.generated`, then `chunk` and `verify.step` events
- *    around their transactions (provisional, spec 8).
+ * 4. proof mode: the prover's steps, `proof.generated`, then on the
+ *    simulation's chunked STARK preview `chunk` and `verify.step` events
+ *    around their transactions (spec 8).
  * 5. `operation.finished`
  *
  * Shape for a future adapter: the SDK's send-and-confirm progress reports
@@ -43,8 +44,9 @@
  *   reports a resend rather than each expiry; `step.*` for local work;
  *   `balance` and `account`, which a real network gives only by comparing
  *   accounts before and after.
- * - Simulation only: `clock.moved`, and the proof-mode preview's
- *   `proof.generated`, `chunk` and `verify.step`.
+ * - Simulation only: `clock.moved`, and the STARK preview's `chunk` and
+ *   `verify.step`. `proof.generated` comes from both: the stub's bytes, or a
+ *   real proof's size and proving time from the SDK's progress reports.
  * Other actors' transactions produce no event on a real network: the adapter
  * reports them through `ChainGateway.subscribeChanges`.
  */
@@ -108,7 +110,7 @@ export interface OperationInfo {
   readonly kind: OperationKind;
   readonly actor: OperationActor;
   readonly bounty: Address | null;
-  /** The proof scheme's bit, for "prove-and-submit". */
+  /** The bounty's proof scheme id, for "prove-and-submit" (15.2). */
   readonly scheme: number | null;
   /** Inputs, e.g. `boxSide`, `maxWinners`, `prizePerWinner`, `seconds`. */
   readonly params: EventParams;
@@ -167,7 +169,11 @@ export interface StepStarted extends EventBase {
    * (wait-for-finalized-clock), `chunks`, `steps`.
    */
   readonly detail: EventParams;
-  /** True when the step's duration is a placeholder of a stub, not a measurement (spec 8). */
+  /**
+   * True when the step's duration is a placeholder, not a measurement: a
+   * stub's wait on the simulation, or on devnet the share of the measured
+   * proving time a prover stage is drawn with (spec 8 "Under the hood").
+   */
   readonly placeholder: boolean;
 }
 
@@ -466,19 +472,26 @@ export interface AccountChanged extends EventBase {
   readonly provisional: boolean;
 }
 
-// ---------------------------------------------------------------- proof mode (provisional)
+// ---------------------------------------------------------------- proof mode
 
-/** A stub prover produced proof bytes: random, not a proof (spec 8). */
+/**
+ * A proof is there: on devnet a real proof made in this browser, on the
+ * simulation a stub's tagged random bytes, which prove nothing (spec 8). It
+ * carries the proof's size, never its bytes.
+ */
 export interface ProofGenerated extends EventBase {
   readonly type: "proof.generated";
   readonly scheme: number;
   readonly bytes: number;
-  readonly stub: true;
+  /** True for a stub's bytes (the simulation). */
+  readonly stub: boolean;
+  /** How long proving took, in milliseconds, when the prover reported it. */
+  readonly provingMs: number | null;
   readonly delivery: "inline" | "chunked";
   readonly chunks: number;
 }
 
-/** One chunk of a chunked proof upload. Provisional and illustrative (spec 8, 15.2). */
+/** One chunk of a chunked proof upload: the simulation's STARK preview (spec 8, 15.7). */
 export interface ChunkProgress extends EventBase {
   readonly type: "chunk";
   readonly txId: string | null;
@@ -491,7 +504,7 @@ export interface ChunkProgress extends EventBase {
   readonly provisional: true;
 }
 
-/** One transaction of a multi-transaction verification. Provisional and illustrative (spec 8, 15.4). */
+/** One transaction of a multi-transaction verification: the simulation's STARK preview (spec 8, 15.4). */
 export interface VerifyStepProgress extends EventBase {
   readonly type: "verify.step";
   readonly txId: string | null;

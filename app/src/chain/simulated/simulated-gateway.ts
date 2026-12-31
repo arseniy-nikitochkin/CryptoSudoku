@@ -6,8 +6,9 @@
  * marks everything it returns and emits as simulated.
  *
  * It acts for a connected wallet's address without asking the wallet to
- * sign, or for a key made in the browser (spec 8). Proof mode is a
- * provisional preview with stub provers (spec 8, 15).
+ * sign, or for a key made in the browser (spec 8). Proof mode follows 15.10
+ * with stub provers and a stub verifier, and also offers the schemes that
+ * are not built (spec 8 "Proof mode").
  *
  * Several tabs share the persisted world, its clock included (spec 8). A
  * tab runs each transaction on the latest saved world and saves the result in
@@ -81,9 +82,10 @@ import {
   TOKEN_2022_PROGRAM_ID,
   TOKEN_PROGRAM_ID,
 } from "../program.ts";
+import { provingSignal } from "../proving-signal.ts";
 import { sameBoard } from "../same-board.ts";
 import { scheduleFrom } from "../schedule.ts";
-import { schemeById, VERIFY_STEP_COMPUTE_LIMIT } from "../schemes.ts";
+import { isPreviewScheme, schemeById, VERIFY_STEP_COMPUTE_LIMIT } from "../schemes.ts";
 import {
   createBrowserSolutionStore,
   probeStorage,
@@ -128,7 +130,7 @@ import {
   mintToIx,
   openProofBufferIx,
   proofScheduleValid,
-  proofSchemesValid,
+  proofSchemeValid,
   revealIx,
   scheduleValid,
   submitBufferedProofIx,
@@ -740,6 +742,14 @@ export class SimulatedGateway implements ChainGateway, BotHost {
     const lane = bounty !== null && actor.role !== "tester" ? `${bounty}/${actor.address}` : null;
     try {
       if (acting.signal?.aborted) throw new ChainError({ kind: "cancelled" });
+      // The unit of the amounts in the result. Kept from the start: a close removes the bounty.
+      const target = bounty === null ? undefined : this.world.bounties.get(bounty);
+      const mint = target && target.asset !== 0 ? this.world.mints.get(target.mint) : undefined;
+      const assetFacts: EventParams = !target
+        ? {}
+        : target.asset === 0
+          ? { asset: "SOL", decimals: 9 }
+          : { asset: target.mint, decimals: mint?.decimals ?? null };
       const { value, result } = lane
         ? await this.inLane(lane, acting.signal, () => body(op))
         : await body(op);
@@ -749,7 +759,7 @@ export class SimulatedGateway implements ChainGateway, BotHost {
         kind,
         outcome: "succeeded",
         error: null,
-        result,
+        result: { ...result, ...assetFacts },
       });
       return { value, op };
     } catch (error) {
@@ -991,19 +1001,20 @@ export class SimulatedGateway implements ChainGateway, BotHost {
   }
 
   private winnersOf(b: SimBounty, open: boolean, now: number): WinnerEntry[] {
+    if (b.mode === 1) {
+      // Proof mode has no sequence numbers: each winner has a record and was paid as it won (15.10).
+      return this.world.payouts
+        .filter((p) => p.bounty === b.address && p.bountyCreatedSlot === b.createdSlot)
+        .map(
+          (p, index): WinnerEntry => ({
+            seq: index,
+            solver: p.solver,
+            paid: true,
+            claimableNow: false,
+          }),
+        );
+    }
     return b.winners.map((seq): WinnerEntry => {
-      if (b.mode === 1) {
-        let solver: Address | null = null;
-        for (const r of this.world.winnerRecords.values()) {
-          if (
-            r.bounty === b.address &&
-            r.bountyCreatedSlot === b.createdSlot &&
-            r.slotIndex === seq
-          )
-            solver = r.solver;
-        }
-        return { seq, solver, paid: true, claimableNow: false };
-      }
       const payout = this.world.payouts.find(
         (p) => p.bounty === b.address && p.bountyCreatedSlot === b.createdSlot && p.seq === seq,
       );
@@ -1030,7 +1041,7 @@ export class SimulatedGateway implements ChainGateway, BotHost {
       asset: this.assetOf(b),
       status: this.statusOf(b, open, clock),
       winners: this.winnersOf(b, open, clock.unixTimestamp),
-      preview: b.mode === 1,
+      preview: b.mode === 1 && isPreviewScheme(b.scheme),
     };
   }
 
@@ -1302,13 +1313,12 @@ export class SimulatedGateway implements ChainGateway, BotHost {
   }
 
   proveAndSubmit(
-    input: { readonly bounty: Address; readonly solution: Uint8Array; readonly scheme: number },
+    input: { readonly bounty: Address; readonly solution: Uint8Array },
     options: SimulatedActionOptions,
   ): Promise<ProveAndSubmitResult> {
     return this.doProve(
       input.bounty,
       input.solution,
-      input.scheme,
       this.actorFrom(options),
       this.proverTimeScale,
     );
@@ -1340,21 +1350,15 @@ export class SimulatedGateway implements ChainGateway, BotHost {
     return this.doCreate(input, this.botActor(actor));
   }
 
-  proveAs(
-    actor: BotActor,
-    bounty: Address,
-    solution: Uint8Array,
-    scheme: number,
-  ): Promise<unknown> {
-    return this.doProve(bounty, solution, scheme, this.botActor(actor), 0.1);
+  proveAs(actor: BotActor, bounty: Address, solution: Uint8Array): Promise<unknown> {
+    return this.doProve(bounty, solution, this.botActor(actor), 0.1);
   }
 
   // ---------------------------------------------------------------- action bodies
 
   private async doCreate(input: CreateBountyInput, actor: Actor): Promise<CreateBountyResult> {
     const mode = input.mode === "proof" ? 1 : 0;
-    const schemes =
-      mode === 1 ? (input.schemes ?? []).reduce((mask, id) => mask | (1 << id), 0) : 0;
+    const scheme = input.scheme ?? 0;
     const prizeMint = "mint" in input.prize ? input.prize.mint : null;
     const perWinner = input.prize.perWinner;
     const name: InstructionName = prizeMint ? "create_bounty_token" : "create_bounty_sol";
@@ -1363,7 +1367,7 @@ export class SimulatedGateway implements ChainGateway, BotHost {
       maxWinners: input.winners,
       prizePerWinner: perWinner,
       mode,
-      schemes,
+      scheme,
       asset: prizeMint ?? "SOL",
     };
     const { value, op } = await this.operate(
@@ -1379,8 +1383,8 @@ export class SimulatedGateway implements ChainGateway, BotHost {
           { boxSide: input.boxSide, cells: input.givens.length },
           () => {
             if (actor.unchecked) return;
-            if (mode === 1 && !proofSchemesValid(schemes, input.boxSide))
-              precheck("UnsupportedMode", name, "mode-proof");
+            // The checks of 5.3 and 15.10 that depend on the arguments, in the program's order.
+            if (mode === 0 && scheme !== 0) precheck("UnsupportedMode", name, "mode");
             const givens = checkGivens(input.boxSide, input.givens);
             if (!givens.ok)
               precheck(
@@ -1397,6 +1401,8 @@ export class SimulatedGateway implements ChainGateway, BotHost {
             if (perWinner <= 0n) precheck("InvalidPrize", name, "prize");
             if (perWinner * BigInt(input.winners) > U64_MAX)
               precheck("AmountOverflow", name, "total");
+            if (mode === 1 && !proofSchemeValid(scheme, input.boxSide))
+              precheck("UnsupportedScheme", name, "scheme");
           },
         );
         const schedule = await this.step(
@@ -1412,7 +1418,7 @@ export class SimulatedGateway implements ChainGateway, BotHost {
                 Number.isSafeInteger(s.commitDeadline) && Number.isSafeInteger(s.revealDeadline);
               const ok =
                 mode === 1
-                  ? proofScheduleValid(s.revealDeadline, landing)
+                  ? proofScheduleValid(s.commitDeadline, s.revealDeadline, landing)
                   : scheduleValid(s.commitDeadline, s.revealDeadline, landing);
               if (!safe || !ok)
                 precheck("InvalidSchedule", name, mode === 1 ? "schedule-proof" : "schedule");
@@ -1475,7 +1481,7 @@ export class SimulatedGateway implements ChainGateway, BotHost {
               boxSide: input.boxSide,
               maxWinners: input.winners,
               mode,
-              schemes,
+              scheme,
               prizePerWinner: perWinner,
               commitDeadline: schedule.commitDeadline,
               revealDeadline: schedule.revealDeadline,
@@ -2140,7 +2146,9 @@ export class SimulatedGateway implements ChainGateway, BotHost {
               ]);
         if (found.kind === "submission") this.checkOnceFinalized(tx.finalized, bounty, actor);
         const rentReturned = tx.results.rentReturned ?? 0n;
-        return { value: { rentReturned }, result: { rentReturned } };
+        const closed: CloseSubmissionResult["closed"] =
+          found.kind === "submission" ? "submission" : "winner-record";
+        return { value: { closed, rentReturned }, result: { closed, rentReturned } };
       },
     );
     return { ...this.result(op), ...value };
@@ -2149,16 +2157,18 @@ export class SimulatedGateway implements ChainGateway, BotHost {
   private async doProve(
     bounty: Address,
     solution: Uint8Array,
-    scheme: number,
     actor: Actor,
     timeScale: number,
   ): Promise<ProveAndSubmitResult> {
+    const proving = provingSignal(actor.signal);
+    // The bounty names the scheme; the instruction takes none (15.2).
+    const named = this.world.bounties.get(bounty)?.scheme ?? null;
     const { value, op } = await this.operate(
       "prove-and-submit",
-      actor,
+      { ...actor, signal: proving.signal },
       bounty,
-      { scheme },
-      scheme,
+      named === null ? {} : { scheme: named },
+      named,
       async (op) => {
         const b = await this.step(
           op,
@@ -2167,12 +2177,12 @@ export class SimulatedGateway implements ChainGateway, BotHost {
           () => this.requireBounty(bounty),
           (b) => ({
             mode: b.mode,
-            schemes: b.schemes,
+            scheme: b.scheme,
             winnersLen: b.winnersLen,
             maxWinners: b.maxWinners,
           }),
         );
-        const info = schemeById(scheme);
+        const info = schemeById(b.scheme);
         const chunked = info?.delivery === "chunked";
         const token = b.asset !== 0;
         const ixName: InstructionName = chunked
@@ -2182,11 +2192,25 @@ export class SimulatedGateway implements ChainGateway, BotHost {
           : token
             ? "submit_proof_token"
             : "submit_proof_sol";
-        if (!info) precheck("SchemeNotAccepted", ixName, "scheme");
+        // What `solve` refuses before proving, in its order (7.5 step 1), with the errors the
+        // program would give. A scheme without a stub cannot be proved even unchecked.
         if (!actor.unchecked) {
+          const now = this.clock.unixTimestamp;
           if (b.mode !== 1) precheck("UnsupportedMode", ixName, "mode");
-          if ((b.schemes & info.bit) === 0) precheck("SchemeNotAccepted", ixName, "scheme");
+          const record = this.findRecord(bounty, actor.address);
+          if (record && record.bountyCreatedSlot === b.createdSlot)
+            precheck("AlreadyWon", ixName, "one-per-wallet");
+          if (now >= b.revealDeadline || b.refunded) precheck("BountyExpired", ixName, "open");
+          if (b.winnersLen >= b.maxWinners) precheck("BountyFull", ixName, "free-slot");
         }
+        if (!info?.boxSides.includes(b.boxSide)) precheck("UnsupportedScheme", ixName, "scheme");
+        // The board is checked before proving starts (spec 8, 5.5).
+        await this.step(op, "validate-solution", { cells: solution.length }, () => {
+          if (actor.unchecked) return;
+          if (solution.length !== b.cells.length) precheck("InvalidSolutionLength", null, "length");
+          if (!checkSolution(b.boxSide, b.cells, solution).ok)
+            precheck("InvalidSolution", null, "solution");
+        });
 
         // The stub prover's stages, each a local step with placeholder durations (spec 8).
         const prover = createStubProver(info.id, { timeScale });
@@ -2198,6 +2222,7 @@ export class SimulatedGateway implements ChainGateway, BotHost {
         };
         const stages: { current: StepHandle | null } = { current: null };
         let proof: Uint8Array;
+        const provingStarted = performance.now();
         try {
           proof = await prover.prove(
             { givens: b.cells, solution, wallet: actor.address },
@@ -2225,6 +2250,9 @@ export class SimulatedGateway implements ChainGateway, BotHost {
           if (error instanceof StubProverCancelled) throw new ChainError({ kind: "cancelled" });
           throw error;
         }
+        const provingMs = Math.round(performance.now() - provingStarted);
+        if (op.actor.signal?.aborted) throw new ChainError({ kind: "cancelled" });
+        proving.proved();
         const chunkBytes = chunked ? info.stub.chunkBytes : 0;
         const chunks = chunked ? Math.ceil(proof.length / chunkBytes) : 0;
         this.emit({
@@ -2233,6 +2261,7 @@ export class SimulatedGateway implements ChainGateway, BotHost {
           scheme: info.id,
           bytes: proof.length,
           stub: true,
+          provingMs,
           delivery: info.delivery,
           chunks,
         });
@@ -2241,11 +2270,17 @@ export class SimulatedGateway implements ChainGateway, BotHost {
           op,
           "derive-addresses",
           {},
-          async () => ({
-            record: (await findWinnerRecordAddress(bounty, actor.address)).address,
-            buffer: chunked ? (await findProofBufferAddress(bounty, actor.address)).address : null,
-            token: await this.tokenAccountsFor(b, actor.address),
-          }),
+          async () => {
+            const record = await findWinnerRecordAddress(bounty, actor.address);
+            return {
+              record: record.address,
+              recordBump: record.bump,
+              buffer: chunked
+                ? (await findProofBufferAddress(bounty, actor.address)).address
+                : null,
+              token: await this.tokenAccountsFor(b, actor.address),
+            };
+          },
           (a) => ({ winnerRecord: a.record, proofBuffer: a.buffer }),
         );
         const tokenIx = addresses.token?.token ?? null;
@@ -2262,15 +2297,17 @@ export class SimulatedGateway implements ChainGateway, BotHost {
         const solPrize = b.asset === 0 ? b.prizePerWinner : null;
         let transactions = 0;
         let prize = 0n;
+        let computeUnits: number | null = null;
 
         if (!chunked) {
           const submit = submitProofIx({
             solver: actor.address,
             bounty,
             record: addresses.record,
-            scheme: info.id,
+            recordBump: addresses.recordBump,
             proof,
             token: tokenIx,
+            cost: { scheme: b.scheme, boxSide: b.boxSide },
           });
           let ixs: SimIx[] = createAta ? [createAta, submit] : [submit];
           if (
@@ -2285,6 +2322,7 @@ export class SimulatedGateway implements ChainGateway, BotHost {
           const tx = await this.send(op, "submit-proof", ixs, { solPrize });
           transactions += 1;
           prize = tx.results.prize ?? 0n;
+          computeUnits = tx.computeUnits;
         } else {
           const buffer = addresses.buffer;
           if (!buffer) throw new Error("unreachable");
@@ -2295,7 +2333,6 @@ export class SimulatedGateway implements ChainGateway, BotHost {
               bounty,
               buffer,
               record: addresses.record,
-              scheme: info.id,
               proofBytes: proof.length,
               chunkBytes,
               verifySteps: steps,
@@ -2394,6 +2431,7 @@ export class SimulatedGateway implements ChainGateway, BotHost {
               solver: actor.address,
               bounty,
               record: addresses.record,
+              recordBump: addresses.recordBump,
               buffer,
               token: tokenIx,
             }),
@@ -2401,16 +2439,28 @@ export class SimulatedGateway implements ChainGateway, BotHost {
           const tx = await this.send(op, "submit-buffered-proof", finalIxs, { solPrize });
           transactions += 1;
           prize = tx.results.prize ?? 0n;
+          computeUnits = tx.computeUnits;
         }
         return {
           value: {
             scheme: info.id,
             proofBytes: proof.length,
+            provingMs,
             prize,
             transactions,
-            provisional: true as const,
+            computeUnits,
+            alreadyWon: false,
+            stub: true,
           },
-          result: { scheme: info.id, proofBytes: proof.length, prize, transactions, stub: true },
+          result: {
+            scheme: info.id,
+            proofBytes: proof.length,
+            provingMs,
+            prize,
+            transactions,
+            computeUnits,
+            stub: true,
+          },
         };
       },
     );

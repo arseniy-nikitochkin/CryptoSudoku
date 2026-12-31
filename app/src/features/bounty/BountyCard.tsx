@@ -43,7 +43,7 @@ export function BountyCard({ view }: { view: BountyView }) {
           </span>
           <span className="flex items-center gap-2">
             <PreviewMark view={view} />
-            <PhaseBadge phase={status.phase} />
+            <PhaseBadge phase={status.phase} proof={status.schedule.kind === "proof"} />
           </span>
         </span>
         <span className="flex flex-col gap-2 px-5 pt-6 pb-5">

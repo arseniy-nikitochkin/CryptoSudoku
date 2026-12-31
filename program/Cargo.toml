@@ -18,10 +18,26 @@ sudoku-core.workspace = true
 # the deployed binary does not depend on it.
 shank = { version = "=0.4.9", optional = true }
 
+# The curve and operation numbers of the BLS12-381 syscalls (spec 15.11);
+# Pinocchio re-exports only the syscalls. The version Pinocchio resolves to.
+[target.'cfg(target_os = "solana")'.dependencies]
+solana-define-syscall = "=5.4.0"
+
+# Off-chain, the verifier of spec 15.11 calls the runtime's own implementation of
+# the syscalls. The version the runtime crates resolve to.
+[target.'cfg(not(target_os = "solana"))'.dependencies]
+solana-bls12-381-syscall = "=0.1.1"
+
 [features]
 idl = ["dep:shank"]
+# The devnet build: accepts the proof scheme whose keys come from a one-party
+# setup, which whoever ran it could forge proofs for (spec 15.6). Never deploy
+# this build to mainnet. Without it, no proof scheme is accepted.
+devnet-test-keys = []
 
 [dev-dependencies]
+# Makes the proofs the tests send (spec 15.12).
+sudoku-circuit-arkworks = { path = "../circuits/arkworks" }
 mollusk-svm.workspace = true
 litesvm.workspace = true
 # Test-only types, pinned to the versions Mollusk 0.16.4 and LiteSVM 0.18.4
@@ -45,6 +61,17 @@ solana-clock = "=3.2.1"
 mollusk-svm-bencher = "=0.16.4"
 # Reads crates/sudoku-core/tests/vectors.json (shared vectors); the version already in Cargo.lock.
 serde_json = "=1.0.157"
+
+# The host checks of the verifier and of the keys (spec 15.13) read points and
+# proofs through the same arkworks crates as the prover, and compare the
+# program's verifier with `ark-groth16`. Pinned to the versions of the circuit
+# crate, which are already in Cargo.lock.
+ark-bls12-381 = "=0.6.0"
+ark-ec = { version = "=0.6.0", default-features = false }
+ark-ff = { version = "=0.6.0", default-features = false }
+ark-groth16 = { version = "=0.6.0", default-features = false }
+ark-serialize = { version = "=0.6.0", default-features = false }
+ark-snark = { version = "=0.6.0", default-features = false }
 
 [[bench]]
 name = "compute"

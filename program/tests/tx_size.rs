@@ -192,3 +192,108 @@ fn the_size_helper_matches_a_real_transaction() {
     let expected = 1 + 64 + 3 + (1 + 64) + 32 + (1 + 1 + 2 + 11);
     assert_eq!(size_of(&[ix], &payer).0, expected);
 }
+
+// ---------------------------------------------------------------------------
+// Proof mode (spec 15.10): the proof is 192 bytes, and a winner may need an
+// associated token account in the same transaction
+// ---------------------------------------------------------------------------
+
+fn submit_token_tx(kind: MintKind, separate_fee_payer: bool) -> usize {
+    use common::proof::*;
+    let fx = ProofTokFx::new(kind, 32);
+    let t = &fx.tok;
+    let dest = ata(&t.solver, &t.token_program, &t.mint);
+    let ixs = with_budget(vec![
+        ata_create_ix(&t.solver, &t.solver, &t.mint, &t.token_program),
+        submit_token_ix(
+            &t.solver,
+            &t.bounty.address(),
+            &fx.record_address(),
+            &t.mint,
+            &t.vault,
+            &dest,
+            &t.token_program,
+            &fx.proof(),
+        ),
+    ]);
+    let payer = if separate_fee_payer {
+        unique()
+    } else {
+        t.solver
+    };
+    let label = if separate_fee_payer {
+        ", separate fee payer"
+    } else {
+        ""
+    };
+    report(
+        &format!("submit_proof_token + create ATA, {kind:?}{label}"),
+        &ixs,
+        &payer,
+    )
+}
+
+#[test]
+fn the_largest_proof_transactions_fit_in_1232_bytes() {
+    use common::proof::*;
+    for kind in ACCEPTED {
+        submit_token_tx(kind, false);
+        submit_token_tx(kind, true);
+    }
+    let fx = ProofFx::new(32);
+    let ix = submit_sol_ix(
+        &fx.solver,
+        &fx.bounty.address(),
+        &fx.record_address(),
+        &fx.proof(),
+    );
+    report("submit_proof_sol", &with_budget(vec![ix]), &fx.solver);
+    let ix = close_record_ix(&fx.solver, &fx.record_address(), &fx.bounty.address());
+    report("close_winner_record", &with_budget(vec![ix]), &fx.solver);
+}
+
+#[test]
+fn creating_a_16x16_proof_bounty_fits_in_1232_bytes() {
+    use common::proof::*;
+    // Mode and scheme are in the arguments of every creation, so the size is
+    // that of phase 1; measured again with the proof-mode arguments.
+    let creator = unique();
+    let args = CreateArgs {
+        box_side: 4,
+        cells: givens(4),
+        max_winners: 32,
+        ..CreateArgs::proof(1)
+    };
+    let bounty = bounty_pda(&creator, 1).0;
+    report(
+        "create_bounty_sol 16x16, mode 1",
+        &with_budget(vec![create_ix(&creator, &bounty, &args)]),
+        &creator,
+    );
+    for kind in ACCEPTED {
+        let fx = TokFx::new(kind);
+        let args = CreateArgs {
+            box_side: 4,
+            cells: givens(4),
+            mode: 1,
+            scheme: SCHEME,
+            commit_deadline: 0,
+            ..fx.create_args(32)
+        };
+        let source = ata(&fx.creator, &fx.token_program, &fx.mint);
+        let ix = create_token_ix(
+            &fx.creator,
+            &fx.bounty.address(),
+            &fx.mint,
+            &source,
+            &fx.vault,
+            &fx.token_program,
+            &args,
+        );
+        report(
+            &format!("create_bounty_token 16x16, mode 1, {kind:?}"),
+            &with_budget(vec![ix]),
+            &fx.creator,
+        );
+    }
+}

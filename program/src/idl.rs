@@ -9,8 +9,9 @@
 //! The types mirror, and must follow, these files:
 //!
 //! - instructions: the discriminators of `instruction.rs`, the account order
-//!   and flags at the top of each handler, the arguments of spec 5.3;
-//! - accounts: the layouts of `state.rs` and spec 5.1. Multi-byte integers are
+//!   and flags at the top of each handler, the arguments of spec 5.3
+//!   and 15.10;
+//! - accounts: the layouts of `state.rs`, spec 5.1 and 15.10. Multi-byte integers are
 //!   stored little-endian, which is how the generated codecs write them;
 //! - errors: `error.rs` and spec 5.7.
 //!
@@ -49,7 +50,7 @@ pub enum SudokuBountyInstruction {
         box_side: u8,
         max_winners: u8,
         mode: u8,
-        schemes: u16,
+        scheme: u16,
         prize_per_winner: u64,
         commit_deadline: i64,
         reveal_deadline: i64,
@@ -96,7 +97,7 @@ pub enum SudokuBountyInstruction {
         box_side: u8,
         max_winners: u8,
         mode: u8,
-        schemes: u16,
+        scheme: u16,
         prize_per_winner: u64,
         commit_deadline: i64,
         reveal_deadline: i64,
@@ -230,10 +231,84 @@ pub enum SudokuBountyInstruction {
         desc = "The bounty stored in the submission; may no longer exist"
     )]
     CloseSubmission,
+
+    /// Sends a zero-knowledge proof of a solution to a proof-mode bounty paid
+    /// in SOL. A valid proof takes the next winner slot and is paid at once.
+    #[account(
+        0,
+        writable,
+        signer,
+        name = "solver",
+        desc = "The wallet the proof was made for; gets the prize and pays the record's rent"
+    )]
+    #[account(1, writable, name = "bounty", desc = "Bounty being solved")]
+    #[account(
+        2,
+        writable,
+        name = "winner_record",
+        desc = "Winner record PDA for (bounty, solver)"
+    )]
+    #[account(3, name = "system_program", desc = "System Program")]
+    SubmitProofSol { proof: Vec<u8> },
+
+    /// Sends a zero-knowledge proof of a solution to a proof-mode bounty paid
+    /// in tokens. A valid proof takes the next winner slot and is paid at once.
+    #[account(
+        0,
+        writable,
+        signer,
+        name = "solver",
+        desc = "The wallet the proof was made for; pays the record's rent"
+    )]
+    #[account(1, writable, name = "bounty", desc = "Bounty being solved")]
+    #[account(
+        2,
+        writable,
+        name = "winner_record",
+        desc = "Winner record PDA for (bounty, solver)"
+    )]
+    #[account(3, name = "mint", desc = "Token mint of the prize")]
+    #[account(
+        4,
+        writable,
+        name = "vault",
+        desc = "Token account that holds the pool"
+    )]
+    #[account(
+        5,
+        writable,
+        name = "solver_token_account",
+        desc = "Destination owned by the solver"
+    )]
+    #[account(6, name = "token_program", desc = "SPL Token or Token-2022")]
+    #[account(7, name = "system_program", desc = "System Program")]
+    SubmitProofToken { proof: Vec<u8> },
+
+    /// Recovers the rent of a winner record once its bounty is closed.
+    #[account(
+        0,
+        writable,
+        signer,
+        name = "solver",
+        desc = "Owner of the record; gets the rent back"
+    )]
+    #[account(
+        1,
+        writable,
+        name = "winner_record",
+        desc = "Winner record PDA for (bounty, solver); closed"
+    )]
+    #[account(
+        2,
+        name = "bounty",
+        desc = "The bounty stored in the record; must be closed or re-created"
+    )]
+    CloseWinnerRecord,
 }
 
 /// Account layout of spec 5.1: 536 bytes. `asset` is 0 SOL, 1 SPL Token,
-/// 2 Token-2022. `mode` is 0 for commit-reveal. `refunded` is 1 once the unwon
+/// 2 Token-2022. `mode` is 0 for commit-reveal and 1 for proof mode, whose expiry
+/// is `reveal_deadline`. `scheme` is the proof scheme's id. `refunded` is 1 once the unwon
 /// prizes are back with the creator.
 #[derive(ShankAccount)]
 pub struct Bounty {
@@ -247,7 +322,7 @@ pub struct Bounty {
     pub claimed: u8,
     pub refunded: u8,
     pub mode: u8,
-    pub schemes: u16,
+    pub scheme: u16,
     #[idl_type("Pubkey")]
     pub creator: Address,
     #[idl_type("Pubkey")]
@@ -280,6 +355,20 @@ pub struct Submission {
     pub bounty_created_slot: u64,
 }
 
+/// Account layout of spec 15.10: 75 bytes. One per winner of a proof-mode
+/// bounty.
+#[derive(ShankAccount)]
+pub struct WinnerRecord {
+    pub discriminator: u8,
+    pub version: u8,
+    pub bump: u8,
+    #[idl_type("Pubkey")]
+    pub bounty: Address,
+    #[idl_type("Pubkey")]
+    pub solver: Address,
+    pub bounty_created_slot: u64,
+}
+
 // Shank finds errors by the `Error` derive and the `#[error]` attribute of
 // `thiserror`. The enum is excluded from compilation, which keeps `thiserror`
 // out of the build, while Shank still reads it as text. The codes and
@@ -289,7 +378,7 @@ pub struct Submission {
 pub enum SudokuBountyError {
     #[error("An existing account has a layout version this program does not handle")]
     UnsupportedVersion = 6000,
-    #[error("The admission mode or the accepted schemes are not handled here")]
+    #[error("The admission mode is not handled here, or commit-reveal was given a proof scheme")]
     UnsupportedMode = 6001,
     #[error("box_side is not 2, 3 or 4, or cells is not box_side^4 bytes")]
     InvalidBoard = 6002,
@@ -323,7 +412,7 @@ pub enum SudokuBountyError {
     RevealClosed = 6016,
     #[error("This winner cannot be paid before the reveal deadline")]
     ClaimNotOpen = 6017,
-    #[error("The bounty or submission cannot be closed yet, or ever by this path")]
+    #[error("The account cannot be closed yet, or ever by this path")]
     CloseNotAllowed = 6018,
     #[error("The revealed solution does not hash to the stored commitment")]
     CommitmentMismatch = 6019,
@@ -337,13 +426,13 @@ pub enum SudokuBountyError {
     NotAWinner = 6023,
     #[error("An account that is written was not passed as writable")]
     AccountNotWritable = 6024,
-    #[error("A bounty or submission account does not have its exact layout size")]
+    #[error("An account of this program does not have its exact layout size")]
     InvalidAccountSize = 6025,
     #[error("The revealed solution does not have one byte per cell")]
     InvalidSolutionLength = 6026,
     #[error("The submission has not been revealed, so it cannot be paid")]
     NotVerified = 6027,
-    #[error("The bounty account is not the one the submission belongs to")]
+    #[error("The bounty account is not the one the submission or winner record belongs to")]
     BountyMismatch = 6028,
     #[error("Two token accounts that must differ are the same")]
     DuplicateAccounts = 6029,
@@ -351,4 +440,20 @@ pub enum SudokuBountyError {
     MintMismatch = 6030,
     #[error("The vault does not look like a fresh associated token account")]
     InvalidVault = 6031,
+    #[error("This build cannot verify the bounty's proof scheme for its board size")]
+    UnsupportedScheme = 6032,
+    #[error("The bounty has expired")]
+    BountyExpired = 6033,
+    #[error("Every winner slot is taken")]
+    BountyFull = 6034,
+    #[error("The wallet has already won this bounty")]
+    AlreadyWon = 6035,
+    #[error("The proof does not have the length its scheme fixes")]
+    InvalidProofLength = 6036,
+    #[error("A point of the proof is not a valid point of its group")]
+    InvalidProofPoint = 6037,
+    #[error("The proof does not hold for this wallet and these givens")]
+    InvalidProof = 6038,
+    #[error("A verifying key in this build does not fit its scheme and board size")]
+    InvalidVerifyingKey = 6039,
 }

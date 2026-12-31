@@ -1,0 +1,19 @@
+[package]
+name = "sudoku-prover-arkworks-wasm"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+description = "The arkworks prover for browsers and Node (spec 7.5), built by `pnpm build:prover`"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# Without `parallel`: a browser module has one thread.
+sudoku-circuit-arkworks = { path = "../arkworks", default-features = false }
+# The JavaScript interface; the version already in Cargo.lock. The build script
+# installs the command-line tool of the same version.
+wasm-bindgen = "=0.2.130"
+
+[lints]
+workspace = true

@@ -8,11 +8,16 @@ import {
   type BountyAccount,
   decodeBounty,
   decodeSubmission,
+  decodeWinnerRecord,
   deriveSubmission,
+  deriveWinnerRecord,
   type SubmissionAccount,
   unwrapAccount,
+  type WinnerRecordAccount,
 } from "./accounts.ts";
-import { readSnapshot, readSnapshotAt } from "./assets.ts";
+import { readSnapshot, readSnapshotAt, readSnapshots } from "./assets.ts";
+import { decodeClockData } from "./clock.ts";
+import { CLOCK_SYSVAR_ADDRESS } from "./constants.ts";
 import type { SdkContext } from "./context.ts";
 import { AbortedError, InvalidAccountError, NetworkError } from "./errors.ts";
 import type { Commitment } from "./transport.ts";
@@ -94,6 +99,72 @@ export async function readSubmission(
   if (result.ok) return { address, submission: result.account, contextSlot };
   if (result.error.reason === "not-found") return { address, submission: null, contextSlot };
   throw result.error;
+}
+
+/**
+ * Reads the WinnerRecord of `solver` on `bounty`. An absent account, including lamports sent to
+ * the address, is `null` (spec 5.3 "Existence").
+ *
+ * @throws InvalidAccountError when the account is owned by the program but malformed.
+ */
+export async function readWinnerRecord(
+  ctx: SdkContext,
+  bounty: Address,
+  solver: Address,
+  commitment: Commitment,
+  minContextSlot?: bigint,
+): Promise<WinnerRecordAccount | null> {
+  const { address } = await deriveWinnerRecord(bounty, solver, ctx.program);
+  const { value } = await readSnapshotAt(ctx.transport, address, commitment, minContextSlot);
+  return winnerRecordOrNull(decodeWinnerRecord(address, value, ctx.program));
+}
+
+function winnerRecordOrNull(result: ReturnType<typeof decodeWinnerRecord>) {
+  if (result.ok) return result.account;
+  if (result.error.reason === "not-found") return null;
+  throw result.error;
+}
+
+/** The clock, a Bounty and a solver's winner record from one answer. */
+export interface ProofRead {
+  readonly clock: ChainTime;
+  readonly bounty: BountyAccount;
+  readonly record: WinnerRecordAccount | null;
+  /** The slot the answer reflects. */
+  readonly contextSlot: bigint;
+}
+
+/**
+ * Reads the clock, the Bounty and the solver's winner record in one request, so that they
+ * describe one moment (spec 7.5 "solve", step 1).
+ *
+ * @throws InvalidAccountError when the Bounty is absent, malformed, of another version or of a
+ * mode this SDK does not know, or the record is malformed. @throws NetworkError.
+ */
+export async function readProofState(
+  ctx: SdkContext,
+  bounty: Address,
+  solver: Address,
+  commitment: Commitment,
+  minContextSlot?: bigint,
+): Promise<ProofRead> {
+  const record = await deriveWinnerRecord(bounty, solver, ctx.program);
+  const { value, contextSlot } = await readSnapshots(
+    ctx.transport,
+    [CLOCK_SYSVAR_ADDRESS as Address, bounty, record.address],
+    commitment,
+    minContextSlot,
+  );
+  const [clockAccount = null, bountyAccount = null, recordAccount = null] = value;
+  const account = unwrapAccount(decodeBounty(bounty, bountyAccount, ctx.program));
+  if (clockAccount === null) throw new NetworkError("The clock could not be read.");
+  const clock = decodeClockData(clockAccount.data);
+  return {
+    clock: { now: Number(clock.unixTimestamp), slot: clock.slot },
+    bounty: account,
+    record: winnerRecordOrNull(decodeWinnerRecord(record.address, recordAccount, ctx.program)),
+    contextSlot,
+  };
 }
 
 /** Whether an error says an account is absent. */

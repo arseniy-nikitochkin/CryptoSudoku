@@ -86,7 +86,7 @@ async function openProofBounty() {
   const p = puzzle(2, 9);
   const scheme = schemeByKey("groth16-arkworks");
   const made = await gw.createBounty(
-    createInput(p, { mode: "proof", schemes: [scheme.id], schedule: { expiresIn: 3_600 } }),
+    createInput(p, { mode: "proof", scheme: scheme.id, schedule: { expiresIn: 3_600 } }),
     { signer: creator },
   );
   const view = await gw.getBounty(made.bounty);

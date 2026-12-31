@@ -35,6 +35,8 @@ jobs:
             ~/.cache/solana
             target
             !target/deploy
+            !target/deploy-devnet
+            !target/deploy-harness
           key: ${{ runner.os }}-rust-${{ env.RUST_TOOLCHAIN }}-agave-${{ env.AGAVE_VERSION }}-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-rust-${{ env.RUST_TOOLCHAIN }}-agave-${{ env.AGAVE_VERSION }}-
@@ -50,29 +52,133 @@ jobs:
       - name: Clippy with the idl feature
         run: cargo clippy -p sudoku-bounty --features idl -- -D warnings
 
+      # The scheme table's rows exist only with this feature (spec 15.6).
+      - name: Clippy with the devnet-test-keys feature
+        run: cargo clippy -p sudoku-bounty --features devnet-test-keys -- -D warnings
+
+      # The browser prover is committed as built (spec 7.5). Its crate must keep
+      # compiling for browsers, which no other step checks. The module is not built
+      # again and compared, as the gnark and Circom ones are: the paths that the build
+      # replaces go into Rust's symbol hashes, so another machine gives other bytes.
+      # The TypeScript SDK's tests make proofs with the committed module.
+      - name: Clippy of the prover for browsers
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo clippy -p sudoku-prover-arkworks-wasm --target wasm32-unknown-unknown -- -D warnings
+
       - name: Install Agave
         run: |
           sh -c "$(curl -sSfL https://release.anza.xyz/v${AGAVE_VERSION}/install)"
           echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
 
-      # The program tests load target/deploy/sudoku_bounty.so, so the program
-      # is built before they run.
+      # The program tests load both builds of spec 10, so the program is built
+      # before they run.
       - name: Build SBF program
         run: cargo build-sbf --manifest-path program/Cargo.toml --tools-version "$PLATFORM_TOOLS"
+
+      - name: Build SBF program with the devnet test keys
+        run: cargo build-sbf --manifest-path program/Cargo.toml --tools-version "$PLATFORM_TOOLS" --features devnet-test-keys --sbf-out-dir target/deploy-devnet
+
+      # The verifier tests of spec 15.13 run the program's verifier source in a
+      # small program of their own, with a key taken from an account.
+      - name: Build the verifier test program
+        run: cargo build-sbf --manifest-path program/tests/verifier-harness/Cargo.toml --tools-version "$PLATFORM_TOOLS" --sbf-out-dir target/deploy-harness
 
       - name: Test
         run: cargo test --workspace
 
-      # The client job loads the built program in LiteSVM. Only the .so is
-      # uploaded: target/deploy also holds a program keypair, which must not leave
-      # this job.
-      - name: Upload the built program
+      # The client, sdk and app jobs load both builds in LiteSVM. Only the two .so
+      # files are uploaded: their folders also hold a program keypair, which must not
+      # leave this job. The artifact keeps the paths below target/.
+      - name: Upload the built programs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: sudoku-bounty-program
-          path: target/deploy/sudoku_bounty.so
+          path: |
+            target/deploy/sudoku_bounty.so
+            target/deploy-devnet/sudoku_bounty.so
           if-no-files-found: error
           retention-days: 7
+
+  # The second proof scheme's circuit and prover (spec 15.14). Nothing here goes
+  # into the program or the app: both use committed files.
+  gnark:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: circuits/gnark
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: circuits/gnark/go.mod
+          cache-dependency-path: circuits/gnark/go.sum
+
+      - name: Format
+        run: test -z "$(gofmt -l .)"
+
+      - name: Vet
+        run: go vet ./...
+
+      # The browser entry point builds only for browsers.
+      - name: Vet the prover for browsers
+        run: GOOS=js GOARCH=wasm go vet ./cmd/wasm
+
+      # Nobody can review a compiled module, so it is built again and compared.
+      - name: Check that the committed browser module is this source
+        run: |
+          GOOS=js GOARCH=wasm go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$RUNNER_TEMP/prover.wasm" ./cmd/wasm
+          cmp "$RUNNER_TEMP/prover.wasm" ../../sdk/ts/provers/gnark/generated/prover.wasm
+          cmp "$(go env GOROOT)/lib/wasm/wasm_exec.js" ../../sdk/ts/provers/gnark/generated/wasm_exec.js
+
+      - name: Test
+        run: go test ./...
+
+  # The third proof scheme's circuit and prover (spec 15.15). The circuit is
+  # compiled again and compared with the committed files, which the prover and the
+  # tests use. The keys are not made again: a setup draws new secrets each time.
+  circom:
+    runs-on: ubuntu-latest
+    env:
+      CIRCOM_VERSION: 2.2.3
+      CIRCOM_SHA256: 85342c7ff332d948df7c0c50ecf201e6129349aef550ce873f3c811b79fe53a3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Circom
+        run: |
+          curl -sSfL "https://github.com/iden3/circom/releases/download/v${CIRCOM_VERSION}/circom-linux-amd64" -o "$RUNNER_TEMP/circom"
+          echo "${CIRCOM_SHA256}  $RUNNER_TEMP/circom" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/circom"
+
+      - name: Compile the circuit and compare
+        working-directory: circuits/circom
+        run: |
+          for size in 4x4 9x9 16x16; do
+            "$RUNNER_TEMP/circom" "$size.circom" --prime bls12381 --O1 --r1cs --wasm -o "$RUNNER_TEMP"
+            cmp "$RUNNER_TEMP/$size.r1cs" "keys/$size.r1cs"
+            cmp "$RUNNER_TEMP/${size}_js/$size.wasm" "keys/$size.wasm"
+          done
+
+      - name: Lint
+        run: pnpm --filter @sudoku-bounty/prover-circom run lint
+
+      - name: Type check
+        run: pnpm --filter @sudoku-bounty/prover-circom run typecheck
+
+      - name: Test
+        run: pnpm --filter @sudoku-bounty/prover-circom run test
 
   # Regenerates the IDL and the TypeScript and Rust clients from the Rust
   # annotations (spec 7.1) and fails if anything under idl/, clients/js/src/generated
@@ -128,11 +234,11 @@ jobs:
       - name: Type check
         run: pnpm --filter @sudoku-bounty/client run typecheck
 
-      - name: Download the built program
+      - name: Download the built programs
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: sudoku-bounty-program
-          path: target/deploy
+          path: target
 
       - name: Test
         run: pnpm --filter @sudoku-bounty/client run test
@@ -164,11 +270,11 @@ jobs:
       - name: Build
         run: pnpm --filter @sudoku-bounty/sdk run build
 
-      - name: Download the built program
+      - name: Download the built programs
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: sudoku-bounty-program
-          path: target/deploy
+          path: target
 
       - name: Test
         run: pnpm --filter @sudoku-bounty/sdk run test
@@ -198,11 +304,11 @@ jobs:
       - name: Type check
         run: pnpm --filter @sudoku-bounty/app run typecheck
 
-      - name: Download the built program
+      - name: Download the built programs
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: sudoku-bounty-program
-          path: target/deploy
+          path: target
 
       - name: Test
         run: pnpm --filter @sudoku-bounty/app run test
@@ -226,7 +332,7 @@ jobs:
   # environment, which only the deploying branches can use (spec 10). They are
   # given to the steps that need them and to no others (spec 14, row 29).
   deploy:
-    needs: [rust, app, client, sdk]
+    needs: [rust, gnark, circom, app, client, sdk]
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/web-app')
     runs-on: ubuntu-latest
     permissions:

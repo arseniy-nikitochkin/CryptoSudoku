@@ -1,5 +1,5 @@
 /**
- * The scheme choice on the How it works page (spec 8, "Proof-mode preview in phase 1"; 15.2): in
+ * The scheme choice on the How it works page (spec 8, "Proof mode"; 15.2): in
  * the walkthrough's zero-knowledge mode the bounty is created with one scheme, chosen with radio
  * buttons, and no text suggests accepting several.
  */
@@ -52,16 +52,16 @@ describe("the walkthrough's scheme choice", () => {
     await act(async () => {
       fireEvent.click(
         document.querySelector<HTMLInputElement>(
-          '[data-scheme="plonk-circom"] input',
+          '[data-scheme="plonk-gnark"] input',
         ) as HTMLInputElement,
       );
     });
     const checked = radios().filter((r) => r.checked);
     expect(checked.map((r) => r.closest("[data-scheme]")?.getAttribute("data-scheme"))).toEqual([
-      "plonk-circom",
+      "plonk-gnark",
     ]);
     expect(document.querySelector("fieldset[data-selected]")?.getAttribute("data-selected")).toBe(
-      "4",
+      "65002",
     );
   });
 
@@ -73,6 +73,6 @@ describe("the walkthrough's scheme choice", () => {
       /weakest|least safe|at least one scheme|several schemes|more than one scheme/i,
     );
     expect(text).not.toMatch(/\bTick\b/);
-    expect(text).toMatch(/accepts one scheme/);
+    expect(text).toMatch(/takes one scheme/);
   });
 });

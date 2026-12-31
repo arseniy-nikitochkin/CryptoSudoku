@@ -1,10 +1,12 @@
 import { useId } from "react";
-import { type ProofSystem, SCHEMES, type SchemeInfo } from "../../chain/index.ts";
+import type { ProofSystem, SchemeInfo } from "../../chain/index.ts";
 import { cn } from "../../lib/cn.ts";
 import type { BoxSide } from "../../sudoku/index.ts";
 import { Badge, PROOF_SYSTEM_LABELS, toneClasses } from "../../ui/Badge.tsx";
 import { RadioChip } from "../../ui/CheckboxChip.tsx";
-import { deliveryText, figureRows } from "./figures.ts";
+import { IconAlert } from "../../ui/icons.tsx";
+import { ONE_PARTY_SETUP } from "../bounty/WarningList.tsx";
+import { deliveryText, type FigureMark, figureRows } from "./figures.ts";
 
 const SYSTEMS: readonly ProofSystem[] = ["groth16", "plonk", "stark"];
 
@@ -25,21 +27,40 @@ function systemLine(schemes: readonly SchemeInfo[]): string {
 
 /** Props of {@link SchemePicker}. */
 export type SchemePickerProps = {
+  /** The schemes offered on this network (`offered.ts`). */
+  schemes: readonly SchemeInfo[];
   /** The chosen scheme id, or null before a choice. */
   value: number | null;
   onChange: (id: number) => void;
-  /** The board size, to leave out schemes the preview does not offer for it. */
-  boxSide?: BoxSide | null;
+  /** The board size: the figures are for it, and a scheme without it cannot be chosen. */
+  boxSide: BoxSide;
+  /** Whether this app can prove for a scheme on this board size. */
+  canProve: (scheme: number) => boolean;
   className?: string;
 };
 
+const MARK_TONE: Record<FigureMark, string> = {
+  measured: "text-success",
+  estimate: "text-ink-muted",
+  placeholder: "text-ink-faint",
+};
+
 /**
- * The bounty's one proof scheme in proof mode (spec 8, 15.2): radio buttons
- * drawn as chips, grouped by proof system in its tint, all in one group.
- * Each shows the stub's placeholder figures, labelled as placeholders, next
- * to the spec's estimates, labelled with their source.
+ * The bounty's one proof scheme (spec 8 "Creating", 15.2): radio buttons
+ * drawn as chips, under a heading per proof system in its tint, all in one
+ * group, so exactly one is chosen. A scheme that is not built is marked as a
+ * preview. Each figure is marked as measured, a spec estimate or a
+ * placeholder (`figures.ts`). Beside the choice, a scheme whose keys come
+ * from one party carries its warning (15.6).
  */
-export function SchemePicker({ value, onChange, boxSide = null, className }: SchemePickerProps) {
+export function SchemePicker({
+  schemes: offered,
+  value,
+  onChange,
+  boxSide,
+  canProve,
+  className,
+}: SchemePickerProps) {
   const name = useId();
   return (
     <fieldset
@@ -47,15 +68,13 @@ export function SchemePicker({ value, onChange, boxSide = null, className }: Sch
       data-selected={value ?? ""}
     >
       <legend className="sr-only">Proof scheme</legend>
-      <p className="flex flex-wrap items-center gap-2 text-ink-muted text-xs">
-        <Badge appearance="outline" className="h-5 px-2 text-2xs">
-          Preview
-        </Badge>
-        Scheme ids are a table in the app until M12 fixes them in the program. Figures are estimates
-        from the spec or placeholders of the stub provers, never measurements.
+      <p className="text-ink-muted text-xs">
+        Choose how solvers prove they solved it. Each figure says whether it was measured, comes
+        from an estimate in the spec, or is a placeholder.
       </p>
       {SYSTEMS.map((system) => {
-        const schemes = SCHEMES.filter((s) => s.system === system);
+        const schemes = offered.filter((s) => s.system === system);
+        if (schemes.length === 0) return null;
         return (
           <section
             key={system}
@@ -84,6 +103,7 @@ export function SchemePicker({ value, onChange, boxSide = null, className }: Sch
                   checked={value === scheme.id}
                   onSelect={() => onChange(scheme.id)}
                   boxSide={boxSide}
+                  unsupported={!canProve(scheme.id)}
                 />
               ))}
             </ul>
@@ -91,7 +111,7 @@ export function SchemePicker({ value, onChange, boxSide = null, className }: Sch
         );
       })}
       <p className="text-ink-muted text-xs">
-        A bounty accepts one scheme (15.2). To compare schemes, create a bounty for each.
+        A bounty takes one scheme. To compare schemes, create a bounty for each.
       </p>
       {value === null ? (
         <p data-note="none-chosen" className="text-ink-muted text-xs animate-enter">
@@ -108,15 +128,17 @@ function SchemeOption({
   checked,
   onSelect,
   boxSide,
+  unsupported,
 }: {
   scheme: SchemeInfo;
   name: string;
   checked: boolean;
   onSelect: () => void;
-  boxSide: BoxSide | null;
+  boxSide: BoxSide;
+  unsupported: boolean;
 }) {
-  const unsupported = boxSide !== null && !scheme.boxSides.includes(boxSide);
-  const rows = figureRows(scheme);
+  const rows = figureRows(scheme, boxSide);
+  const size = `${boxSide * boxSide}x${boxSide * boxSide}`;
   return (
     <li
       data-scheme={scheme.key}
@@ -130,11 +152,16 @@ function SchemeOption({
         name={name}
         value={String(scheme.id)}
         disabled={unsupported}
-        reason={unsupported ? "Not offered for this board size in the preview." : undefined}
+        reason={unsupported ? `Not offered for a ${size} board.` : undefined}
         className="w-full"
         label={
           <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
             {scheme.label}
+            {scheme.built ? null : (
+              <Badge appearance="outline" className="h-4 px-1.5 font-normal text-[0.625rem]">
+                preview
+              </Badge>
+            )}
             {scheme.devnetOnly ? (
               <Badge appearance="outline" className="h-4 px-1.5 font-normal text-[0.625rem]">
                 devnet only
@@ -144,26 +171,37 @@ function SchemeOption({
         }
         detail={`${scheme.toolchain} · ${deliveryText(scheme)}`}
       />
-      <p className="px-1 text-[0.625rem] text-ink-faint">
-        Figures: the stub's placeholders, and under each the spec's estimate.
-      </p>
+      {scheme.built ? null : (
+        <p className="px-1 text-[0.625rem] text-ink-faint">
+          A preview: this scheme is not built, so only the simulation offers it, with a stub prover.
+        </p>
+      )}
       <dl
-        aria-label={`${scheme.label}: stub placeholders and the spec's estimates`}
+        aria-label={`${scheme.label}: figures for a ${size} board`}
         className="grid grid-cols-2 gap-x-4 gap-y-2.5 px-1 @[27rem]/scheme:grid-cols-4"
       >
         {rows.map((row) => (
-          <div key={row.key} className="flex min-w-0 flex-col gap-0.5">
+          <div key={row.key} className="flex min-w-0 flex-col gap-0.5" data-figure={row.mark}>
             <dt className="text-[0.625rem] text-ink-faint uppercase tracking-wide">{row.label}</dt>
-            <dd className="tabular whitespace-nowrap font-mono text-ink text-xs">
-              <span className="sr-only">Placeholder: </span>
-              {row.placeholder}
-            </dd>
-            <dd className="text-[0.6875rem] text-ink-muted leading-snug" title={row.source}>
-              {row.cited}
+            <dd className="tabular font-mono text-ink text-xs">{row.value}</dd>
+            <dd
+              className={cn("text-[0.6875rem] leading-snug", MARK_TONE[row.mark])}
+              title={row.source}
+            >
+              {row.markText}
             </dd>
           </div>
         ))}
       </dl>
+      {checked ? (
+        <ul className="flex flex-col gap-1 px-1 text-[0.6875rem] text-ink-faint animate-enter">
+          {rows.map((row) => (
+            <li key={row.key}>
+              {row.label}: {row.source}
+            </li>
+          ))}
+        </ul>
+      ) : null}
       {checked && scheme.notes.length > 0 ? (
         <ul className="flex flex-col gap-1 px-1 text-ink-muted text-xs animate-enter">
           {scheme.notes.map((note) => (
@@ -179,6 +217,16 @@ function SchemeOption({
             </li>
           ))}
         </ul>
+      ) : null}
+      {checked && scheme.onePartySetup ? (
+        // Beside the choice (spec 8 "A one-party setup"), so that it is read with it.
+        <p
+          className="flex items-start gap-2.5 px-1 text-ink-muted text-sm animate-enter"
+          data-warning="one-party-setup"
+        >
+          <IconAlert size={16} className="mt-0.5 shrink-0 text-warning" />
+          <span className="min-w-0">{ONE_PARTY_SETUP}</span>
+        </p>
       ) : null}
     </li>
   );

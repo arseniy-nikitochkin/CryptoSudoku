@@ -1,10 +1,11 @@
 import { type ReactNode, useState } from "react";
-import type { CommitResult, RevealResult } from "../../chain/gateway.ts";
+import type { CommitResult, ProveAndSubmitResult, RevealResult } from "../../chain/gateway.ts";
 import { schemeById } from "../../chain/schemes.ts";
 import type { Asset, SolverNextAction, SolverStatus } from "../../chain/types.ts";
 import { Button } from "../../ui/Button.tsx";
 import { Countdown } from "../../ui/Countdown.tsx";
 import { Skeleton } from "../../ui/Skeleton.tsx";
+import { msText } from "../proof/figures.ts";
 import type { useSolverActions } from "./actions.ts";
 import { ErrorNotice } from "./ErrorNotice.tsx";
 import { amountText } from "./present.tsx";
@@ -18,10 +19,9 @@ const NOTHING: Record<Extract<SolverNextAction, { kind: "nothing" }>["reason"], 
   "commit-closed": "Commits are closed, and you have no submission on this bounty.",
   paid: "You were paid. There is nothing left to do here.",
   "bounty-closed": "This bounty is closed.",
-  "bounty-full": "Every winner slot is taken.",
+  "bounty-full": "Every prize of this bounty has been won.",
   "bounty-expired": "This bounty has expired.",
   "unknown-mode": "This bounty uses a mode this app does not know.",
-  "already-won": "You already hold a winner slot on this bounty.",
 };
 
 const CLOSE_SUBMISSION: Record<
@@ -35,8 +35,13 @@ const CLOSE_SUBMISSION: Record<
   "not-a-winner":
     "Your reveal was valid, but you are not among the winners. Closing the submission returns its rent.",
   stale: "The bounty is gone or was replaced. Closing the submission returns its rent.",
-  "winner-record": "Closing the winner record returns its rent.",
+  "winner-record":
+    "You won this bounty and were paid. It is closed now, so closing your winner record, the account that showed you had won, returns its rent.",
 };
+
+/** A winner record of an earlier bounty at this address, which this wallet did not win. */
+const STALE_RECORD =
+  "A winner record of yours from an earlier bounty at this address is still here. Closing it returns its rent.";
 
 function Note({ children }: { children: ReactNode }) {
   return <p className="text-ink-muted text-xs">{children}</p>;
@@ -46,8 +51,8 @@ function Note({ children }: { children: ReactNode }) {
  * The solver's next action on a bounty, from `SolverStatus.nextAction` (spec 7.2,
  * 8): commit, reveal (with claim when it can), claim, close the submission, wait
  * for an opening, or nothing. A solver who committed can commit again while
- * commits are open, through the guard of spec 8. The proof-mode preview
- * supplies its own control. On a network where actions cannot run, every
+ * commits are open, through the guard of spec 8. Proof mode supplies its
+ * own control. On a network where actions cannot run, every
  * control is disabled with the reason.
  */
 export function SolverAction({
@@ -172,7 +177,11 @@ export function SolverAction({
             Recover rent
           </Button>
           <UnavailableNote reason={unavailable} />
-          <Note>{CLOSE_SUBMISSION[next.reason]}</Note>
+          <Note>
+            {next.reason === "winner-record" && status.outcome !== "won-paid"
+              ? STALE_RECORD
+              : CLOSE_SUBMISSION[next.reason]}
+          </Note>
         </div>
       );
     case "wait": {
@@ -229,7 +238,9 @@ export function SolverAction({
         <div className="flex flex-col gap-3" data-next="prove">
           {proof}
           <Note>
-            Open for another <Countdown deadline={next.closesAt} now={now} className="text-ink" />.
+            Proofs are accepted for another{" "}
+            <Countdown deadline={next.closesAt} now={now} className="text-ink" />, while a prize is
+            left.
           </Note>
         </div>
       );
@@ -398,16 +409,53 @@ export function SolverNotices({
         </p>
       ) : null}
       {prove.state.status === "done" ? (
-        <p className="text-ink-muted text-sm">
-          Submitted with {schemeById(prove.state.result.scheme)?.label ?? "a scheme"}:{" "}
-          {prove.state.result.proofBytes.toLocaleString("en-US")} stub bytes in{" "}
-          {prove.state.result.transactions} transaction
-          {prove.state.result.transactions === 1 ? "" : "s"}.
-        </p>
+        <ProveResult result={prove.state.result} asset={asset} />
       ) : null}
       {closeSubmission.state.status === "done" ? (
-        <p className="text-ink-muted text-sm">The submission is closed and its rent returned.</p>
+        <p className="text-ink-muted text-sm">
+          {closeSubmission.state.result.closed === "winner-record"
+            ? "The winner record is closed and its rent returned."
+            : "The submission is closed and its rent returned."}
+        </p>
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * What a proof did (spec 8 "Solving"): the prize, the proving time, the
+ * proof's size and, once the transaction was read, the compute it used. On
+ * the simulation the prover is a stub, and its time and bytes say so.
+ */
+function ProveResult({ result, asset }: { result: ProveAndSubmitResult; asset: Asset }) {
+  if (result.alreadyWon) {
+    return (
+      <p className="text-ink-muted text-sm" data-prove-result="already-won">
+        This wallet had already won this bounty and was paid then, so nothing more was sent.
+      </p>
+    );
+  }
+  const scheme = schemeById(result.scheme);
+  const units = result.computeUnits?.toLocaleString("en-US");
+  const compute =
+    units === undefined
+      ? "The compute it used could not be read."
+      : !result.stub
+        ? `The transaction used ${units} compute units.`
+        : scheme?.built
+          ? `The simulation counted ${units} compute units for the transaction: the figure measured for the program's proof instruction on the devnet build, plus placeholders for the rest.`
+          : `The simulation counted ${units} compute units for the transaction, a placeholder.`;
+  return (
+    <div className="flex flex-col gap-1 text-ink-muted text-sm" data-prove-result="paid">
+      <p className="text-ink">
+        Your proof was accepted, and the program paid you {amountText(result.prize, asset)}.
+      </p>
+      <p>
+        {result.stub
+          ? `The stub prover took ${msText(result.provingMs)} and wrote ${result.proofBytes.toLocaleString("en-US")} random bytes in place of a proof.`
+          : `Proving took ${msText(result.provingMs)} in this browser. The proof is ${result.proofBytes.toLocaleString("en-US")} bytes.`}{" "}
+        {compute}
+      </p>
     </div>
   );
 }

@@ -14,9 +14,9 @@ Section numbers below refer to `docs/spec.md`.
 
 ## 1. Conformance to the spec
 
-- Every check listed for the instruction in 5.3 is present. Where the spec gives an order, the order matches.
-- The accounts, arguments, effects and error codes match 5.3 and 5.7.
-- Timing matches the table in 5.4.
+- Every check listed for the instruction in 5.3, or in 15.10 for proof mode, is present. Where the spec gives an order, the order matches.
+- The accounts, arguments, effects and error codes match 5.3, 15.10 and 5.7.
+- Timing matches the table in 5.4, or the lifecycle in 15.10.
 - Nothing exists that the spec does not describe: no admin, no cancel, no fee, no extra instruction.
 
 ## 2. Account checks
@@ -33,7 +33,7 @@ Each item needs a test that makes it fail, asserting the specific error (9, "Cov
 - **Program ids.** The System, token and Associated Token Account program ids are checked before every cross-program call.
 - **Arithmetic.** All arithmetic is checked.
 - **Closing.** A closed account cannot be reused or claimed against again, and its lamports go to the right party.
-- **Mode.** Creation rejects a non-zero `mode` or `schemes`. `commit`, `reveal`, `claim_*` and the last case of `close_submission` require `mode == 0`.
+- **Mode.** Creation rejects an unknown `mode`, and a non-zero `scheme` with `mode` 0. `commit`, `reveal`, `claim_*` and the last case of `close_submission` require `mode == 0`. `submit_proof_*` requires `mode == 1`.
 - **Asset.** The `*_sol` instructions require `asset == 0`. The `*_token` instructions require the token program to match `asset`.
 - **`unsafe`.** Each block has a written soundness argument, a length check before any cast, and a test at the length boundary.
 
@@ -56,7 +56,7 @@ Each item needs a test that makes it fail, asserting the specific error (9, "Cov
 
 ## 5. Threat model (6)
 
-- Every row of the table in section 6 that the change touches has a test that attempts the attack, except the rows that section 6 says are checked otherwise or accepted (29 to 32).
+- Every row of the table in section 6 that the change touches has a test that attempts the attack, except the rows that are checked otherwise or accepted (29 to 32, 37 and 38).
 - The change opens no path that the table does not list. If it does, the row is added to the spec first.
 
 ## 6. Tests
@@ -82,7 +82,16 @@ Each item needs a test that makes it fail, asserting the specific error (9, "Cov
 - A bounty whose `mode` the client does not know is left out of listings and refused with a typed error.
 - The web app's devnet demo key is non-extractable, offered only on devnet, and never leaves the browser; stored solutions follow spec 8 (Stored solutions).
 
-## 9. Hygiene
+## 9. Proof mode (15)
+
+- **Circuit.** Every rule of 15.12 is a constraint, for every board size. A value the honest prover computes, such as an inverse, is constrained and never trusted. Every public input is in a constraint.
+- **Public inputs.** The program builds them from the signer and the Bounty, never from instruction data, by the encoding of 15.3.
+- **Verifier.** The steps and errors match 15.11, and 15.16 for PLONK, where each challenge also hashes exactly what 15.16 lists. The result of every syscall is checked. The proof has exactly one accepted length and encoding, and no point at infinity.
+- **Keys.** Each compiled-in key is the one its scheme id and board size name. No key of any scheme is in a build without `devnet-test-keys`.
+- **One win per wallet.** The winner record is checked and written before the prize is paid, and cannot be closed while its bounty instance exists.
+- **No proof is identified by its bytes.**
+
+## 10. Hygiene
 
 - No keypair, secret or `.env` file is committed.
 - No personal details, and no tutorial text, in any repository file.

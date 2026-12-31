@@ -1,8 +1,8 @@
 # sudoku-bounty-sdk
 
 Rust SDK of Sudoku Bounty. It creates bounties, commits and reveals solutions, claims prizes and
-closes bounties in the terms of the task: a caller never names a program derived address, a token
-account or a token program. Landing, resending, signing again, failed reads and pending commits
+closes bounties, and in proof mode proves a solution and is paid in one call, in the terms of the
+task: a caller never names a program derived address, a token account or a token program. Landing, resending, signing again, failed reads and pending commits
 follow `docs/spec.md` 7.2, as in the TypeScript SDK. It differs in that calls block, signers return
 only a signature (checked, not compared), finalization is waited for through a handle, the program
 address (`PROGRAM_ID`) cannot be overridden and there is no browser store.
@@ -13,8 +13,12 @@ address (`PROGRAM_ID`) cannot be overridden and there is no browser store.
 - **Givens**: the digits printed on the board at creation; the other cells are empty.
 - **Submission**: a solver's commit on a bounty, kept by the program: the commitment (a hash of the solution) and a sequence number. It is closed when paid or recovered.
 - **Sequence number**: the order in which commits landed, from 0. Prizes go to the lowest numbers that reveal a valid solution.
-- **Phases**: `Commit` (commits open), `Gap` (a minute after commits close), `Reveal`, `Settlement` (reveals closed: winners are paid, unwon prizes go back) and `Closed`.
+- **Phases**: `Commit` (commits open), `Gap` (a minute after commits close), `Reveal`, `Settlement` (reveals closed: winners are paid, unwon prizes go back) and `Closed`. A proof-mode bounty is `Open` until its expiry or its last prize, then `Settlement` while unwon prizes can go back, and `Closed` once all are won.
 - **Vault**: the token account that holds a token bounty's prizes. A SOL bounty has none.
+- **Proof mode**: the other admission mode. A solver sends a zero-knowledge proof that they know a solution, bound to their wallet, and is paid in the same transaction. Nothing is committed or revealed, and the solution never leaves the machine. Whether a bounty is in proof mode is fixed at creation by its schedule.
+- **Scheme**: the proof system a proof-mode bounty accepts, by id. `PROOF_SCHEMES` lists those this SDK knows.
+- **Expiry**: the end of a proof-mode bounty's window for proofs, at least an hour after creation.
+- **Winner record**: the account the program writes for each winner of a proof-mode bounty (75 bytes). It keeps a wallet from winning twice; its rent comes back with `recover_rent` once the bounty is closed.
 
 ## Install
 
@@ -27,6 +31,9 @@ solana-keypair = "=3.1.2" # `Keypair`, a wallet for a script or a test
 solana-signer = "=3.0.1"  # the `Signer` trait, to bring your own wallet
 solana-address = "=2.8.0" # `Address`, for a mint or a bounty
 ```
+
+The feature `arkworks` adds `ArkworksGroth16`, the prover of scheme 1, with its proving keys
+compiled in (about 7 MB). It is off by default: without a prover, everything but proving works.
 
 ## Example: create to payout
 
@@ -96,6 +103,54 @@ fn token_prize(client: &SudokuBountyClient, mint: Address) -> Result<(), Box<dyn
 }
 ```
 
+## Proof mode
+
+```rust
+use std::sync::Arc;
+use sudoku_bounty_sdk::{
+    hours, ArkworksGroth16, Board, CreateBounty, Prize, Schedule, SolveResult, SudokuBountyClient,
+};
+
+fn proof_mode(
+    creator: solana_keypair::Keypair,
+    solver: solana_keypair::Keypair,
+) -> sudoku_bounty_sdk::Result<()> {
+    let creator = SudokuBountyClient::new("https://api.devnet.solana.com", creator);
+    let bounty = creator
+        .create_bounty(CreateBounty {
+            board: Board::parse("1200340021430321")?,
+            prize: Prize::Sol { per_winner: 1_000_000_000 },
+            winners: 1,
+            schedule: Schedule::ProofRelative { scheme: 1, expires_in: hours(2) },
+            id: None,
+        })?
+        .bounty;
+
+    let solver = SudokuBountyClient::builder()
+        .rpc_url("https://api.devnet.solana.com")
+        .wallet(Arc::new(solver))
+        .prover(Arc::new(ArkworksGroth16::new())) // feature `arkworks`
+        .build()?;
+    // Proves, submits and is paid in one call.
+    let solution = [1, 2, 3, 4, 3, 4, 1, 2, 2, 1, 4, 3, 4, 3, 2, 1];
+    if let SolveResult::Proved(paid) = solver.solve(&bounty, &solution)? {
+        println!("prize {}, proved in {:?}", paid.prize, paid.proving_time);
+    }
+    // After the close, the winner record's rent comes back.
+    creator.close_bounty(&bounty)?;
+    solver.recover_rent(&bounty)?;
+    Ok(())
+}
+```
+
+- **Creating.** `Schedule::ProofRelative { scheme, expires_in }` or `ProofAbsolute { scheme, expires_at }` makes a proof-mode bounty. `expires_in` is at least an hour and 30 seconds; an absolute expiry is at least an hour away; both at most 365 days. A scheme that is not in `PROOF_SCHEMES`, or not for the board size, is refused with `Error::UnsupportedScheme` before anything is sent. Whether the deployed program accepts a scheme of the table is its own answer, `ProgramError::UnsupportedScheme`. A signed create is not sent again once the clock is less than an hour before the expiry.
+- **Schemes.** `PROOF_SCHEMES` holds each scheme's id, name, board sizes and whether its keys come from a one-party setup. All three schemes of the table use keys from such a setup: whoever ran it could forge proofs and take the prizes, so they are for devnet only. Scheme 1 (Groth16 over BLS12-381, arkworks) has a prover here, `ArkworksGroth16`. Schemes 2 and 3 (the same with gnark and with Circom) are proved only in a browser or with the TypeScript SDK; `solve` on such a bounty ends with `ProverRequired`, which says so.
+- **`solve`.** In commit-reveal it is `commit`, and returns `SolveResult::Committed`; go on with `reveal`. In proof mode it reads the clock, the bounty and the wallet's winner record together, and refuses before proving a wallet that has won it (`InvalidState` with `AlreadyWon`, also once the bounty is closed), a bounty that has expired (`WrongPhase` with `BountyExpired`) or is full (`BountyFull`), a wrong solution (`InvalidBoard`), a scheme without a registered prover for the board size (`ProverRequired`) and, for a token, a token account that cannot be paid. It then proves on a thread of its own, reports `Progress::ProvingStarted` and `Progress::Proved` (time and proof size), and sends `submit_proof_*`, creating the solver's associated token account when missing. Like a reveal it is signed again until the expiry. A win of this wallet that the call did not land itself, seen in the winner record before a signature or after a failure with `AlreadyWon` or `BountyFull`, is a success with `ProofOutcome::WonEarlier` and no signature. An abort while proving ends the call at once with `Aborted`: nothing was signed, and the prover's thread runs on until its proof is done and dropped. `ProofResult` carries the prize, the scheme, the proving time, the proof size and the winner record's address.
+- **Provers.** A prover implements `SolutionProver`: `scheme()`, `supports(box_side)` and `prove(ProveInput) -> Result<Vec<u8>, ProverError>`, blocking its thread. `ProveInput` holds the board size, the givens, the solution, the wallet and the call's `AbortSignal`; its `Debug` leaves the solution out. Register provers with `ClientBuilder::prover`; the first that proves the scheme for the board size is used. `ArkworksGroth16` checks each proving key against the SHA-256 it carries and parses it once, on first use; its 32 bytes of randomness come from the operating system for each proof. A 16x16 proof takes seconds.
+- **Status.** A proof-mode `BountyAccount` has `mode: AdmissionMode::Proof`, `scheme: Some(id)` and `winner_count`; its deadlines are 0, 0 and the expiry (`expires_at()`). The solver's side carries `winner_record`; its outcome is `WonPaid` once won, and its next action `SolverAction::Solve` while the bounty is open and the wallet has not won.
+- **Winner records.** `list_winner_records(&WinnerRecordFilter::Bounty(bounty))` gives the winners of a proof-mode bounty's current instance. `WinnerRecordFilter::Solver(address)` gives the records whose rent can be recovered: those whose bounty instance no longer exists. `recover_rent` closes the wallet's Submission on a bounty or, once that bounty is closed, its winner record, and says which (`RecoverRentResult::account`). When the wallet holds one of each at a bounty's address, from two bounties of different modes, a call closes the Submission and the next one the record.
+- **Mode.** `commit`, `reveal`, `claim` and their instruction forms refuse a proof-mode bounty with `Error::InvalidAccount` and `AccountReason::UnsupportedMode(1)` before anything is sent.
+
 ## Wallet and fee payer
 
 Both are `solana_signer::Signer`s. The wallet is the actor, creator or solver: it deposits the prize
@@ -106,10 +161,13 @@ and nothing is sent when one does not fit. A wallet that can only sign and send 
 be used. A disconnected hardware wallet that cannot give its address is `WalletRequired`; one
 that cannot sign is `SigningFailed`. Neither panics.
 
-Reads need no wallet: `status`, `list_bounties`, `list_submissions`, `describe_asset`. Without a
-wallet `status` leaves out the caller's Submission. `list_bounties` leaves out accounts of other
-layout versions or admission modes. A solver can still enter a bounty only in the `Commit` phase:
-filter with `BountyFilter { phases: vec![BountyPhase::Commit], ..Default::default() }`.
+Reads need no wallet: `status`, `list_bounties`, `list_submissions`, `list_winner_records`,
+`describe_asset`. Without a wallet `status` leaves out the caller's Submission and winner record.
+`list_bounties` lists both modes, or the one `BountyFilter::mode` names, and leaves out accounts of
+other layout versions or of an unknown admission mode. By `solver` it finds the bounties on which
+the address has a Submission or a winner record. A bounty whose scheme has no registered prover is
+listed all the same. A solver can still enter a bounty only in the `Commit` or `Open` phase: filter
+with `BountyFilter { phases: vec![BountyPhase::Commit, BountyPhase::Open], ..Default::default() }`.
 
 ## Options and forms
 
@@ -118,7 +176,8 @@ holds `on_progress` (called in order, on the thread of the call), `abort`,
 `max_priority_fee_lamports` and `wait_for_finalization`. `Commit` takes `replace` (`Replace::No`,
 `Any` or `Commitment`) and `allow_memory_only` (the commit is still sent; a restart before the
 reveal loses the prize). `Reveal` takes a solution, `claim` and `wait_for_opening`. `Claim` can
-name another winner, whose prize is paid to them.
+name another winner, whose prize is paid to them. `Solve` takes the same `replace` and
+`allow_memory_only` as `Commit`, used only in commit-reveal.
 
 An `AbortSignal` stays aborted: give each call that should be abortable on its own a new one.
 
@@ -131,7 +190,9 @@ from the deadline it refunds the unwon prizes, and the accounts close once every
 
 `client.instructions()` has the forms that return instructions. They read the chain, check what
 the actions check, and sign and send nothing, with one difference: `commit` does not look for an
-earlier or a pending commit, and stores nothing, so keep the solution yourself.
+earlier or a pending commit, and stores nothing, so keep the solution yourself. `solve` there gives
+a commit's instructions in commit-reveal; in proof mode it proves with a registered prover and
+gives the `submit_proof_*` instructions.
 
 An action returns at confirmed commitment and calls the callback no more after that. Each `Landed`
 carries a `Finalization` handle: `wait()` polls until the transaction is finalized, reports it to
@@ -161,6 +222,11 @@ solution revealed while commits are open. Use an endpoint you trust.
 `Error` is one `#[non_exhaustive]` enum: input and state errors (`InvalidBoard`, `WrongPhase`,
 `TokenAccount`, `ReplaceRequired`, `InvalidState` and others: the action did not take effect),
 `TransactionFailed` (with `stage`, `failure` and `program_error()`), `OutcomeUnknown`, `Aborted` and `Network`.
+Proof mode adds `UnsupportedScheme` (not in the table, or not for the board size), `ProverRequired`
+(no registered prover for the scheme and board size) and `Prover`, whose `ProverError` says why
+proving failed: a key whose SHA-256 is not the one carried (`KeyMismatch`), an unreadable key, a
+board size without a key, a wrong solution, an abort or another failure. Nothing was sent for any
+of them.
 
 `Aborted` and `Network` as the result of a call mean that nothing it signed can still land. After
 a signature that may still land, the result is `OutcomeUnknown`, which holds one of them as its
@@ -220,6 +286,7 @@ before its time does not end by itself: set the clock first, or use `wait_for_op
 - Every transaction: the base fee (5,000 lamports per signature) plus a priority fee. The priority fee of one transaction is capped (`max_priority_fee_lamports` replaces the default): a SOL bounty, a hundredth of the prize per winner, at least 5,000 and at most 10,000,000 lamports; a token bounty, 10,000,000; `recover_rent`, a tenth of the rent it returns.
 - `create_bounty`: the prize, and rent for the Bounty account (and for the vault token account of a token prize).
 - `commit`: rent for the Submission account (112 bytes), returned by `recover_rent` or at payout.
+- `solve` in proof mode: rent for the winner record (75 bytes), returned by `recover_rent` once the creator has closed the bounty, and for a token prize the rent of the solver's associated token account when it is missing.
 - `reveal` and `claim` for a token prize: rent for the winner's associated token account when it is missing.
 - `close_bounty` for a token prize: rent for the creator's associated token account when it is missing and tokens come back.
 
@@ -235,3 +302,6 @@ before its time does not end by itself: set the clock first, or use `wait_for_op
 - Stored solutions live in one directory. Losing them loses the prize.
 - `list_bounties` relies on `getProgramAccounts`.
 - Bounty accounts stay open, with their rent, until every winner is paid.
+- In proof mode, one solution gives one person with N wallets all N prizes within seconds, and a pool is only as safe as its scheme. Keys from a one-party setup let whoever ran it take every pool that accepts the scheme: devnet only.
+- In proof mode, anyone who can crowd the bounty until the expiry keeps proofs from landing. A scheme that is revoked leaves its pools locked until their expiry.
+- A winner record keeps its rent locked until the creator closes the bounty; a creator who never closes a fully won bounty keeps it locked for good.

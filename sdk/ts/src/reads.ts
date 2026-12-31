@@ -1,6 +1,7 @@
 /**
  * Reads that need no wallet: `getStatus`, `listBounties`, `listSubmissions`,
- * `describeAsset`, and the pruning of stored solutions (spec 7.2, 7.3, 8).
+ * `listWinnerRecords`, `describeAsset`, and the pruning of stored solutions
+ * (spec 7.2, 7.3, 7.5, 8).
  */
 
 import type { Address } from "@solana/kit";
@@ -10,47 +11,61 @@ import {
   assetKindOf,
   BOUNTY_OFFSET,
   type BountyAccount,
+  type BountyMode,
   decodeBounty,
   decodeSubmission,
+  decodeWinnerRecord,
   deriveSubmission,
+  requireMode,
   SUBMISSION_OFFSET,
   type SubmissionAccount,
   tokenProgramOf,
   unwrapAccount,
+  WINNER_RECORD_OFFSET,
+  type WinnerRecordAccount,
 } from "./accounts.ts";
 import {
-  type AdmissionMethod,
-  admissionFor,
   type BountyPhase,
   belongsToBounty,
+  type CommitRevealNextAction,
+  type CommitRevealPhase,
   type CreatorAction,
   canStillWin,
   commitReveal,
   isWinner,
-  type SolverNextAction,
+  type ProofNextAction,
+  type ProofPhase,
+  type ProofSolverOutcome,
+  proofMode,
   type SolverOutcome,
   solverOutcome,
+  wonThisInstance,
 } from "./admission.ts";
 import { type AssetDescription, readMint, readSnapshots } from "./assets.ts";
 import type { BoxSide } from "./board.ts";
 import { bytesEqual } from "./bytes.ts";
-import { type ChainTime, readBounty, readClock } from "./chain.ts";
+import { type ChainTime, readBounty, readClock, readProofState } from "./chain.ts";
 import { decodeClockData } from "./clock.ts";
 import { computeCommitment } from "./commitment.ts";
 import {
   BOUNTY_DISCRIMINATOR,
   BOUNTY_SIZE,
   CLOCK_SYSVAR_ADDRESS,
+  MODE_COMMIT_REVEAL,
+  MODE_PROOF,
   REVEAL_GAP,
   SUBMISSION_DISCRIMINATOR,
   SUBMISSION_SIZE,
+  WINNER_RECORD_DISCRIMINATOR,
+  WINNER_RECORD_SIZE,
 } from "./constants.ts";
 import { type SdkContext, scope } from "./context.ts";
 import { AbortedError, InvalidInputError, NetworkError } from "./errors.ts";
+import { type ProofScheme, proofScheme } from "./provers.ts";
 import type { SolutionStoreKind, StoredSolution } from "./stores.ts";
 import type { AccountFilter, AccountSnapshot, Commitment } from "./transport.ts";
 
-/** The deadlines of a bounty, in unix seconds (spec 5.2, 5.4). */
+/** The deadlines of a commit-reveal bounty, in unix seconds (spec 5.2, 5.4). */
 export interface Deadlines {
   readonly commitDeadline: number;
   /** `commitDeadline + REVEAL_GAP`. */
@@ -58,8 +73,17 @@ export interface Deadlines {
   readonly revealDeadline: number;
 }
 
-/** The caller's own submission on one bounty and what to do next (spec 7.2). */
-export interface SolverStatus {
+/** The deadlines of a proof-mode bounty (spec 7.5 "Status"): no commit deadline, no reveal. */
+export interface ProofDeadlines {
+  readonly commitDeadline: 0;
+  readonly revealOpens: null;
+  /** The expiry. */
+  readonly revealDeadline: number;
+}
+
+/** The caller's own submission on one commit-reveal bounty and what to do next (spec 7.2). */
+export interface CommitRevealSolverStatus {
+  readonly mode: "commit-reveal";
   readonly solver: Address;
   /** The Submission, or null when none exists. Lamports sent to its address do not make one. */
   readonly submission: SubmissionAccount | null;
@@ -70,23 +94,48 @@ export interface SolverStatus {
   readonly seq: number | null;
   readonly isWinner: boolean;
   readonly outcome: SolverOutcome;
-  readonly nextAction: SolverNextAction;
+  readonly nextAction: CommitRevealNextAction;
   /** Whether a stored solution matches the Submission's commitment and `bounty_created_slot`. Null without a Committed submission of this instance. */
   readonly solutionStored: boolean | null;
   /** Which store holds it. */
   readonly solutionStorage: SolutionStoreKind | null;
 }
 
-/** A bounty's state as computed for the caller (spec 7.2 "Status computed for the caller"). */
-export interface BountyStatus {
+/**
+ * The caller's own side of one proof-mode bounty (spec 7.5 "Status"): the winner record and what
+ * to do next. A proof-mode bounty has no Submission, so the fields of one are null.
+ */
+export interface ProofSolverStatus {
+  readonly mode: "proof";
+  readonly solver: Address;
+  /** The winner record at the address for `(bounty, solver)`, of this instance or an earlier one; null when none exists. */
+  readonly winnerRecord: WinnerRecordAccount | null;
+  /** Whether the winner record belongs to this instance of the bounty (`bounty_created_slot`). */
+  readonly belongsToThisInstance: boolean;
+  /** Whether the wallet has won this instance; a proof-mode winner is paid when it wins. */
+  readonly isWinner: boolean;
+  readonly outcome: ProofSolverOutcome;
+  readonly nextAction: ProofNextAction;
+  readonly submission: null;
+  readonly commitment: null;
+  readonly seq: null;
+  readonly solutionStored: null;
+  readonly solutionStorage: null;
+}
+
+/** The caller's own side of one bounty, in either mode; `mode` tells them apart. */
+export type SolverStatus = CommitRevealSolverStatus | ProofSolverStatus;
+
+/** What a status says in both modes. */
+interface BountyStatusFields {
   readonly bounty: Address;
   readonly account: BountyAccount;
   readonly assetKind: AssetKind;
-  readonly phase: BountyPhase;
   /** The clock the status was computed with, and the commitment it was read at. */
   readonly clock: ChainTime & { readonly commitment: Commitment };
-  readonly deadlines: Deadlines;
+  /** Commits so far; `0` in proof mode. */
   readonly commits: number;
+  /** The winners' sequence numbers; empty in proof mode, where each winner has a record. */
   readonly winners: readonly number[];
   readonly winnersLen: number;
   readonly maxWinners: number;
@@ -112,34 +161,81 @@ export interface BountyStatus {
    * (spec 7.2 "Status computed for the caller"). Absent in listings.
    */
   readonly contextSlot?: bigint;
+}
+
+/** A commit-reveal bounty's state as computed for the caller (spec 7.2 "Status computed for the caller"). */
+export interface CommitRevealBountyStatus extends BountyStatusFields {
+  readonly mode: "commit-reveal";
+  readonly phase: CommitRevealPhase;
+  readonly deadlines: Deadlines;
   /** The caller's, or the given solver's, submission. Absent when no identity is connected and no solver was given. */
-  readonly solver?: SolverStatus;
+  readonly solver?: CommitRevealSolverStatus;
 }
 
-function method(bounty: BountyAccount): AdmissionMethod {
-  const found = admissionFor(bounty.mode);
-  // decodeBounty refuses unknown modes, so this holds.
-  return found ?? commitReveal;
+/**
+ * A proof-mode bounty's state as computed for the caller (spec 7.5 "Status"): phase `open` until
+ * the expiry or the last slot, then `settlement` while prizes can be returned, `closed` once all N
+ * are won. Its commit deadline is 0, and it has no commits and no list of sequence numbers.
+ */
+export interface ProofBountyStatus extends BountyStatusFields {
+  readonly mode: "proof";
+  readonly phase: ProofPhase;
+  /** The one scheme the bounty accepts (spec 15.2). */
+  readonly scheme: number;
+  /** The scheme's entry in this SDK's table; null for a scheme it does not know. */
+  readonly schemeInfo: ProofScheme | null;
+  /** Unix seconds: proofs are accepted before it (spec 15.10). */
+  readonly expiry: number;
+  readonly deadlines: ProofDeadlines;
+  /** The caller's, or the given solver's, side with its winner record. Absent when no identity is connected and no solver was given. */
+  readonly solver?: ProofSolverStatus;
 }
 
-/** Builds the status of a bounty from what was read. Pure. */
+/** A bounty's state as computed for the caller, in either mode; `mode` tells them apart. */
+export type BountyStatus = CommitRevealBountyStatus | ProofBountyStatus;
+
+/** Builds the status of a bounty from what was read, without the solver's side. Pure. */
 export function computeBountyStatus(
   account: BountyAccount,
   clock: ChainTime,
   commitment: Commitment,
 ): BountyStatus {
-  const admission = method(account);
+  const common = statusFields(account, clock, commitment);
+  if (account.mode === MODE_PROOF) {
+    return {
+      ...common,
+      mode: "proof",
+      phase: proofMode.phase(account, clock.now),
+      scheme: account.scheme,
+      schemeInfo: proofScheme(account.scheme),
+      expiry: account.revealDeadline,
+      deadlines: { commitDeadline: 0, revealOpens: null, revealDeadline: account.revealDeadline },
+    };
+  }
   return {
-    bounty: account.address,
-    account,
-    assetKind: assetKindOf(account.asset),
-    phase: admission.phase(account, clock.now),
-    clock: { ...clock, commitment },
+    ...common,
+    mode: "commit-reveal",
+    phase: commitReveal.phase(account, clock.now),
     deadlines: {
       commitDeadline: account.commitDeadline,
       revealOpens: account.commitDeadline + REVEAL_GAP,
       revealDeadline: account.revealDeadline,
     },
+  };
+}
+
+function statusFields(
+  account: BountyAccount,
+  clock: ChainTime,
+  commitment: Commitment,
+): BountyStatusFields {
+  // The refund and close follow the same rule in both modes (spec 15.10).
+  const admission = account.mode === MODE_PROOF ? proofMode : commitReveal;
+  return {
+    bounty: account.address,
+    account,
+    assetKind: assetKindOf(account.asset),
+    clock: { ...clock, commitment },
     commits: account.commitCount,
     winners: account.winners,
     winnersLen: account.winnersLen,
@@ -219,16 +315,21 @@ export interface GetStatusOptions {
 
 /**
  * The status of a bounty: phase, deadlines, commits, winners, and the caller's
- * own submission and next action. With no identity connected and no `solver`
- * given the submission is left out (a fee payer alone does not make one, spec
- * 7.3). A token bounty also reports its mint's freeze and close authorities.
+ * own submission and next action; in proof mode the scheme, the expiry and the
+ * caller's winner record (spec 7.5 "Status"). With no identity connected and no
+ * `solver` given the caller's side is left out (a fee payer alone does not make
+ * one, spec 7.3). A token bounty also reports its mint's freeze and close
+ * authorities.
  *
  * The clock, the Bounty and the Submission come from one `getAccounts` request,
  * so that they describe one moment; the mint is a second request. The status
- * carries the slot of that answer (`contextSlot`).
+ * carries the slot of that answer (`contextSlot`). In proof mode the clock, the
+ * Bounty and the winner record come from one answer, a second request at or
+ * after the slot of the first.
  *
  * @throws InvalidAccountError when the bounty is absent, malformed, of another
- * version or of a mode this SDK does not handle, or the Submission is malformed.
+ * version or of a mode this SDK does not handle, or the Submission or the
+ * winner record is malformed.
  * @throws NetworkError after failed reads were repeated for the read timeout.
  */
 export async function getStatus(
@@ -241,45 +342,93 @@ export async function getStatus(
   const solver = options.solver ?? ctx.identityAddress();
   const submissionAddress =
     solver === null ? null : (await deriveSubmission(bounty, solver, ctx.program)).address;
-  const read = await readSnapshots(
-    ctx.transport,
-    submissionAddress === null
-      ? [CLOCK_SYSVAR_ADDRESS as Address, bounty]
-      : [CLOCK_SYSVAR_ADDRESS as Address, bounty, submissionAddress],
-    commitment,
-    options.minContextSlot,
-  );
-  const [clockAccount = null, bountyAccount = null, submissionAccount = null] = read.value;
-  const account = unwrapAccount(decodeBounty(bounty, bountyAccount, ctx.program));
-  if (clockAccount === null) throw new NetworkError("The clock could not be read.");
-  const clockData = decodeClockData(clockAccount.data);
-  const clock: ChainTime = { now: Number(clockData.unixTimestamp), slot: clockData.slot };
-  let status: BountyStatus = {
-    ...computeBountyStatus(account, clock, commitment),
-    contextSlot: read.contextSlot,
-  };
+  let floor = options.minContextSlot;
+  for (let round = 0; ; round++) {
+    const read = await readSnapshots(
+      ctx.transport,
+      submissionAddress === null
+        ? [CLOCK_SYSVAR_ADDRESS as Address, bounty]
+        : [CLOCK_SYSVAR_ADDRESS as Address, bounty, submissionAddress],
+      commitment,
+      floor,
+    );
+    const [clockAccount = null, bountyAccount = null, submissionAccount = null] = read.value;
+    const account = unwrapAccount(decodeBounty(bounty, bountyAccount, ctx.program));
+    if (clockAccount === null) throw new NetworkError("The clock could not be read.");
+    const clockData = decodeClockData(clockAccount.data);
+    const clock: ChainTime = { now: Number(clockData.unixTimestamp), slot: clockData.slot };
+    if (account.mode === MODE_COMMIT_REVEAL) {
+      return commitRevealStatus(ctx, account, clock, commitment, read.contextSlot, {
+        solver,
+        submissionAddress,
+        submissionAccount,
+      });
+    }
+    if (solver === null) {
+      return withMint(ctx, proofStatus(account, clock, commitment, read.contextSlot, null));
+    }
+    // Proof mode: the clock, the Bounty and the caller's winner record of one answer (spec 7.5).
+    const proof = await readProofState(ctx, bounty, solver, commitment, read.contextSlot);
+    if (proof.bounty.mode === MODE_PROOF) {
+      return withMint(
+        ctx,
+        proofStatus(proof.bounty, proof.clock, commitment, proof.contextSlot, {
+          solver,
+          record: proof.record,
+        }),
+      );
+    }
+    // The bounty was closed and created again in the other mode between the two answers.
+    if (round >= 2) {
+      throw new NetworkError(`The bounty at ${bounty} changed its mode while it was read.`);
+    }
+    floor = proof.contextSlot;
+  }
+}
+
+/** The status of a token bounty with its mint read (a second request); a closed mint leaves it null. */
+async function withMint<T extends BountyStatus>(ctx: SdkContext, status: T): Promise<T> {
+  if (status.account.asset === 0) return status;
+  try {
+    return {
+      ...status,
+      mint: (await readMint(ctx.transport, status.account.mint, status.clock.commitment))
+        .description,
+    };
+  } catch (error) {
+    // A closed or unreadable mint leaves the field null; `describeAsset` says why.
+    if (error instanceof AbortedError) throw error;
+    return status;
+  }
+}
+
+async function commitRevealStatus(
+  ctx: SdkContext,
+  account: BountyAccount,
+  clock: ChainTime,
+  commitment: Commitment,
+  contextSlot: bigint,
+  own: {
+    solver: Address | null;
+    submissionAddress: Address | null;
+    submissionAccount: AccountSnapshot | null;
+  },
+): Promise<CommitRevealBountyStatus> {
+  const computed = computeBountyStatus(account, clock, commitment);
+  if (computed.mode !== "commit-reveal") throw new Error("unreachable: mode 0 status");
+  let status: CommitRevealBountyStatus = { ...computed, contextSlot };
   let submission: SubmissionAccount | null = null;
-  if (submissionAddress !== null) {
-    const decoded = decodeSubmission(submissionAddress, submissionAccount, ctx.program);
+  if (own.submissionAddress !== null) {
+    const decoded = decodeSubmission(own.submissionAddress, own.submissionAccount, ctx.program);
     if (decoded.ok) submission = decoded.account;
     else if (decoded.error.reason !== "not-found") throw decoded.error;
   }
-  if (account.asset !== 0) {
-    try {
-      status = {
-        ...status,
-        mint: (await readMint(ctx.transport, account.mint, commitment)).description,
-      };
-    } catch (error) {
-      // A closed or unreadable mint leaves the field null; `describeAsset` says why.
-      if (error instanceof AbortedError) throw error;
-    }
-  }
+  status = await withMint(ctx, status);
+  const solver = own.solver;
   if (solver === null) return status;
-  const admission = method(account);
-  const own = submission !== null && belongsToBounty(account, submission);
+  const isOwn = submission !== null && belongsToBounty(account, submission);
   let stored: { entry: StoredSolution; kind: SolutionStoreKind } | null = null;
-  if (submission !== null && own && submission.state === 1) {
+  if (submission !== null && isOwn && submission.state === 1) {
     try {
       stored = await findStoredSolution(ctx, submission, account.cells.length);
     } catch {
@@ -289,29 +438,69 @@ export async function getStatus(
   return {
     ...status,
     solver: {
+      mode: "commit-reveal",
       solver,
       submission,
-      belongsToThisInstance: own,
+      belongsToThisInstance: isOwn,
       commitment: submission?.commitment ?? null,
       seq: submission?.seq ?? null,
-      isWinner: submission !== null && own && isWinner(account, submission.seq),
+      isWinner: submission !== null && isOwn && isWinner(account, submission.seq),
       outcome: solverOutcome(account, submission, clock.now),
-      nextAction: admission.solverAction(account, submission, clock.now),
-      solutionStored: submission !== null && own && submission.state === 1 ? stored !== null : null,
+      nextAction: commitReveal.solverAction(account, submission, clock.now),
+      solutionStored:
+        submission !== null && isOwn && submission.state === 1 ? stored !== null : null,
       solutionStorage: stored !== null ? stored.kind : null,
     },
   };
 }
 
-/** Filters of `listBounties` (spec 7.3). */
+/** The status of a proof-mode bounty, with the solver's side when one is given. Pure. */
+function proofStatus(
+  account: BountyAccount,
+  clock: ChainTime,
+  commitment: Commitment,
+  contextSlot: bigint,
+  own: { solver: Address; record: WinnerRecordAccount | null } | null,
+): ProofBountyStatus {
+  const computed = computeBountyStatus(account, clock, commitment);
+  if (computed.mode !== "proof") throw new Error("unreachable: mode 1 status");
+  const status: ProofBountyStatus = { ...computed, contextSlot };
+  if (own === null) return status;
+  const won = wonThisInstance(account, own.record);
+  return {
+    ...status,
+    solver: {
+      mode: "proof",
+      solver: own.solver,
+      winnerRecord: own.record,
+      belongsToThisInstance: won,
+      isWinner: won,
+      outcome: won ? "won-paid" : "none",
+      nextAction: proofMode.solverAction(account, own.record, clock.now),
+      submission: null,
+      commitment: null,
+      seq: null,
+      solutionStored: null,
+      solutionStorage: null,
+    },
+  };
+}
+
+/** Filters of `listBounties` (spec 7.3, 7.5 "Listings"). */
 export interface BountyFilter {
+  /**
+   * Phases of either mode: `commit`, `gap` and `reveal` are commit-reveal phases, `open` a
+   * proof-mode one, and `settlement` and `closed` match both.
+   */
   readonly phase?: BountyPhase | readonly BountyPhase[];
   readonly boxSide?: BoxSide;
   /** `"SOL"`, `"spl-token"`, `"token-2022"` or a mint address. */
   readonly asset?: "SOL" | "spl-token" | "token-2022" | Address;
   readonly creator?: Address;
-  /** Bounties where this address has a Submission. */
+  /** Bounties where this address has a Submission (commit-reveal) or a winner record (proof mode). */
   readonly solver?: Address;
+  /** Only bounties of this mode; both when absent. */
+  readonly mode?: BountyMode;
 }
 
 function dataFilters(size: number, discriminator: number): AccountFilter[] {
@@ -328,9 +517,11 @@ async function programAccounts(ctx: SdkContext, filters: AccountFilter[], commit
 }
 
 /**
- * Lists bounties that this SDK can handle, with their status. Accounts that
- * are malformed, of another version or of another mode are left out, as is any
- * lamport-only address (spec 7.2 "Mode-aware", 5.3 "Existence"). Needs no wallet.
+ * Lists bounties of both modes that this SDK can handle, with their status, or of one mode with
+ * `mode` (spec 7.5 "Listings"). A proof-mode bounty is listed whether or not a prover for its
+ * scheme is registered. Accounts that are malformed, of another version or of a mode this SDK does
+ * not know are left out, as is any lamport-only address (spec 7.2 "Mode-aware", 5.3 "Existence").
+ * Needs no wallet.
  *
  * @throws InvalidInputError for a malformed filter. @throws NetworkError.
  */
@@ -340,31 +531,55 @@ export async function listBounties(
   commitment: Commitment = "confirmed",
   signal?: AbortSignal,
 ): Promise<BountyStatus[]> {
+  if (filter.mode !== undefined && filter.mode !== "commit-reveal" && filter.mode !== "proof") {
+    throw new InvalidInputError("mode", 'mode must be "commit-reveal" or "proof".');
+  }
   const ctx = scope(root, signal);
   const phases = filter.phase === undefined ? null : ([] as BountyPhase[]).concat(filter.phase);
+  const commitRevealToo = filter.mode !== "proof";
+  const proofToo = filter.mode !== "commit-reveal";
   let snapshots: { address: Address; account: AccountSnapshot | null }[];
   if (filter.solver !== undefined) {
-    const submissions = await programAccounts(
-      ctx,
-      [
-        ...dataFilters(SUBMISSION_SIZE, SUBMISSION_DISCRIMINATOR),
-        { offset: SUBMISSION_OFFSET.solver, bytes: addressBytes(filter.solver) },
-      ],
-      commitment,
-    );
     const bounties = new Set<Address>();
-    for (const snapshot of submissions) {
-      const decoded = decodeSubmission(snapshot.address, snapshot, ctx.program);
-      if (decoded.ok) bounties.add(decoded.account.bounty);
+    if (commitRevealToo) {
+      const submissions = await programAccounts(
+        ctx,
+        [
+          ...dataFilters(SUBMISSION_SIZE, SUBMISSION_DISCRIMINATOR),
+          { offset: SUBMISSION_OFFSET.solver, bytes: addressBytes(filter.solver) },
+        ],
+        commitment,
+      );
+      for (const snapshot of submissions) {
+        const decoded = decodeSubmission(snapshot.address, snapshot, ctx.program);
+        if (decoded.ok) bounties.add(decoded.account.bounty);
+      }
+    }
+    if (proofToo) {
+      const records = await programAccounts(
+        ctx,
+        [
+          ...dataFilters(WINNER_RECORD_SIZE, WINNER_RECORD_DISCRIMINATOR),
+          { offset: WINNER_RECORD_OFFSET.solver, bytes: addressBytes(filter.solver) },
+        ],
+        commitment,
+      );
+      for (const snapshot of records) {
+        const decoded = decodeWinnerRecord(snapshot.address, snapshot, ctx.program);
+        if (decoded.ok) bounties.add(decoded.account.bounty);
+      }
     }
     const addresses = [...bounties];
     const read = await readSnapshots(ctx.transport, addresses, commitment);
     snapshots = addresses.map((address, i) => ({ address, account: read.value[i] ?? null }));
   } else {
-    const filters: AccountFilter[] = [
-      ...dataFilters(BOUNTY_SIZE, BOUNTY_DISCRIMINATOR),
-      { offset: BOUNTY_OFFSET.mode, bytes: Uint8Array.of(0) },
-    ];
+    const filters: AccountFilter[] = dataFilters(BOUNTY_SIZE, BOUNTY_DISCRIMINATOR);
+    if (filter.mode !== undefined) {
+      filters.push({
+        offset: BOUNTY_OFFSET.mode,
+        bytes: Uint8Array.of(filter.mode === "proof" ? MODE_PROOF : MODE_COMMIT_REVEAL),
+      });
+    }
     if (filter.creator !== undefined) {
       filters.push({ offset: BOUNTY_OFFSET.creator, bytes: addressBytes(filter.creator) });
     }
@@ -388,6 +603,7 @@ export async function listBounties(
       if (wanted !== kind && wanted !== bounty.mint) continue;
     }
     const status = computeBountyStatus(bounty, clock, commitment);
+    if (filter.mode !== undefined && status.mode !== filter.mode) continue;
     if (phases !== null && !phases.includes(status.phase)) continue;
     out.push(status);
   }
@@ -406,11 +622,13 @@ export interface SubmissionListing {
 }
 
 /**
- * Lists the Submissions of a bounty instance. A winner that appears here has
+ * Lists the Submissions of a commit-reveal bounty instance. A winner that appears here has
  * not been paid, since a claim closes the Submission (spec 5.3). Malformed
- * accounts and those of an earlier instance are left out.
+ * accounts and those of an earlier instance are left out. A proof-mode bounty
+ * has no Submissions: its winners are listed by `listWinnerRecords`.
  *
- * @throws InvalidAccountError when the bounty is unusable. @throws NetworkError.
+ * @throws InvalidAccountError when the bounty is unusable, or in proof mode ("unsupported-mode").
+ * @throws NetworkError.
  */
 export async function listSubmissions(
   root: SdkContext,
@@ -423,6 +641,7 @@ export async function listSubmissions(
   }
   const ctx = scope(root, signal);
   const account = await readBounty(ctx, input.bounty, commitment);
+  requireMode(account, MODE_COMMIT_REVEAL, "listSubmissions");
   const clock = await readClock(ctx, commitment);
   const snapshots = await programAccounts(
     ctx,
@@ -450,6 +669,83 @@ export async function listSubmissions(
     });
   }
   return out.sort((a, b) => a.submission.seq - b.submission.seq);
+}
+
+/** One winner record (spec 7.5 "Winner records"). */
+export interface WinnerRecordListing {
+  readonly record: WinnerRecordAccount;
+  /**
+   * Whether `close_winner_record` would return its rent now: no Bounty exists at its address, or
+   * the one there is another instance (spec 15.10).
+   */
+  readonly recoverable: boolean;
+}
+
+/**
+ * Finds winner records (spec 7.5 "Winner records"). By `bounty`: the winners of that proof-mode
+ * bounty's instance, none of them recoverable. By `solver`: the records whose rent can be
+ * recovered, those whose bounty instance no longer exists. Malformed accounts are left out, and
+ * so is a record whose address holds a Bounty this SDK cannot read.
+ *
+ * @throws InvalidInputError unless exactly one of `bounty` and `solver` is given.
+ * @throws InvalidAccountError when the bounty is unusable, or in commit-reveal ("unsupported-mode").
+ * @throws NetworkError.
+ */
+export async function listWinnerRecords(
+  root: SdkContext,
+  input: { readonly bounty: Address } | { readonly solver: Address },
+  commitment: Commitment = "confirmed",
+  signal?: AbortSignal,
+): Promise<WinnerRecordListing[]> {
+  const given = (input ?? {}) as { bounty?: unknown; solver?: unknown };
+  const byBounty = typeof given.bounty === "string";
+  const bySolver = typeof given.solver === "string";
+  if (byBounty === bySolver) {
+    throw new InvalidInputError("input", "Give exactly one of bounty and solver.");
+  }
+  const ctx = scope(root, signal);
+  const recordFilters = dataFilters(WINNER_RECORD_SIZE, WINNER_RECORD_DISCRIMINATOR);
+  if (byBounty) {
+    const address = given.bounty as Address;
+    const account = await readBounty(ctx, address, commitment);
+    requireMode(account, MODE_PROOF, "listWinnerRecords");
+    const snapshots = await programAccounts(
+      ctx,
+      [...recordFilters, { offset: WINNER_RECORD_OFFSET.bounty, bytes: addressBytes(address) }],
+      commitment,
+    );
+    const out: WinnerRecordListing[] = [];
+    for (const snapshot of snapshots) {
+      const decoded = decodeWinnerRecord(snapshot.address, snapshot, ctx.program);
+      if (!decoded.ok || !wonThisInstance(account, decoded.account)) continue;
+      out.push({ record: decoded.account, recoverable: false });
+    }
+    return out;
+  }
+  const solver = given.solver as Address;
+  const snapshots = await programAccounts(
+    ctx,
+    [...recordFilters, { offset: WINNER_RECORD_OFFSET.solver, bytes: addressBytes(solver) }],
+    commitment,
+  );
+  const records: WinnerRecordAccount[] = [];
+  for (const snapshot of snapshots) {
+    const decoded = decodeWinnerRecord(snapshot.address, snapshot, ctx.program);
+    if (decoded.ok) records.push(decoded.account);
+  }
+  if (records.length === 0) return [];
+  const addresses = [...new Set(records.map((record) => record.bounty))];
+  const read = await readSnapshots(ctx.transport, addresses, commitment);
+  const bounties = new Map(addresses.map((address, i) => [address, read.value[i] ?? null]));
+  const out: WinnerRecordListing[] = [];
+  for (const record of records) {
+    const decoded = decodeBounty(record.bounty, bounties.get(record.bounty) ?? null, ctx.program);
+    const recoverable = decoded.ok
+      ? !wonThisInstance(decoded.account, record)
+      : decoded.error.reason === "not-found";
+    if (recoverable) out.push({ record, recoverable });
+  }
+  return out;
 }
 
 /**

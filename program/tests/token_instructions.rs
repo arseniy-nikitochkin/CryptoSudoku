@@ -646,14 +646,23 @@ fn create_token_with_the_common_argument_checks_failing_fails_first() {
     let cases: Vec<(CreateArgs, u32)> = vec![
         (
             CreateArgs {
-                mode: 1,
+                mode: 2,
                 ..CreateArgs::new(1)
             },
             UNSUPPORTED_MODE,
         ),
+        // Mode 1 is known, and the default build has no scheme for it.
         (
             CreateArgs {
-                schemes: 1,
+                mode: 1,
+                commit_deadline: 0,
+                ..CreateArgs::new(1)
+            },
+            UNSUPPORTED_SCHEME,
+        ),
+        (
+            CreateArgs {
+                scheme: 1,
                 ..CreateArgs::new(1)
             },
             UNSUPPORTED_MODE,
@@ -1007,10 +1016,12 @@ fn claim_token_with_a_read_only_account_fails() {
 
 #[test]
 fn claim_token_on_a_bounty_in_another_mode_fails() {
-    let (mut fx, sub) = claim_fx(MintKind::Spl);
-    fx.bounty.mode = 1;
-    let case = fx.claim_case(&sub, VAULT_FULL, fx.solver_ata(0), true);
-    assert_custom(&claim_run(&case), UNSUPPORTED_MODE);
+    for mode in [1u8, 2, 255] {
+        let (mut fx, sub) = claim_fx(MintKind::Spl);
+        fx.bounty.mode = mode;
+        let case = fx.claim_case(&sub, VAULT_FULL, fx.solver_ata(0), true);
+        assert_custom(&claim_run(&case), UNSUPPORTED_MODE);
+    }
 }
 
 #[test]
@@ -1451,7 +1462,7 @@ fn close_token_with_nothing_to_transfer_ignores_someone_elses_token_account() {
 
 #[test]
 fn close_token_on_a_bounty_in_another_mode_fails() {
-    for mode in [1u8, 2, 255] {
+    for mode in [2u8, 3, 255] {
         let mut fx = close_fx(MintKind::Spl, vec![], 0, false);
         fx.bounty.mode = mode;
         let case = fx.close_case(3 * TOKEN_PRIZE, fx.creator_dest(0));

@@ -45,7 +45,7 @@ export const describe = {
   },
   round1(ctx: Ctx): string {
     const c = ctx.data.prover;
-    return `Three lanes, the wire columns a, b and c, each a polynomial through its ${ctx.data.domain} values, blinded so it passes through the same values but differs elsewhere. A dashed line at τ, the setup's secret point, crosses each curve: a commitment is that value hidden in a curve point. The three commitments go into the transcript, which draws β = ${c.beta} and γ = ${c.gamma}.`;
+    return `Three lanes, the wire columns a, b and c, each a polynomial through its ${ctx.data.domain} values, blinded so it passes through the same values but differs elsewhere. A dashed line at τ, the setup's secret point, crosses each curve: a commitment is that value hidden in a curve point. The three commitments go into the transcript, which draws γ = ${c.gamma} and β = ${c.beta}.`;
   },
   round2(ctx: Ctx): string {
     const c = ctx.data.prover;
@@ -60,18 +60,18 @@ export const describe = {
     return `Six lanes: a, b, c, σ₁, σ₂ and z. A line at ζ = ${ctx.data.prover.zeta} crosses each, and z at ζω. The six values, a(ζ) = ${e.a}, b(ζ) = ${e.b}, c(ζ) = ${e.c}, σ₁(ζ) = ${e.s1}, σ₂(ζ) = ${e.s2} and z(ζω) = ${e.zw}, go into the transcript, which draws v = ${ctx.data.prover.v}.`;
   },
   round5(): string {
-    return "Two lanes. In each, a polynomial minus its claimed value at the point is zero there, so it divides by (X − ζ), or by (X − ζω) for z. The quotients are committed as the opening proofs W_ζ and W_ζω and go into the transcript; the verifier draws u from them.";
+    return "Two lanes. In each, a polynomial minus its claimed value at the point is zero there, so it divides by (X − ζ), or by (X − ζω) for z. The quotients are committed as the opening proofs W_ζ and W_ζω and go into the transcript; the verifier draws u from them and from what came before.";
   },
   proof(): string {
-    return "Nine curve points in G1: [a], [b], [c], [z], [t_lo], [t_mid], [t_hi], [W_ζ] and [W_ζω]; and six field elements: the evaluations at ζ. They pack into bytes in the snarkjs layout: 9 × 64 + 6 × 32 = 768 bytes uncompressed, or 9 × 32 + 6 × 32 = 480 compressed. The points are drawn, not computed.";
+    return "Nine curve points in G1: [a], [b], [c], [z], [t_lo], [t_mid], [t_hi], [W_ζ] and [W_ζω]; and six field elements: five evaluations at ζ and one at ζω. They pack into 9 × 96 + 6 × 32 = 1,056 bytes uncompressed, or 9 × 48 + 6 × 32 = 624 compressed, the form that is sent. The points are drawn, not computed.";
   },
   transcript(ctx: Ctx): string {
     const d = ctx.data;
     const head = `The program builds the public inputs itself, ${d.publicInputs.length - 1} givens and the signer's wallet, and replays the transcript with the proof's commitments and evaluations: ${challengeList(ctx, "verifier")}. Then it evaluates PI(ζ) = ${d.atZeta.verifier.pi}.`;
     if (!copied(ctx)) return `${head} They match the prover's.`;
     if (ctx.mode === "live")
-      return `${head} The proof was made for other public inputs, so every challenge but u differs from the ones it was made with.`;
-    return `${head} The signer is wallet B, ${shortenAddress(ctx.input.sender, 4)}, so every challenge but u differs from the prover's, made for wallet A: ${challengeList(ctx, "prover")}; and PI(ζ) differs too.`;
+      return `${head} The proof was made for other public inputs, so every challenge differs from the ones it was made with.`;
+    return `${head} The signer is wallet B, ${shortenAddress(ctx.input.sender, 4)}, so every challenge differs from the prover's, made for wallet A: ${challengeList(ctx, "prover")}; and PI(ζ) differs too.`;
   },
   combine(ctx: Ctx): string {
     const head =
@@ -94,7 +94,7 @@ export const summary = {
     return "PLONK writes the sudoku rules as a table. Each row is one gate: a tiny equation on three values, the wires a, b and c. The selector columns set what the gate does: add, multiply, fix a constant or read a public input. The arcs are copy constraints. They link wires that must hold the same value, and the map of all these links is the permutation σ.";
   },
   round1(): string {
-    return "Round 1. Each wire column becomes a polynomial, a smooth curve through its values, with random noise mixed in, called blinding, so that it gives nothing away. The browser commits to each one with KZG: it publishes a short fingerprint, a point on an elliptic curve, that locks the polynomial in without showing it. The three fingerprints go into the Fiat–Shamir transcript, a running hash that answers with two random numbers, the challenges β and γ.";
+    return "Round 1. Each wire column becomes a polynomial, a smooth curve through its values, with random noise mixed in, called blinding, so that it gives nothing away. The browser commits to each one with KZG: it publishes a short fingerprint, a point on an elliptic curve, that locks the polynomial in without showing it. The three fingerprints go into the Fiat–Shamir transcript, a running hash that answers with two random numbers, the challenges γ and β.";
   },
   round2(): string {
     return "Round 2 proves the copy constraints. The browser keeps a running product, z, known as the permutation's grand product, and multiplies it by one fraction per row, made from that row's wires, β and γ. If every linked pair of wires holds the same value, the fractions cancel and z ends back at 1. The browser commits to z, and the transcript answers with α.";

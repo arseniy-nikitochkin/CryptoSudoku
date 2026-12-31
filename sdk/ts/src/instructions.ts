@@ -16,17 +16,23 @@ import {
   getCloseBountySolInstruction,
   getCloseBountyTokenInstruction,
   getCloseSubmissionInstruction,
+  getCloseWinnerRecordInstruction,
   getCommitInstruction,
   getCreateBountySolInstruction,
   getCreateBountyTokenInstruction,
   getRevealInstruction,
+  getSubmitProofSolInstruction,
+  getSubmitProofTokenInstruction,
 } from "@sudoku-bounty/client";
 import {
   type BountyAccount,
+  type Derived,
   deriveBounty,
   deriveSubmission,
+  deriveWinnerRecord,
   type SubmissionAccount,
   tokenProgramOf,
+  type WinnerRecordAccount,
 } from "./accounts.ts";
 import {
   type AssetDescription,
@@ -42,12 +48,18 @@ import {
 } from "./assets.ts";
 import { assertValidSolution, Board, boardSide, cellCount } from "./board.ts";
 import { readClock } from "./chain.ts";
-import { MAX_WINNERS, MODE_COMMIT_REVEAL } from "./constants.ts";
+import { MAX_WINNERS } from "./constants.ts";
 import type { SdkContext } from "./context.ts";
-import { InvalidInputError, TokenAccountError, UnsupportedMintError } from "./errors.ts";
+import {
+  InvalidInputError,
+  TokenAccountError,
+  UnsupportedMintError,
+  UnsupportedSchemeError,
+} from "./errors.ts";
 import { type ComputeWork, computeUnitLimit, type TokenVariant } from "./fees.ts";
 import { ASSOCIATED_TOKEN_PROGRAM, SYSTEM_PROGRAM } from "./programs.ts";
-import { resolveSchedule, type ScheduleInput } from "./schedule.ts";
+import { proofScheme } from "./provers.ts";
+import { resolveSchedule, type ScheduleInput, scheduleMode } from "./schedule.ts";
 
 const U64_MAX = 2n ** 64n - 1n;
 
@@ -99,6 +111,10 @@ export interface CreateBountyInput {
   readonly board: Board;
   readonly prize: PrizeInput;
   readonly winners: number;
+  /**
+   * When the bounty closes. A schedule that names a `scheme` makes it a proof-mode bounty
+   * (spec 7.5 "Creating"); the scheme must be in the SDK's table for the board size.
+   */
   readonly schedule: ScheduleInput;
   /** The `id` seed; random when absent (spec 5.1). */
   readonly id?: bigint;
@@ -110,7 +126,13 @@ export interface BuiltCreate {
   readonly computeUnits: number;
   readonly bounty: Address;
   readonly id: bigint;
+  /** `0` commit-reveal, `1` proof mode. */
+  readonly mode: 0 | 1;
+  /** The proof scheme; `0` in commit-reveal. */
+  readonly scheme: number;
+  /** `0` in proof mode. */
   readonly commitDeadline: number;
+  /** In proof mode the expiry. */
   readonly revealDeadline: number;
   readonly asset: "sol" | "token";
   readonly prizePerWinner: bigint;
@@ -126,16 +148,31 @@ export function randomId(): bigint {
   return new DataView(bytes.buffer).getBigUint64(0, true);
 }
 
-/** Validates the plain-data parts of a create input. @throws InvalidInputError. */
+/**
+ * Validates the plain-data parts of a create input, the scheme of a proof-mode schedule included
+ * (spec 7.5 "Creating").
+ *
+ * @throws InvalidInputError, InvalidBoardError, UnsupportedSchemeError.
+ */
 export function validateCreateInput(input: CreateBountyInput): {
   mint: Address | null;
   perWinner: bigint;
   split: PrizeSplit | null;
+  mode: 0 | 1;
+  scheme: number;
 } {
   if (!input || !(input.board instanceof Board)) {
     throw new InvalidInputError("board", "board must be a Board.");
   }
   input.board.checkGivens();
+  const { mode, scheme } = scheduleMode(input.schedule);
+  if (mode === 1) {
+    const known = proofScheme(scheme);
+    if (known === null) throw new UnsupportedSchemeError(scheme, input.board.boxSide, "unknown");
+    if (!known.boxSides.includes(input.board.boxSide)) {
+      throw new UnsupportedSchemeError(scheme, input.board.boxSide, "board-size");
+    }
+  }
   assertWinners(input.winners);
   const prize = input.prize as Record<string, unknown> | undefined;
   if (!prize || typeof prize !== "object")
@@ -167,17 +204,19 @@ export function validateCreateInput(input: CreateBountyInput): {
   ) {
     throw new InvalidInputError("id", "id must be a u64 bigint.");
   }
-  return { mint, perWinner, split };
+  return { mint, perWinner, split, mode, scheme };
 }
 
 /**
  * Builds `create_bounty_sol` or `create_bounty_token` for one signature. Reads
  * the chain's clock at confirmed commitment to resolve a relative schedule
- * (spec 7.2 "Schedule"), and for a token the mint and the creator's token
- * account, which must be able to pay (no `CpiGuard`, not frozen, enough).
+ * (spec 7.2 "Schedule", 7.5 "Creating"), and for a token the mint and the
+ * creator's token account, which must be able to pay (no `CpiGuard`, not
+ * frozen, enough). A proof-mode schedule gives `mode` 1, its scheme and
+ * `commit_deadline` 0.
  *
  * @throws InvalidInputError, InvalidBoardError, InvalidScheduleError,
- * UnsupportedMintError, TokenAccountError, NetworkError.
+ * UnsupportedSchemeError, UnsupportedMintError, TokenAccountError, NetworkError.
  */
 export async function buildCreate(
   ctx: SdkContext,
@@ -185,7 +224,7 @@ export async function buildCreate(
   creator: TransactionSigner,
   id: bigint,
 ): Promise<BuiltCreate> {
-  const { mint, perWinner, split } = validateCreateInput(input);
+  const { mint, perWinner, split, mode, scheme } = validateCreateInput(input);
   const { board } = input;
   const clock = await readClock(ctx, "confirmed");
   const { commitDeadline, revealDeadline } = resolveSchedule(input.schedule, clock.now);
@@ -194,8 +233,8 @@ export async function buildCreate(
     id,
     boxSide: board.boxSide,
     maxWinners: input.winners,
-    mode: MODE_COMMIT_REVEAL,
-    schemes: 0,
+    mode,
+    scheme,
     prizePerWinner: perWinner,
     commitDeadline,
     revealDeadline,
@@ -219,6 +258,8 @@ export async function buildCreate(
       computeUnits: computeUnitLimit(work),
       bounty: bounty.address,
       id,
+      mode,
+      scheme,
       commitDeadline,
       revealDeadline,
       asset: "sol",
@@ -307,6 +348,8 @@ export async function buildCreate(
     computeUnits: computeUnitLimit(work),
     bounty: bounty.address,
     id,
+    mode,
+    scheme,
     commitDeadline,
     revealDeadline,
     asset: "token",
@@ -384,44 +427,37 @@ export interface ClaimPart {
   readonly tokenAccountsCreated: readonly TokenVariant[];
 }
 
+/** Where a token prize goes, and the instructions that make the destination ready. */
+export interface TokenPayout {
+  readonly tokenProgram: Address;
+  /** The winner's associated token account. */
+  readonly destination: Derived;
+  /** The idempotent creation of the destination when it is missing; else empty. */
+  readonly instructions: readonly Instruction[];
+  /** The token program and mint, for the compute limit. */
+  readonly variant: TokenVariant;
+  /** The destination's variant when it is created here; else empty. */
+  readonly tokenAccountsCreated: readonly TokenVariant[];
+}
+
 /**
- * Builds the instructions that pay `solver` their prize: for a token bounty
- * the solver's associated token account, created idempotently when missing.
- * A claim never pays another account. For a token bounty it reads the vault,
- * the destination and the mint in one request and refuses, before anything is
- * signed, a claim that would fail: a frozen vault, or a destination that is
- * frozen, requires memos, holds another mint or has been given another owner.
+ * The token account checks of a payout to `winner`, shared by a claim and a proof (spec 7.5
+ * "solve": "as a claim does"). Reads the vault, the winner's associated token account and the mint
+ * in one request, and refuses, before anything is signed, a payout that would fail: a frozen vault,
+ * or a destination that is frozen, requires memos, holds another mint or has been given another
+ * owner. A missing destination is created idempotently, paid for by `payer`.
  *
- * @param payer Pays for a token account that has to be created.
- * @param solverSigner The solver's signer when the solver signs, else null.
  * @throws TokenAccountError for a vault or destination that cannot be paid from or into.
  */
-export async function buildClaimPart(
+export async function prepareTokenPayout(
   ctx: SdkContext,
-  bounty: BountyAccount,
-  submission: SubmissionAccount,
-  solverSigner: TransactionSigner | null,
+  bounty: BountyAccount & { readonly asset: 1 | 2 },
+  winner: Address,
   payer: TransactionSigner,
-): Promise<ClaimPart> {
-  const solver = solverSigner ?? submission.solver;
-  const config = { programAddress: ctx.program };
-  if (bounty.asset === 0) {
-    return {
-      instructions: [
-        getClaimSolInstruction(
-          { solver, bounty: bounty.address, submission: submission.address },
-          config,
-        ),
-      ],
-      work: [{ name: "claimSol", boxSide: bounty.boxSide }],
-      searchBumps: [],
-      associatedSearchBumps: [],
-      tokenAccountsCreated: [],
-    };
-  }
+): Promise<TokenPayout> {
   const kind = bounty.asset === 1 ? "spl-token" : "token-2022";
   const tokenProgram = tokenProgramOf(bounty.asset);
-  const destination = await associatedTokenFor(submission.solver, bounty.mint, kind);
+  const destination = await associatedTokenFor(winner, bounty.mint, kind);
   const { value } = await readSnapshots(
     ctx.transport,
     [bounty.vault, destination.address, bounty.mint],
@@ -454,7 +490,7 @@ export async function buildClaimPart(
       getCreateAssociatedTokenIdempotentInstruction({
         payer,
         ata: destination.address,
-        owner: submission.solver,
+        owner: winner,
         mint: bounty.mint,
         systemProgram: SYSTEM_PROGRAM,
         tokenProgram,
@@ -462,9 +498,55 @@ export async function buildClaimPart(
     );
     created.push(variant);
   } else {
-    assertCanReceive(destination.address, read.account, bounty.mint, submission.solver);
+    assertCanReceive(destination.address, read.account, bounty.mint, winner);
   }
-  instructions.push(
+  return { tokenProgram, destination, instructions, variant, tokenAccountsCreated: created };
+}
+
+/** Whether a bounty pays in a token. */
+function isTokenBounty(bounty: BountyAccount): bounty is BountyAccount & { asset: 1 | 2 } {
+  return bounty.asset !== 0;
+}
+
+/**
+ * Builds the instructions that pay `solver` their prize: for a token bounty
+ * the solver's associated token account, created idempotently when missing.
+ * A claim never pays another account. For a token bounty it reads the vault,
+ * the destination and the mint in one request and refuses, before anything is
+ * signed, a claim that would fail: a frozen vault, or a destination that is
+ * frozen, requires memos, holds another mint or has been given another owner.
+ *
+ * @param payer Pays for a token account that has to be created.
+ * @param solverSigner The solver's signer when the solver signs, else null.
+ * @throws TokenAccountError for a vault or destination that cannot be paid from or into.
+ */
+export async function buildClaimPart(
+  ctx: SdkContext,
+  bounty: BountyAccount,
+  submission: SubmissionAccount,
+  solverSigner: TransactionSigner | null,
+  payer: TransactionSigner,
+): Promise<ClaimPart> {
+  const solver = solverSigner ?? submission.solver;
+  const config = { programAddress: ctx.program };
+  if (!isTokenBounty(bounty)) {
+    return {
+      instructions: [
+        getClaimSolInstruction(
+          { solver, bounty: bounty.address, submission: submission.address },
+          config,
+        ),
+      ],
+      work: [{ name: "claimSol", boxSide: bounty.boxSide }],
+      searchBumps: [],
+      associatedSearchBumps: [],
+      tokenAccountsCreated: [],
+    };
+  }
+  const payout = await prepareTokenPayout(ctx, bounty, submission.solver, payer);
+  const { destination, variant, tokenAccountsCreated: created } = payout;
+  const instructions: Instruction[] = [
+    ...payout.instructions,
     getClaimTokenInstruction(
       {
         solver,
@@ -473,11 +555,11 @@ export async function buildClaimPart(
         mint: bounty.mint,
         vault: bounty.vault,
         solverTokenAccount: destination.address,
-        tokenProgram,
+        tokenProgram: payout.tokenProgram,
       },
       config,
     ),
-  );
+  ];
   return {
     instructions,
     work: [{ name: "claimToken", boxSide: bounty.boxSide, token: variant }],
@@ -660,6 +742,101 @@ export function buildCloseSubmission(
     ],
     computeUnits: computeUnitLimit({
       instructions: [{ name: "closeSubmission", boxSide }],
+      searchBumps: [],
+      tokenAccountsCreated: [],
+    }),
+  };
+}
+
+/**
+ * Builds `submit_proof_sol` or `submit_proof_token` for `solver`, the wallet the proof was made
+ * for (spec 15.10). For a token bounty the prize goes to the solver's associated token account,
+ * created first when missing, after the checks a claim makes (`prepareTokenPayout`). The compute
+ * limit is the measured cost for the board size and the token, plus the address searches, plus 10%
+ * (spec 7.5).
+ *
+ * @param payer Pays for a token account that has to be created.
+ * @throws TokenAccountError for a vault or destination that cannot be paid from or into.
+ */
+export async function buildSubmitProof(
+  ctx: SdkContext,
+  bounty: BountyAccount,
+  solver: TransactionSigner,
+  payer: TransactionSigner,
+  proof: Uint8Array,
+): Promise<Built & { winnerRecord: Address }> {
+  const record = await deriveWinnerRecord(bounty.address, solver.address, ctx.program);
+  const config = { programAddress: ctx.program };
+  if (!isTokenBounty(bounty)) {
+    return {
+      instructions: [
+        getSubmitProofSolInstruction(
+          {
+            solver,
+            bounty: bounty.address,
+            winnerRecord: record.address,
+            systemProgram: SYSTEM_PROGRAM,
+            proof,
+          },
+          config,
+        ),
+      ],
+      computeUnits: computeUnitLimit({
+        instructions: [{ name: "submitProofSol", boxSide: bounty.boxSide }],
+        searchBumps: [record.bump],
+        tokenAccountsCreated: [],
+      }),
+      winnerRecord: record.address,
+    };
+  }
+  const payout = await prepareTokenPayout(ctx, bounty, solver.address, payer);
+  const created = payout.tokenAccountsCreated;
+  return {
+    instructions: [
+      ...payout.instructions,
+      getSubmitProofTokenInstruction(
+        {
+          solver,
+          bounty: bounty.address,
+          winnerRecord: record.address,
+          mint: bounty.mint,
+          vault: bounty.vault,
+          solverTokenAccount: payout.destination.address,
+          tokenProgram: payout.tokenProgram,
+          systemProgram: SYSTEM_PROGRAM,
+          proof,
+        },
+        config,
+      ),
+    ],
+    computeUnits: computeUnitLimit({
+      instructions: [{ name: "submitProofToken", boxSide: bounty.boxSide, token: payout.variant }],
+      // The solver signs, so the program does not derive the destination (spec 15.10); creating
+      // it searches its address in the Associated Token Account program.
+      searchBumps: [record.bump],
+      associatedSearchBumps: created.length > 0 ? [payout.destination.bump] : [],
+      tokenAccountsCreated: created,
+    }),
+    winnerRecord: record.address,
+  };
+}
+
+/** Builds `close_winner_record`; `record.bounty` is the address passed, which may hold no account. */
+export function buildCloseWinnerRecord(
+  ctx: SdkContext,
+  solver: TransactionSigner,
+  record: WinnerRecordAccount,
+  boxSide: 2 | 3 | 4,
+): Built {
+  return {
+    instructions: [
+      getCloseWinnerRecordInstruction(
+        { solver, winnerRecord: record.address, bounty: record.bounty },
+        { programAddress: ctx.program },
+      ),
+    ],
+    computeUnits: computeUnitLimit({
+      instructions: [{ name: "closeWinnerRecord", boxSide }],
       searchBumps: [],
       tokenAccountsCreated: [],
     }),

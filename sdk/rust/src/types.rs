@@ -65,9 +65,15 @@ pub enum Prize {
     },
 }
 
-/// When commits and reveals close. Commits stay open at least 90 seconds, reveals open a minute
-/// after commits close and stay open at least an hour, and the reveal deadline is at most a year
-/// ahead (`docs/spec.md` 5.2, 7.2).
+/// When commits and reveals close, or, for a proof-mode bounty, its scheme and when it expires.
+/// The form decides the mode: [`Relative`](Self::Relative) and [`Absolute`](Self::Absolute) make a
+/// commit-reveal bounty, [`ProofRelative`](Self::ProofRelative) and
+/// [`ProofAbsolute`](Self::ProofAbsolute) a proof-mode one.
+///
+/// In commit-reveal, commits stay open at least 90 seconds, reveals open a minute after commits
+/// close and stay open at least an hour. In proof mode the bounty takes proofs for at least an
+/// hour, and `expires_in` is at least an hour and 30 seconds. Either way the last deadline is at
+/// most a year ahead (`docs/spec.md` 5.2, 7.2, 7.5, 15.10).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Schedule {
     /// From the chain's clock at each signature. Whole seconds.
@@ -85,6 +91,39 @@ pub enum Schedule {
         /// When reveals close.
         reveal_deadline: i64,
     },
+    /// Proof mode: the bounty accepts proofs of `scheme` (see [`PROOF_SCHEMES`](crate::PROOF_SCHEMES))
+    /// until `expires_in` after the chain's clock at each signature. Whole seconds.
+    ProofRelative {
+        /// The one proof scheme the bounty accepts.
+        scheme: u16,
+        /// How long it takes proofs: at least an hour and 30 seconds.
+        expires_in: Duration,
+    },
+    /// Proof mode, with the expiry in unix seconds.
+    ProofAbsolute {
+        /// The one proof scheme the bounty accepts.
+        scheme: u16,
+        /// When it stops taking proofs.
+        expires_at: i64,
+    },
+}
+
+impl Schedule {
+    /// The admission mode this form of the schedule makes.
+    pub fn mode(&self) -> AdmissionMode {
+        match self {
+            Self::Relative { .. } | Self::Absolute { .. } => AdmissionMode::CommitReveal,
+            Self::ProofRelative { .. } | Self::ProofAbsolute { .. } => AdmissionMode::Proof,
+        }
+    }
+
+    /// The proof scheme; `None` in commit-reveal.
+    pub fn scheme(&self) -> Option<u16> {
+        match *self {
+            Self::Relative { .. } | Self::Absolute { .. } => None,
+            Self::ProofRelative { scheme, .. } | Self::ProofAbsolute { scheme, .. } => Some(scheme),
+        }
+    }
 }
 
 /// The input of `create_bounty`.
@@ -192,6 +231,43 @@ impl fmt::Debug for Reveal<'_> {
     }
 }
 
+/// The input of `solve_with`.
+#[derive(Clone, Copy)]
+pub struct Solve<'a> {
+    /// The bounty.
+    pub bounty: Address,
+    /// The solution: every cell, row by row, from 1 to the board's side. In proof mode it is held
+    /// for the call only, and never stored, sent or reported.
+    pub solution: &'a [u8],
+    /// Commit-reveal only, as in [`Commit`]: whether to replace a different solution committed
+    /// before. Proof mode ignores it.
+    pub replace: Replace,
+    /// Commit-reveal only, as in [`Commit`]. Proof mode stores nothing and ignores it.
+    pub allow_memory_only: bool,
+}
+
+impl<'a> Solve<'a> {
+    /// What the short form `solve` uses: in commit-reveal, the defaults of [`Commit::new`].
+    pub fn new(bounty: Address, solution: &'a [u8]) -> Self {
+        Self {
+            bounty,
+            solution,
+            replace: Replace::No,
+            allow_memory_only: false,
+        }
+    }
+}
+
+impl fmt::Debug for Solve<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Solve")
+            .field("bounty", &self.bounty)
+            .field("replace", &self.replace)
+            .field("allow_memory_only", &self.allow_memory_only)
+            .finish_non_exhaustive()
+    }
+}
+
 /// The input of `claim_with`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Claim {
@@ -218,14 +294,15 @@ pub struct Landed {
     pub finalization: Finalization,
 }
 
-/// The deadlines of a bounty, in unix seconds.
+/// The deadlines of a bounty, in unix seconds. A proof-mode bounty has one, its expiry, in
+/// `reveal_deadline`, and the other two are 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Deadlines {
     /// Commits close.
     pub commit_deadline: i64,
     /// Reveals open: a minute after commits close.
     pub reveal_opens: i64,
-    /// Reveals close.
+    /// Reveals close; in proof mode the expiry.
     pub reveal_deadline: i64,
 }
 
@@ -338,13 +415,74 @@ pub struct CloseBountyResult {
     pub transaction: Landed,
 }
 
+/// The account `recover_rent` closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RentAccount {
+    /// The solver's Submission.
+    Submission,
+    /// The solver's winner record.
+    WinnerRecord,
+}
+
 /// The result of `recover_rent`.
 #[derive(Debug, Clone)]
 pub struct RecoverRentResult {
-    /// The Submission's rent, returned to the solver.
+    /// Which account was closed.
+    pub account: RentAccount,
+    /// Its rent, returned to the solver.
     pub rent_returned: u64,
     /// The transaction.
     pub transaction: Landed,
+}
+
+/// How a proof-mode `solve` was paid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProofOutcome {
+    /// This call's transaction landed: the proof was accepted and the prize paid.
+    Won,
+    /// A win of this wallet that this call did not land itself: a version signed earlier in the
+    /// call, or another call of the same wallet. The winner record showed it before the next
+    /// signature, or after a failure with `AlreadyWon` or `BountyFull`. The prize was paid; no
+    /// signature is named for it.
+    WonEarlier,
+}
+
+/// The result of `solve` in proof mode.
+#[derive(Debug, Clone)]
+pub struct ProofResult {
+    /// How it was paid.
+    pub outcome: ProofOutcome,
+    /// The prize, in lamports or base units.
+    pub prize: u64,
+    /// The proof scheme.
+    pub scheme: u16,
+    /// How long proving took.
+    pub proving_time: Duration,
+    /// The proof's size in bytes.
+    pub proof_len: usize,
+    /// The winner record, whose rent `recover_rent` returns once the bounty is closed.
+    pub winner_record: Address,
+    /// The transaction; `None` for [`ProofOutcome::WonEarlier`].
+    pub transaction: Option<Landed>,
+}
+
+/// The result of `solve`: which action it was.
+#[derive(Debug, Clone)]
+pub enum SolveResult {
+    /// Commit-reveal: a commit. Go on with `reveal`.
+    Committed(CommitResult),
+    /// Proof mode: proved, submitted and paid.
+    Proved(ProofResult),
+}
+
+impl SolveResult {
+    /// The transaction that landed, when one did.
+    pub fn transaction(&self) -> Option<&Landed> {
+        match self {
+            Self::Committed(result) => result.transaction.as_ref(),
+            Self::Proved(result) => result.transaction.as_ref(),
+        }
+    }
 }
 
 /// Instructions of an action, not signed and not sent.
@@ -394,6 +532,15 @@ pub struct BuiltCreate {
 
 // ------------------------------------------------------------------- reads
 
+/// How a bounty decides its winners (`docs/spec.md` 5.3, 15).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AdmissionMode {
+    /// Mode 0: solvers commit, then reveal; the lowest sequence numbers win.
+    CommitReveal,
+    /// Mode 1: a solver submits a proof of one scheme and is paid at once; the first N win.
+    Proof,
+}
+
 /// What a bounty pays in: SOL, or a token of one of the two token programs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AssetKind {
@@ -405,11 +552,16 @@ pub enum AssetKind {
     Token2022,
 }
 
-/// A Bounty account, as the program stores it (`docs/spec.md` 5.1).
+/// A Bounty account, as the program stores it (`docs/spec.md` 5.1, 15.10).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BountyAccount {
     /// Its address.
     pub address: Address,
+    /// How it decides its winners.
+    pub mode: AdmissionMode,
+    /// The proof scheme it accepts; `None` in commit-reveal. A scheme this SDK does not know is
+    /// given all the same.
+    pub scheme: Option<u16>,
     /// What it pays in.
     pub asset: AssetKind,
     /// The givens.
@@ -432,14 +584,24 @@ pub struct BountyAccount {
     pub prize_per_winner: u64,
     /// The slot it was created in, which tells it from an earlier bounty at this address.
     pub created_slot: u64,
-    /// When commits close, in unix seconds.
+    /// When commits close, in unix seconds; 0 in proof mode.
     pub commit_deadline: i64,
-    /// When reveals close, in unix seconds.
+    /// When reveals close, in unix seconds; in proof mode the expiry.
     pub reveal_deadline: i64,
-    /// How many commits it took.
+    /// How many commits it took; 0 in proof mode.
     pub commit_count: u32,
-    /// The winners' sequence numbers, ascending.
+    /// The winners' sequence numbers, ascending; empty in proof mode.
     pub winners: Vec<u32>,
+    /// How many winners it has: the length of `winners` in commit-reveal, the proofs accepted in
+    /// proof mode.
+    pub winner_count: u8,
+}
+
+impl BountyAccount {
+    /// The expiry of a proof-mode bounty, in unix seconds; `None` in commit-reveal.
+    pub fn expires_at(&self) -> Option<i64> {
+        (self.mode == AdmissionMode::Proof).then_some(self.reveal_deadline)
+    }
 }
 
 /// The state of a Submission.
@@ -473,6 +635,22 @@ pub struct SubmissionAccount {
     pub lamports: u64,
 }
 
+/// A WinnerRecord account: a wallet won one instance of a proof-mode bounty and was paid
+/// (`docs/spec.md` 15.10). While that instance exists it keeps the wallet from winning again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WinnerRecordAccount {
+    /// Its address.
+    pub address: Address,
+    /// The bounty.
+    pub bounty: Address,
+    /// The winner.
+    pub solver: Address,
+    /// The bounty's `created_slot` when it was won.
+    pub bounty_created_slot: u64,
+    /// Its rent, returned to the winner when it closes.
+    pub lamports: u64,
+}
+
 /// A mint, with what a creator or a winner should know before using it: its decimals, who can
 /// freeze or close it, and its extensions.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -495,8 +673,9 @@ pub struct AssetDescription {
     pub rejected_extensions: Vec<String>,
 }
 
-/// The phase of a bounty by the chain's clock. A solver can enter only in `Commit`; one who has
-/// committed reveals in `Reveal`.
+/// The phase of a bounty by the chain's clock. In commit-reveal a solver can enter only in
+/// `Commit`, and one who has committed reveals in `Reveal`. A proof-mode bounty is `Open`, then
+/// `Settlement` or `Closed`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BountyPhase {
     /// Commits are open.
@@ -505,10 +684,13 @@ pub enum BountyPhase {
     Gap,
     /// Reveals are open.
     Reveal,
-    /// Reveals have closed: winners are paid and unwon prizes go back.
+    /// Reveals have closed, or a proof-mode bounty has expired: winners are paid and unwon
+    /// prizes go back.
     Settlement,
     /// Nothing is left to do but close the accounts.
     Closed,
+    /// Proof mode: proofs are taken until the expiry or the last free slot.
+    Open,
 }
 
 /// A solver's result so far. A paid winner's Submission is closed, so it reads as `None`.
@@ -524,6 +706,8 @@ pub enum SolverOutcome {
     NotAWinner,
     /// Not revealed in time, or can no longer win.
     Missed,
+    /// Proof mode: won this bounty instance, and was paid in the same transaction.
+    WonPaid,
 }
 
 /// What a solver can do next. Times are unix seconds.
@@ -557,8 +741,14 @@ pub enum SolverAction {
         /// When they open.
         opens_at: i64,
     },
-    /// Nothing: commits have closed.
+    /// Nothing: commits have closed, or in proof mode the wallet has won, or the bounty is full or
+    /// expired.
     Nothing,
+    /// Proof mode: prove and submit a solution with `solve`.
+    Solve {
+        /// Until when: the expiry.
+        closes_at: i64,
+    },
 }
 
 /// What the creator can do next.
@@ -626,6 +816,9 @@ pub struct SolverStatus {
     /// Where the solution of a `Committed` Submission of this bounty is stored; `None` when it is
     /// not stored, or there is no such Submission.
     pub solution_stored: Option<StoreKind>,
+    /// Their winner record at this bounty's address, of this instance or an earlier one. Read for
+    /// a proof-mode bounty only; `None` in commit-reveal.
+    pub winner_record: Option<WinnerRecordAccount>,
 }
 
 /// Options of `status_with`.
@@ -653,11 +846,13 @@ impl Default for StatusOptions {
     }
 }
 
-/// Which bounties `list_bounties` returns. The default is all of them. A solver can still enter
-/// only a bounty in the [`BountyPhase::Commit`] phase. Accounts of other layout versions or
-/// admission modes are never returned.
+/// Which bounties `list_bounties` returns. The default is all of them, in both modes. A solver can
+/// still enter only a bounty in the [`BountyPhase::Commit`] or [`BountyPhase::Open`] phase.
+/// Accounts of other layout versions or admission modes are never returned.
 #[derive(Debug, Clone, Default)]
 pub struct BountyFilter {
+    /// In this admission mode; `None` for both.
+    pub mode: Option<AdmissionMode>,
     /// In one of these phases; empty for any.
     pub phases: Vec<BountyPhase>,
     /// With this box side: 2, 3 or 4.
@@ -668,7 +863,7 @@ pub struct BountyFilter {
     pub mint: Option<Address>,
     /// Created by this address.
     pub creator: Option<Address>,
-    /// On which this address has a Submission.
+    /// On which this address has a Submission or a winner record.
     pub solver: Option<Address>,
 }
 
@@ -682,4 +877,24 @@ pub struct SubmissionListing {
     pub is_winner: bool,
     /// Whether its prize can be claimed now.
     pub claimable: bool,
+}
+
+/// Which winner records `list_winner_records` returns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WinnerRecordFilter {
+    /// The winners of this proof-mode bounty: the records of its current instance.
+    Bounty(Address),
+    /// This solver's records whose rent can be recovered: those whose bounty instance no longer
+    /// exists.
+    Solver(Address),
+}
+
+/// One winner record in `list_winner_records`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WinnerRecordListing {
+    /// The record.
+    pub record: WinnerRecordAccount,
+    /// Whether `recover_rent` would close it now: no Bounty is at its address, or another
+    /// instance is.
+    pub recoverable: bool,
 }

@@ -17,7 +17,7 @@ import { SUDOKU_BOUNTY_PROGRAM_ADDRESS } from "../programs/index.ts";
 
 /** UnsupportedVersion: An existing account has a layout version this program does not handle */
 export const SUDOKU_BOUNTY_ERROR__UNSUPPORTED_VERSION = 0x1770; // 6000
-/** UnsupportedMode: The admission mode or the accepted schemes are not handled here */
+/** UnsupportedMode: The admission mode is not handled here, or commit-reveal was given a proof scheme */
 export const SUDOKU_BOUNTY_ERROR__UNSUPPORTED_MODE = 0x1771; // 6001
 /** InvalidBoard: box_side is not 2, 3 or 4, or cells is not box_side^4 bytes */
 export const SUDOKU_BOUNTY_ERROR__INVALID_BOARD = 0x1772; // 6002
@@ -51,7 +51,7 @@ export const SUDOKU_BOUNTY_ERROR__REVEAL_NOT_OPEN = 0x177f; // 6015
 export const SUDOKU_BOUNTY_ERROR__REVEAL_CLOSED = 0x1780; // 6016
 /** ClaimNotOpen: This winner cannot be paid before the reveal deadline */
 export const SUDOKU_BOUNTY_ERROR__CLAIM_NOT_OPEN = 0x1781; // 6017
-/** CloseNotAllowed: The bounty or submission cannot be closed yet, or ever by this path */
+/** CloseNotAllowed: The account cannot be closed yet, or ever by this path */
 export const SUDOKU_BOUNTY_ERROR__CLOSE_NOT_ALLOWED = 0x1782; // 6018
 /** CommitmentMismatch: The revealed solution does not hash to the stored commitment */
 export const SUDOKU_BOUNTY_ERROR__COMMITMENT_MISMATCH = 0x1783; // 6019
@@ -65,13 +65,13 @@ export const SUDOKU_BOUNTY_ERROR__STALE_SUBMISSION = 0x1786; // 6022
 export const SUDOKU_BOUNTY_ERROR__NOT_A_WINNER = 0x1787; // 6023
 /** AccountNotWritable: An account that is written was not passed as writable */
 export const SUDOKU_BOUNTY_ERROR__ACCOUNT_NOT_WRITABLE = 0x1788; // 6024
-/** InvalidAccountSize: A bounty or submission account does not have its exact layout size */
+/** InvalidAccountSize: An account of this program does not have its exact layout size */
 export const SUDOKU_BOUNTY_ERROR__INVALID_ACCOUNT_SIZE = 0x1789; // 6025
 /** InvalidSolutionLength: The revealed solution does not have one byte per cell */
 export const SUDOKU_BOUNTY_ERROR__INVALID_SOLUTION_LENGTH = 0x178a; // 6026
 /** NotVerified: The submission has not been revealed, so it cannot be paid */
 export const SUDOKU_BOUNTY_ERROR__NOT_VERIFIED = 0x178b; // 6027
-/** BountyMismatch: The bounty account is not the one the submission belongs to */
+/** BountyMismatch: The bounty account is not the one the submission or winner record belongs to */
 export const SUDOKU_BOUNTY_ERROR__BOUNTY_MISMATCH = 0x178c; // 6028
 /** DuplicateAccounts: Two token accounts that must differ are the same */
 export const SUDOKU_BOUNTY_ERROR__DUPLICATE_ACCOUNTS = 0x178d; // 6029
@@ -79,11 +79,30 @@ export const SUDOKU_BOUNTY_ERROR__DUPLICATE_ACCOUNTS = 0x178d; // 6029
 export const SUDOKU_BOUNTY_ERROR__MINT_MISMATCH = 0x178e; // 6030
 /** InvalidVault: The vault does not look like a fresh associated token account */
 export const SUDOKU_BOUNTY_ERROR__INVALID_VAULT = 0x178f; // 6031
+/** UnsupportedScheme: This build cannot verify the bounty's proof scheme for its board size */
+export const SUDOKU_BOUNTY_ERROR__UNSUPPORTED_SCHEME = 0x1790; // 6032
+/** BountyExpired: The bounty has expired */
+export const SUDOKU_BOUNTY_ERROR__BOUNTY_EXPIRED = 0x1791; // 6033
+/** BountyFull: Every winner slot is taken */
+export const SUDOKU_BOUNTY_ERROR__BOUNTY_FULL = 0x1792; // 6034
+/** AlreadyWon: The wallet has already won this bounty */
+export const SUDOKU_BOUNTY_ERROR__ALREADY_WON = 0x1793; // 6035
+/** InvalidProofLength: The proof does not have the length its scheme fixes */
+export const SUDOKU_BOUNTY_ERROR__INVALID_PROOF_LENGTH = 0x1794; // 6036
+/** InvalidProofPoint: A point of the proof is not a valid point of its group */
+export const SUDOKU_BOUNTY_ERROR__INVALID_PROOF_POINT = 0x1795; // 6037
+/** InvalidProof: The proof does not hold for this wallet and these givens */
+export const SUDOKU_BOUNTY_ERROR__INVALID_PROOF = 0x1796; // 6038
+/** InvalidVerifyingKey: A verifying key in this build does not fit its scheme and board size */
+export const SUDOKU_BOUNTY_ERROR__INVALID_VERIFYING_KEY = 0x1797; // 6039
 
 export type SudokuBountyError =
   | typeof SUDOKU_BOUNTY_ERROR__ACCOUNT_NOT_WRITABLE
   | typeof SUDOKU_BOUNTY_ERROR__ALREADY_VERIFIED
+  | typeof SUDOKU_BOUNTY_ERROR__ALREADY_WON
   | typeof SUDOKU_BOUNTY_ERROR__AMOUNT_OVERFLOW
+  | typeof SUDOKU_BOUNTY_ERROR__BOUNTY_EXPIRED
+  | typeof SUDOKU_BOUNTY_ERROR__BOUNTY_FULL
   | typeof SUDOKU_BOUNTY_ERROR__BOUNTY_MISMATCH
   | typeof SUDOKU_BOUNTY_ERROR__CLAIM_NOT_OPEN
   | typeof SUDOKU_BOUNTY_ERROR__CLOSE_NOT_ALLOWED
@@ -96,10 +115,14 @@ export type SudokuBountyError =
   | typeof SUDOKU_BOUNTY_ERROR__INVALID_BOARD
   | typeof SUDOKU_BOUNTY_ERROR__INVALID_GIVENS
   | typeof SUDOKU_BOUNTY_ERROR__INVALID_PRIZE
+  | typeof SUDOKU_BOUNTY_ERROR__INVALID_PROOF
+  | typeof SUDOKU_BOUNTY_ERROR__INVALID_PROOF_LENGTH
+  | typeof SUDOKU_BOUNTY_ERROR__INVALID_PROOF_POINT
   | typeof SUDOKU_BOUNTY_ERROR__INVALID_SCHEDULE
   | typeof SUDOKU_BOUNTY_ERROR__INVALID_SOLUTION
   | typeof SUDOKU_BOUNTY_ERROR__INVALID_SOLUTION_LENGTH
   | typeof SUDOKU_BOUNTY_ERROR__INVALID_VAULT
+  | typeof SUDOKU_BOUNTY_ERROR__INVALID_VERIFYING_KEY
   | typeof SUDOKU_BOUNTY_ERROR__INVALID_WINNER_COUNT
   | typeof SUDOKU_BOUNTY_ERROR__MINT_MISMATCH
   | typeof SUDOKU_BOUNTY_ERROR__NOT_A_WINNER
@@ -109,6 +132,7 @@ export type SudokuBountyError =
   | typeof SUDOKU_BOUNTY_ERROR__STALE_SUBMISSION
   | typeof SUDOKU_BOUNTY_ERROR__UNSUPPORTED_MINT_EXTENSION
   | typeof SUDOKU_BOUNTY_ERROR__UNSUPPORTED_MODE
+  | typeof SUDOKU_BOUNTY_ERROR__UNSUPPORTED_SCHEME
   | typeof SUDOKU_BOUNTY_ERROR__UNSUPPORTED_TOKEN_PROGRAM
   | typeof SUDOKU_BOUNTY_ERROR__UNSUPPORTED_VERSION
   | typeof SUDOKU_BOUNTY_ERROR__VAULT_MISMATCH
@@ -119,23 +143,30 @@ if (process.env["NODE_ENV"] !== "production") {
   sudokuBountyErrorMessages = {
     [SUDOKU_BOUNTY_ERROR__ACCOUNT_NOT_WRITABLE]: `An account that is written was not passed as writable`,
     [SUDOKU_BOUNTY_ERROR__ALREADY_VERIFIED]: `The submission has already been revealed`,
+    [SUDOKU_BOUNTY_ERROR__ALREADY_WON]: `The wallet has already won this bounty`,
     [SUDOKU_BOUNTY_ERROR__AMOUNT_OVERFLOW]: `prize_per_winner times max_winners does not fit in a u64`,
-    [SUDOKU_BOUNTY_ERROR__BOUNTY_MISMATCH]: `The bounty account is not the one the submission belongs to`,
+    [SUDOKU_BOUNTY_ERROR__BOUNTY_EXPIRED]: `The bounty has expired`,
+    [SUDOKU_BOUNTY_ERROR__BOUNTY_FULL]: `Every winner slot is taken`,
+    [SUDOKU_BOUNTY_ERROR__BOUNTY_MISMATCH]: `The bounty account is not the one the submission or winner record belongs to`,
     [SUDOKU_BOUNTY_ERROR__CLAIM_NOT_OPEN]: `This winner cannot be paid before the reveal deadline`,
-    [SUDOKU_BOUNTY_ERROR__CLOSE_NOT_ALLOWED]: `The bounty or submission cannot be closed yet, or ever by this path`,
+    [SUDOKU_BOUNTY_ERROR__CLOSE_NOT_ALLOWED]: `The account cannot be closed yet, or ever by this path`,
     [SUDOKU_BOUNTY_ERROR__COMMIT_CLOSED]: `The commit phase is over`,
     [SUDOKU_BOUNTY_ERROR__COMMITMENT_MISMATCH]: `The revealed solution does not hash to the stored commitment`,
     [SUDOKU_BOUNTY_ERROR__DEPOSIT_MISMATCH]: `The deposit did not grow the vault balance by exactly the total`,
     [SUDOKU_BOUNTY_ERROR__DESTINATION_NOT_OWNED]: `The destination token account does not belong to the payee`,
     [SUDOKU_BOUNTY_ERROR__DUPLICATE_ACCOUNTS]: `Two token accounts that must differ are the same`,
-    [SUDOKU_BOUNTY_ERROR__INVALID_ACCOUNT_SIZE]: `A bounty or submission account does not have its exact layout size`,
+    [SUDOKU_BOUNTY_ERROR__INVALID_ACCOUNT_SIZE]: `An account of this program does not have its exact layout size`,
     [SUDOKU_BOUNTY_ERROR__INVALID_BOARD]: `box_side is not 2, 3 or 4, or cells is not box_side^4 bytes`,
     [SUDOKU_BOUNTY_ERROR__INVALID_GIVENS]: `A given is above the board side, or a filled value repeats`,
     [SUDOKU_BOUNTY_ERROR__INVALID_PRIZE]: `prize_per_winner is zero`,
+    [SUDOKU_BOUNTY_ERROR__INVALID_PROOF]: `The proof does not hold for this wallet and these givens`,
+    [SUDOKU_BOUNTY_ERROR__INVALID_PROOF_LENGTH]: `The proof does not have the length its scheme fixes`,
+    [SUDOKU_BOUNTY_ERROR__INVALID_PROOF_POINT]: `A point of the proof is not a valid point of its group`,
     [SUDOKU_BOUNTY_ERROR__INVALID_SCHEDULE]: `The deadlines break the schedule bounds`,
     [SUDOKU_BOUNTY_ERROR__INVALID_SOLUTION]: `The revealed solution is not valid for the board`,
     [SUDOKU_BOUNTY_ERROR__INVALID_SOLUTION_LENGTH]: `The revealed solution does not have one byte per cell`,
     [SUDOKU_BOUNTY_ERROR__INVALID_VAULT]: `The vault does not look like a fresh associated token account`,
+    [SUDOKU_BOUNTY_ERROR__INVALID_VERIFYING_KEY]: `A verifying key in this build does not fit its scheme and board size`,
     [SUDOKU_BOUNTY_ERROR__INVALID_WINNER_COUNT]: `max_winners is not from 1 to 32`,
     [SUDOKU_BOUNTY_ERROR__MINT_MISMATCH]: `The mint is not the bounty's mint`,
     [SUDOKU_BOUNTY_ERROR__NOT_A_WINNER]: `The submission does not hold, or can no longer win, a winner slot`,
@@ -144,7 +175,8 @@ if (process.env["NODE_ENV"] !== "production") {
     [SUDOKU_BOUNTY_ERROR__REVEAL_NOT_OPEN]: `The reveal phase has not started`,
     [SUDOKU_BOUNTY_ERROR__STALE_SUBMISSION]: `The submission belongs to an earlier bounty at the same address`,
     [SUDOKU_BOUNTY_ERROR__UNSUPPORTED_MINT_EXTENSION]: `A Token-2022 mint carries an extension that is not allowed`,
-    [SUDOKU_BOUNTY_ERROR__UNSUPPORTED_MODE]: `The admission mode or the accepted schemes are not handled here`,
+    [SUDOKU_BOUNTY_ERROR__UNSUPPORTED_MODE]: `The admission mode is not handled here, or commit-reveal was given a proof scheme`,
+    [SUDOKU_BOUNTY_ERROR__UNSUPPORTED_SCHEME]: `This build cannot verify the bounty's proof scheme for its board size`,
     [SUDOKU_BOUNTY_ERROR__UNSUPPORTED_TOKEN_PROGRAM]: `The token program is neither SPL Token nor Token-2022`,
     [SUDOKU_BOUNTY_ERROR__UNSUPPORTED_VERSION]: `An existing account has a layout version this program does not handle`,
     [SUDOKU_BOUNTY_ERROR__VAULT_MISMATCH]: `The vault is not the bounty's vault`,

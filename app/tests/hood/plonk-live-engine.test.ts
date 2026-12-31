@@ -239,7 +239,7 @@ describe("an inline proof's verifier and verdict", () => {
   it("the transaction's size and the stub's compute are facts of the run, for the pairing stage to name", () => {
     const op = lastProveOp(good.events);
     const r = liveFrames(plonkTrack, op, good.scheme, op.lastAt + 60_000);
-    expect(r.facts.txBytes).toBe(1096);
+    expect(r.facts.txBytes).toBe(327 + 624);
     expect(r.facts.txMaxBytes).toBe(1232);
     expect(r.facts.computeUnits).toBeGreaterThan(0);
     expect(r.facts.proofBytes).toBeGreaterThan(0);

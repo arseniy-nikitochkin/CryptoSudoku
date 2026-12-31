@@ -17,8 +17,10 @@ import {
 } from "@solana/kit";
 import { rpcConnection } from "@solana/kit-plugin-rpc";
 import { SUDOKU_BOUNTY_PROGRAM_ADDRESS } from "@sudoku-bounty/client";
+import { requireMode } from "./accounts.ts";
 import {
   type ActionResult,
+  buildRecover,
   type ClaimInput,
   type ClaimResult,
   type CloseBountyResult,
@@ -33,16 +35,22 @@ import {
   type RevealInput,
   type RevealResult,
   readBountyForReveal,
+  readForSolve,
   recoverChecks,
   recoverRent,
   reveal,
+  runProver,
+  type SolveInput,
+  type SolveResult,
+  solve,
+  solveChecks,
 } from "./actions.ts";
 import type { AssetDescription } from "./assets.ts";
 import { assertValidSolution } from "./board.ts";
 import { bytesEqual } from "./bytes.ts";
 import { readBounty, readClock, readSubmission } from "./chain.ts";
 import { computeCommitment } from "./commitment.ts";
-import { REVEAL_GAP } from "./constants.ts";
+import { MODE_COMMIT_REVEAL, REVEAL_GAP } from "./constants.ts";
 import { type ActionOptions, readSigners, type SdkContext, scope } from "./context.ts";
 import {
   InvalidInputError,
@@ -56,26 +64,31 @@ import {
   buildClaim,
   buildClaimPart,
   buildClose,
-  buildCloseSubmission,
   buildCommit,
   buildCreate,
   buildReveal,
+  buildSubmitProof,
   type CreateBountyInput,
   randomId,
   readVaultBalance,
 } from "./instructions.ts";
 import type { LandingEnvironment } from "./landing.ts";
+import { assertProvers, type SolutionProver } from "./provers.ts";
 import {
   type BountyFilter,
   type BountyStatus,
+  type CommitRevealBountyStatus,
   describeAsset,
   type GetStatusOptions,
   getStatus,
   listBounties,
   listSubmissions,
+  listWinnerRecords,
+  type ProofBountyStatus,
   type PruneResult,
   pruneSolutions,
   type SubmissionListing,
+  type WinnerRecordListing,
 } from "./reads.ts";
 import { DEFAULT_READ_TIMEOUT_MS } from "./retry.ts";
 import { createRpcTransport, type SudokuRpcApi } from "./rpc.ts";
@@ -112,10 +125,31 @@ export interface SudokuBountyConfig {
   readonly readTimeoutMs?: number;
   /** @deprecated Ignored. Failed reads are repeated for `readTimeoutMs` (spec 7.2 "Failed reads"). */
   readonly readRetries?: number;
+  /**
+   * The provers `solve` may use in proof mode, for example `[arkworksGroth16()]` from
+   * `@sudoku-bounty/sdk/provers/arkworks` (spec 7.5 "Provers"). Without one, everything but
+   * proving works. The first that supports a bounty's scheme and board size is used.
+   */
+  readonly provers?: readonly SolutionProver[];
 }
 
 /** A built action with no signature: the instructions and the compute limit. */
 export type BuiltInstructions = Built;
+
+/** What `instructions.solve` builds; `mode` says which. */
+export type BuiltSolve =
+  | (Built & {
+      readonly mode: "commit-reveal";
+      /** The commitment the `commit` carries. */
+      readonly commitment: Uint8Array;
+    })
+  | (Built & {
+      readonly mode: "proof";
+      readonly scheme: number;
+      readonly provingMs: number;
+      readonly proofBytes: number;
+      readonly winnerRecord: Address;
+    });
 
 /** Instruction-level forms of the actions (spec 7.3). They read the chain, send nothing and report no progress. */
 export interface SudokuBountyInstructions {
@@ -133,8 +167,19 @@ export interface SudokuBountyInstructions {
   claim(input: ClaimInput): Promise<Built>;
   /** `close_bounty_*`. */
   closeBounty(input: { bounty: Address }): Promise<Built>;
-  /** `close_submission`. */
-  recoverRent(input: { bounty: Address }): Promise<Built>;
+  /** `close_submission`, or `close_winner_record`, by the checks of `recoverRent`; `closes` says which. */
+  recoverRent(input: {
+    bounty: Address;
+  }): Promise<Built & { closes: "submission" | "winner-record" }>;
+  /**
+   * By the bounty's mode: in commit-reveal `commit` for the solution, without the guards of
+   * `commit`; in proof mode the checks of `solve`, the proof from the registered prover (the
+   * signal ends it), and `submit_proof_*` with the solver's token account created when missing.
+   */
+  solve(
+    input: { bounty: Address; solution: Uint8Array },
+    options?: ReadCallOptions,
+  ): Promise<BuiltSolve>;
 }
 
 /** Options of the read functions. */
@@ -147,18 +192,35 @@ export interface ReadCallOptions {
 export interface SudokuBountyApi {
   readonly programAddress: Address;
   readonly store: SolutionStore;
+  /** The provers registered with the client. */
+  readonly provers: readonly SolutionProver[];
   createBounty(input: CreateBountyInput, options?: ActionOptions): Promise<CreateBountyResult>;
+  /** Commits in commit-reveal; proves, submits and is paid in proof mode (spec 7.5). */
+  solve(input: SolveInput, options?: ActionOptions): Promise<SolveResult>;
   commit(input: CommitInput, options?: ActionOptions): Promise<CommitResult>;
   reveal(input: RevealInput, options?: ActionOptions): Promise<RevealResult>;
   claim(input: ClaimInput, options?: ActionOptions): Promise<ClaimResult>;
   closeBounty(input: { bounty: Address }, options?: ActionOptions): Promise<CloseBountyResult>;
   recoverRent(input: { bounty: Address }, options?: ActionOptions): Promise<RecoverRentResult>;
   getStatus(bounty: Address, options?: GetStatusOptions): Promise<BountyStatus>;
+  listBounties(
+    filter: BountyFilter & { mode: "commit-reveal" },
+    options?: ReadCallOptions,
+  ): Promise<CommitRevealBountyStatus[]>;
+  listBounties(
+    filter: BountyFilter & { mode: "proof" },
+    options?: ReadCallOptions,
+  ): Promise<ProofBountyStatus[]>;
   listBounties(filter?: BountyFilter, options?: ReadCallOptions): Promise<BountyStatus[]>;
   listSubmissions(
     input: { bounty: Address; winnersOnly?: boolean },
     options?: ReadCallOptions,
   ): Promise<SubmissionListing[]>;
+  /** Winner records by bounty (its winners) or by solver (those whose rent can be recovered). */
+  listWinnerRecords(
+    input: { bounty: Address } | { solver: Address },
+    options?: ReadCallOptions,
+  ): Promise<WinnerRecordListing[]>;
   describeAsset(mint: Address, options?: ReadCallOptions): Promise<AssetDescription>;
   /**
    * Deletes stored solutions that spec 8 allows deleting, judged on one finalized read of the
@@ -209,6 +271,7 @@ function createContext(client: object, config: SudokuBountyConfig): SdkContext {
     program: config.programAddress ?? (SUDOKU_BOUNTY_PROGRAM_ADDRESS as Address),
     store: config.store ?? defaultStore(),
     memoryStore: createMemorySolutionStore(),
+    provers: assertProvers(config.provers),
     env,
     signers: () => readSigners(() => ({ payer: holder.payer, identity: holder.identity })),
     identityAddress() {
@@ -242,6 +305,7 @@ function buildInstructionApi(root: SdkContext): SudokuBountyInstructions {
       const ctx = fresh();
       const { identity } = ctx.signers();
       const bounty = await readBounty(ctx, input.bounty, "confirmed");
+      requireMode(bounty, MODE_COMMIT_REVEAL, "commit");
       let commitment = input.commitment;
       if (commitment === undefined) {
         if (!(input.solution instanceof Uint8Array)) {
@@ -256,6 +320,7 @@ function buildInstructionApi(root: SdkContext): SudokuBountyInstructions {
       const ctx = fresh();
       const { payer, identity } = ctx.signers();
       const bounty = await readBountyForReveal(ctx, input.bounty, false, undefined);
+      requireMode(bounty, MODE_COMMIT_REVEAL, "reveal");
       const clock = await readClock(ctx, "finalized");
       const opensAt = bounty.commitDeadline + REVEAL_GAP;
       if (clock.now < opensAt || clock.now >= bounty.revealDeadline) {
@@ -287,6 +352,7 @@ function buildInstructionApi(root: SdkContext): SudokuBountyInstructions {
       const ctx = fresh();
       const { payer, identity } = ctx.signers();
       const bounty = await readBounty(ctx, input.bounty, "confirmed");
+      requireMode(bounty, MODE_COMMIT_REVEAL, "claim");
       const solver = input.solver ?? identity.address;
       const { submission } = await readSubmission(ctx, input.bounty, solver, "confirmed");
       if (submission === null) {
@@ -304,8 +370,44 @@ function buildInstructionApi(root: SdkContext): SudokuBountyInstructions {
     async recoverRent(input) {
       const ctx = fresh();
       const { identity } = ctx.signers();
-      const { submission, bounty } = await recoverChecks(ctx, input.bounty, identity.address);
-      return buildCloseSubmission(ctx, identity, submission, bounty?.boxSide ?? 2);
+      const target = await recoverChecks(ctx, input.bounty, identity.address);
+      return { ...buildRecover(ctx, identity, target), closes: target.kind };
+    },
+    async solve(input, options) {
+      if (!input || typeof input.bounty !== "string") {
+        throw new InvalidInputError("bounty", "bounty must be an address.");
+      }
+      if (!(input.solution instanceof Uint8Array)) {
+        throw new InvalidInputError("solution", "solution must be a Uint8Array.");
+      }
+      const ctx = scope(root, options?.signal);
+      const { payer, identity } = ctx.signers();
+      const read = await readForSolve(ctx, input.bounty, identity.address);
+      const { bounty } = read;
+      if (bounty.mode === MODE_COMMIT_REVEAL) {
+        assertValidSolution(bounty.boxSide, bounty.cells, input.solution);
+        const commitment = await computeCommitment(input.bounty, identity.address, input.solution);
+        const built = await buildCommit(ctx, bounty, identity, commitment);
+        return { ...built, mode: "commit-reveal", commitment };
+      }
+      const prover = await solveChecks(ctx, read, input.solution, payer, identity.address);
+      const { proof, provingMs } = await runProver(
+        prover,
+        bounty,
+        input.solution,
+        identity.address,
+        options?.signal,
+      );
+      const built = await buildSubmitProof(ctx, bounty, identity, payer, proof);
+      return {
+        instructions: built.instructions,
+        computeUnits: built.computeUnits,
+        mode: "proof",
+        scheme: bounty.scheme,
+        provingMs,
+        proofBytes: proof.length,
+        winnerRecord: built.winnerRecord,
+      };
     },
   };
 }
@@ -315,15 +417,21 @@ export function createApi(ctx: SdkContext): SudokuBountyApi {
   return {
     programAddress: ctx.program,
     store: ctx.store,
+    provers: ctx.provers,
     createBounty: (input, options) => createBounty(ctx, input, options),
+    solve: (input, options) => solve(ctx, input, options),
     commit: (input, options) => commit(ctx, input, options),
     reveal: (input, options) => reveal(ctx, input, options),
     claim: (input, options) => claim(ctx, input, options),
     closeBounty: (input, options) => closeBounty(ctx, input, options),
     recoverRent: (input, options) => recoverRent(ctx, input, options),
     getStatus: (bounty, options) => getStatus(ctx, bounty, options),
-    listBounties: (filter, options) => listBounties(ctx, filter, "confirmed", options?.signal),
+    // One implementation behind the overloads, which narrow the result by the mode filter.
+    listBounties: ((filter?: BountyFilter, options?: ReadCallOptions) =>
+      listBounties(ctx, filter, "confirmed", options?.signal)) as SudokuBountyApi["listBounties"],
     listSubmissions: (input, options) => listSubmissions(ctx, input, "confirmed", options?.signal),
+    listWinnerRecords: (input, options) =>
+      listWinnerRecords(ctx, input, "confirmed", options?.signal),
     describeAsset: (mint, options) => describeAsset(ctx, mint, "confirmed", options?.signal),
     pruneSolutions: (filter, options) => pruneSolutions(ctx, filter, options),
     instructions: buildInstructionApi(ctx),

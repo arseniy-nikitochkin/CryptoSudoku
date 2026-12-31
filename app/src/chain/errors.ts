@@ -51,6 +51,7 @@ export type ChainErrorDetail =
   /**
    * The transaction never landed: its blockhash expired after every resend (spec 7.2 "Landing
    * transactions"). `phaseOver`: the phase it needed ended meanwhile, so it cannot be sent again.
+   * `bountyOver`: the bounty was fully won, or closed, meanwhile, which has the same effect.
    * `feePaid`: an earlier version landed as a failure, so a fee was paid and nothing else changed.
    */
   | {
@@ -58,6 +59,7 @@ export type ChainErrorDetail =
       readonly txId: string;
       readonly attempts: number;
       readonly phaseOver?: boolean;
+      readonly bountyOver?: "full" | "gone";
       readonly feePaid?: boolean;
     }
   /**
@@ -108,8 +110,6 @@ export type ChainErrorDetail =
       /** Hex of the commitment of the Committed submission on this bounty instance now, or null for none. */
       readonly commitment: string | null;
     }
-  /** Proof mode on devnet: the program refuses it until phase 2 builds it (spec 8, 15). */
-  | { readonly kind: "not-wired"; readonly action: string }
   /**
    * The action was signed and it is not known whether it landed (spec 7.2 "How
    * a call ends", 8 "Devnet"). Never shown as a failure, and never as "nothing
@@ -228,8 +228,6 @@ function describe(detail: ChainErrorDetail): string {
       return `a commit from ${detail.solver} on bounty ${detail.bounty} is still pending`;
     case "submission-changed":
       return `the submission of ${detail.solver} on bounty ${detail.bounty} changed since the commit was confirmed`;
-    case "not-wired":
-      return `${detail.action} is not offered on devnet: proof mode comes with phase 2`;
     case "outcome-unknown":
       return `it is not known whether the ${detail.action} landed: ${detail.signatures.join(", ")}`;
     case "bounty-exists":
@@ -271,14 +269,6 @@ export class ChainError extends Error {
     return d.kind === "program" || d.kind === "precheck" || d.kind === "transaction"
       ? d.error
       : null;
-  }
-}
-
-/** Rejection of a proof-mode action on devnet (spec 8 "Proof-mode preview in phase 1"). */
-export class NotWiredError extends ChainError {
-  constructor(action: string) {
-    super({ kind: "not-wired", action });
-    this.name = "NotWiredError";
   }
 }
 

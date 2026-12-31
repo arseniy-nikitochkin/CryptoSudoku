@@ -8,6 +8,7 @@
 
 #![allow(dead_code)]
 
+pub mod proof;
 pub mod token;
 
 use litesvm::{types::TransactionResult, LiteSVM};
@@ -74,6 +75,14 @@ pub mod code {
     pub const INVALID_SOLUTION_LENGTH: u32 = 6026;
     pub const NOT_VERIFIED: u32 = 6027;
     pub const BOUNTY_MISMATCH: u32 = 6028;
+    pub const UNSUPPORTED_SCHEME: u32 = 6032;
+    pub const BOUNTY_EXPIRED: u32 = 6033;
+    pub const BOUNTY_FULL: u32 = 6034;
+    pub const ALREADY_WON: u32 = 6035;
+    pub const INVALID_PROOF_LENGTH: u32 = 6036;
+    pub const INVALID_PROOF_POINT: u32 = 6037;
+    pub const INVALID_PROOF: u32 = 6038;
+    pub const INVALID_VERIFYING_KEY: u32 = 6039;
 }
 
 /// `ProgramError::NotEnoughAccountKeys` as the runtime reports it. The variant
@@ -134,16 +143,38 @@ pub fn commitment(bounty: &Address, solver: &Address, solution: &[u8]) -> [u8; 3
     .to_bytes()
 }
 
+/// The build command of each binary the tests load (spec 10). A missing file
+/// fails the test with it; no test skips.
+pub const BUILD_DEFAULT: &str =
+    "cargo build-sbf --manifest-path program/Cargo.toml --tools-version v1.57";
+pub const BUILD_DEVNET: &str = "cargo build-sbf --manifest-path program/Cargo.toml \
+     --tools-version v1.57 --features devnet-test-keys --sbf-out-dir target/deploy-devnet";
+pub const BUILD_HARNESS: &str = "cargo build-sbf \
+     --manifest-path program/tests/verifier-harness/Cargo.toml --tools-version v1.57 \
+     --sbf-out-dir target/deploy-harness";
+
+/// Reads a built program, or fails the test with the command that builds it.
+pub fn read_built(path: &str, build: &str) -> Vec<u8> {
+    std::fs::read(path)
+        .unwrap_or_else(|e| panic!("cannot read {path}: {e}. Build the program first: {build}"))
+}
+
+/// The build of `cargo build-sbf`: no proof scheme (spec 15.6).
 pub fn elf() -> Vec<u8> {
     let dir = std::env::var("SBF_OUT_DIR")
         .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../target/deploy").to_string());
-    let path = format!("{dir}/sudoku_bounty.so");
-    std::fs::read(&path).unwrap_or_else(|e| {
-        panic!(
-            "cannot read {path}: {e}. Build the program first: \
-             cargo build-sbf --manifest-path program/Cargo.toml --tools-version v1.57"
-        )
-    })
+    read_built(&format!("{dir}/sudoku_bounty.so"), BUILD_DEFAULT)
+}
+
+/// The build with `devnet-test-keys`, the only one that verifies a proof.
+pub fn elf_devnet() -> Vec<u8> {
+    read_built(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../target/deploy-devnet/sudoku_bounty.so"
+        ),
+        BUILD_DEVNET,
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -206,7 +237,10 @@ pub struct BountyState {
     pub claimed: u8,
     pub refunded: u8,
     pub mode: u8,
-    pub schemes: u16,
+    pub scheme: u16,
+    /// `winners_len` when it is not `winners.len()`: in proof mode `winners`
+    /// stays zero while the count rises.
+    pub winners_len: Option<u8>,
     pub creator: Address,
     pub mint: Address,
     pub vault: Address,
@@ -234,7 +268,8 @@ impl BountyState {
             claimed: 0,
             refunded: 0,
             mode: 0,
-            schemes: 0,
+            scheme: 0,
+            winners_len: None,
             creator: *creator,
             mint: Address::default(),
             vault: Address::default(),
@@ -268,11 +303,11 @@ impl BountyState {
         d[3] = self.asset;
         d[4] = self.box_side;
         d[5] = self.max_winners;
-        d[6] = self.winners.len() as u8;
+        d[6] = self.winners_len.unwrap_or(self.winners.len() as u8);
         d[7] = self.claimed;
         d[8] = self.refunded;
         d[9] = self.mode;
-        d[10..12].copy_from_slice(&self.schemes.to_le_bytes());
+        d[10..12].copy_from_slice(&self.scheme.to_le_bytes());
         d[12..44].copy_from_slice(self.creator.as_ref());
         d[44..76].copy_from_slice(self.mint.as_ref());
         d[76..108].copy_from_slice(self.vault.as_ref());
@@ -325,7 +360,8 @@ impl BountyState {
             claimed: data[7],
             refunded: data[8],
             mode: data[9],
-            schemes: u16::from_le_bytes([data[10], data[11]]),
+            scheme: u16::from_le_bytes([data[10], data[11]]),
+            winners_len: None,
             creator: addr(12..44),
             mint: addr(44..76),
             vault: addr(76..108),
@@ -441,7 +477,7 @@ pub struct CreateArgs {
     pub box_side: u8,
     pub max_winners: u8,
     pub mode: u8,
-    pub schemes: u16,
+    pub scheme: u16,
     pub prize: u64,
     pub commit_deadline: i64,
     pub reveal_deadline: i64,
@@ -455,7 +491,7 @@ impl CreateArgs {
             box_side: 2,
             max_winners: 1,
             mode: 0,
-            schemes: 0,
+            scheme: 0,
             prize: PRIZE,
             commit_deadline: CD,
             reveal_deadline: RD,
@@ -469,7 +505,7 @@ impl CreateArgs {
         d.push(self.box_side);
         d.push(self.max_winners);
         d.push(self.mode);
-        d.extend_from_slice(&self.schemes.to_le_bytes());
+        d.extend_from_slice(&self.scheme.to_le_bytes());
         d.extend_from_slice(&self.prize.to_le_bytes());
         d.extend_from_slice(&self.commit_deadline.to_le_bytes());
         d.extend_from_slice(&self.reveal_deadline.to_le_bytes());
@@ -483,6 +519,8 @@ impl CreateArgs {
         let mut b = BountyState::new(creator, self.id);
         b.box_side = self.box_side;
         b.max_winners = self.max_winners;
+        b.mode = self.mode;
+        b.scheme = self.scheme;
         b.prize = self.prize;
         b.created_slot = slot;
         b.commit_deadline = self.commit_deadline;
@@ -593,11 +631,26 @@ pub fn close_submission_ix(
 // ---------------------------------------------------------------------------
 
 pub fn mollusk() -> Mollusk {
+    mollusk_from(&elf())
+}
+
+/// Mollusk with the build that has the devnet test keys.
+pub fn mollusk_devnet() -> Mollusk {
+    mollusk_from(&elf_devnet())
+}
+
+pub fn mollusk_devnet_at(unix_timestamp: i64) -> Mollusk {
+    let mut m = mollusk_devnet();
+    m.sysvars.clock.unix_timestamp = unix_timestamp;
+    m
+}
+
+fn mollusk_from(elf: &[u8]) -> Mollusk {
     let mut m = Mollusk::default();
     m.add_program_with_loader_and_elf(
         &program_id(),
         &mollusk_svm::program::loader_keys::LOADER_V3,
-        &elf(),
+        elf,
     );
     m.sysvars.clock.unix_timestamp = NOW;
     m.sysvars.clock.slot = SLOT;
@@ -826,8 +879,17 @@ pub struct Env {
 
 impl Env {
     pub fn new() -> Self {
+        Self::with_elf(&elf())
+    }
+
+    /// The runtime with the build that has the devnet test keys.
+    pub fn new_devnet() -> Self {
+        Self::with_elf(&elf_devnet())
+    }
+
+    pub fn with_elf(elf: &[u8]) -> Self {
         let mut svm = LiteSVM::new();
-        svm.add_program(program_id(), &elf()).expect("load program");
+        svm.add_program(program_id(), elf).expect("load program");
         let payer = Keypair::new();
         svm.airdrop(&payer.pubkey(), 1_000_000_000_000).unwrap();
         let mut env = Env { svm, payer };

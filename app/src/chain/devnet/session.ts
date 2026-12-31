@@ -14,6 +14,8 @@
  * - The default session, over the configured endpoint, outlives a gateway: a
  *   network switch and back keeps the solutions held in memory, the pending
  *   commits and the records in memory, as the page's memory does.
+ * - The signers' clients carry the provers of `provers.ts`, which load
+ *   nothing before a proof starts (spec 8 "Proof mode").
  */
 
 import { type Address, createClient, extendClient, type TransactionSigner } from "@solana/kit";
@@ -29,6 +31,7 @@ import {
   NetworkError,
   realScheduler,
   type Scheduler,
+  type SolutionProver,
   type SolutionStore,
   type SudokuBountyApi,
   sudokuBounty,
@@ -37,6 +40,7 @@ import {
   withRetries,
 } from "@sudoku-bounty/sdk";
 import { CreateRecords } from "./create-record.ts";
+import { devnetProvers } from "./provers.ts";
 import { getSdkRpc } from "./rpc.ts";
 import { SubmissionRecords } from "./submission-record.ts";
 import { atOrAfter, type ObservedTransport, observeTransport } from "./transport.ts";
@@ -55,6 +59,8 @@ export interface SessionOptions {
   readonly programAddress?: Address;
   /** Resolves once the endpoint is confirmed as devnet; rejects otherwise. */
   readonly gate: () => Promise<void>;
+  /** The provers of the signers' clients. Default: those of `provers.ts`, loaded on first use. */
+  readonly provers?: readonly SolutionProver[];
 }
 
 /** A client and the signer bound to it. */
@@ -85,6 +91,7 @@ export class DevnetSession {
 
   private readonly scheduler: Scheduler;
   private readonly programOption: Address | undefined;
+  private readonly provers: readonly SolutionProver[];
   private readonly clients = new Map<Address, Held>();
   /** Readers whose answers are at or after a slot, by that slot; the latest few are kept. */
   private readonly floored = new Map<bigint, SudokuBountyApi>();
@@ -106,6 +113,7 @@ export class DevnetSession {
     this.creates = new CreateRecords(this.storage);
     this.submissions = new SubmissionRecords(this.storage);
     this.programOption = options.programAddress;
+    this.provers = options.provers ?? devnetProvers();
     this.reader = this.client(null).api;
     this.program = this.reader.programAddress;
   }
@@ -175,6 +183,7 @@ export class DevnetSession {
           : note(await base.getAccounts(addresses, options)),
       getProgramAccounts: async (...args) => note(await base.getProgramAccounts(...args)),
     };
+    // Both modes; a mode the SDK does not know is left out (spec 8 "Where the data comes from").
     const statuses = await this.readerOver(tapped).listBounties(filter);
     const read: bigint = slot ?? floor;
     return { statuses, slot: read > floor ? read : floor };
@@ -235,6 +244,7 @@ export class DevnetSession {
           transport: this.observed.transport,
           scheduler: this.scheduler,
           store: this.store,
+          ...(address !== null ? { provers: [...this.provers] } : {}),
           ...(this.programOption ? { programAddress: this.programOption } : {}),
         }),
       );

@@ -13,8 +13,8 @@ pub enum SudokuBountyError {
     /// 6000 - An existing account has a layout version this program does not handle
     #[error("An existing account has a layout version this program does not handle")]
     UnsupportedVersion = 0x1770,
-    /// 6001 - The admission mode or the accepted schemes are not handled here
-    #[error("The admission mode or the accepted schemes are not handled here")]
+    /// 6001 - The admission mode is not handled here, or commit-reveal was given a proof scheme
+    #[error("The admission mode is not handled here, or commit-reveal was given a proof scheme")]
     UnsupportedMode = 0x1771,
     /// 6002 - box_side is not 2, 3 or 4, or cells is not box_side^4 bytes
     #[error("box_side is not 2, 3 or 4, or cells is not box_side^4 bytes")]
@@ -64,8 +64,8 @@ pub enum SudokuBountyError {
     /// 6017 - This winner cannot be paid before the reveal deadline
     #[error("This winner cannot be paid before the reveal deadline")]
     ClaimNotOpen = 0x1781,
-    /// 6018 - The bounty or submission cannot be closed yet, or ever by this path
-    #[error("The bounty or submission cannot be closed yet, or ever by this path")]
+    /// 6018 - The account cannot be closed yet, or ever by this path
+    #[error("The account cannot be closed yet, or ever by this path")]
     CloseNotAllowed = 0x1782,
     /// 6019 - The revealed solution does not hash to the stored commitment
     #[error("The revealed solution does not hash to the stored commitment")]
@@ -85,8 +85,8 @@ pub enum SudokuBountyError {
     /// 6024 - An account that is written was not passed as writable
     #[error("An account that is written was not passed as writable")]
     AccountNotWritable = 0x1788,
-    /// 6025 - A bounty or submission account does not have its exact layout size
-    #[error("A bounty or submission account does not have its exact layout size")]
+    /// 6025 - An account of this program does not have its exact layout size
+    #[error("An account of this program does not have its exact layout size")]
     InvalidAccountSize = 0x1789,
     /// 6026 - The revealed solution does not have one byte per cell
     #[error("The revealed solution does not have one byte per cell")]
@@ -94,8 +94,8 @@ pub enum SudokuBountyError {
     /// 6027 - The submission has not been revealed, so it cannot be paid
     #[error("The submission has not been revealed, so it cannot be paid")]
     NotVerified = 0x178B,
-    /// 6028 - The bounty account is not the one the submission belongs to
-    #[error("The bounty account is not the one the submission belongs to")]
+    /// 6028 - The bounty account is not the one the submission or winner record belongs to
+    #[error("The bounty account is not the one the submission or winner record belongs to")]
     BountyMismatch = 0x178C,
     /// 6029 - Two token accounts that must differ are the same
     #[error("Two token accounts that must differ are the same")]
@@ -106,6 +106,30 @@ pub enum SudokuBountyError {
     /// 6031 - The vault does not look like a fresh associated token account
     #[error("The vault does not look like a fresh associated token account")]
     InvalidVault = 0x178F,
+    /// 6032 - This build cannot verify the bounty's proof scheme for its board size
+    #[error("This build cannot verify the bounty's proof scheme for its board size")]
+    UnsupportedScheme = 0x1790,
+    /// 6033 - The bounty has expired
+    #[error("The bounty has expired")]
+    BountyExpired = 0x1791,
+    /// 6034 - Every winner slot is taken
+    #[error("Every winner slot is taken")]
+    BountyFull = 0x1792,
+    /// 6035 - The wallet has already won this bounty
+    #[error("The wallet has already won this bounty")]
+    AlreadyWon = 0x1793,
+    /// 6036 - The proof does not have the length its scheme fixes
+    #[error("The proof does not have the length its scheme fixes")]
+    InvalidProofLength = 0x1794,
+    /// 6037 - A point of the proof is not a valid point of its group
+    #[error("A point of the proof is not a valid point of its group")]
+    InvalidProofPoint = 0x1795,
+    /// 6038 - The proof does not hold for this wallet and these givens
+    #[error("The proof does not hold for this wallet and these givens")]
+    InvalidProof = 0x1796,
+    /// 6039 - A verifying key in this build does not fit its scheme and board size
+    #[error("A verifying key in this build does not fit its scheme and board size")]
+    InvalidVerifyingKey = 0x1797,
 }
 
 impl From<SudokuBountyError> for solana_program_error::ProgramError {

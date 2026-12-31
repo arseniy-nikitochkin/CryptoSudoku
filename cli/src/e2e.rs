@@ -3,6 +3,10 @@
 //! The creator, whose key file is given, creates a bounty with two winners. Two new solver
 //! wallets commit at the same time, reveal at the same time and are paid. The creator closes the
 //! bounty, and the SOL left in the solver wallets goes back to the creator.
+//!
+//! With `--scheme` the bounty is a proof-mode one: the two wallets solve at the same time and are
+//! paid as their proofs land, the creator closes the bounty, and each wallet recovers the rent of
+//! its winner record before its SOL goes back.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -16,8 +20,9 @@ use solana_signature::Signature;
 use solana_signer::Signer;
 use solana_system_interface::instruction as system;
 use sudoku_bounty_sdk::{
-    ActionOptions, Board, ClaimSkipped, Commit, Commitment, CreateBounty, Error, FailureStage,
-    FileSolutionStore, Prize, Progress, ProgressCallback, ReadOptions, Reveal, Schedule,
+    ActionOptions, ArkworksGroth16, Board, ClaimSkipped, Commit, Commitment, CreateBounty,
+    CreatedBounty, Error, FailureStage, FileSolutionStore, Prize, Progress, ProgressCallback,
+    ReadOptions, RentAccount, Reveal, Schedule, SolutionProver, Solve, SolveResult,
     SudokuBountyClient, Transport,
 };
 
@@ -41,6 +46,8 @@ const TOKEN_PRIZE: u64 = 1_000_000;
 const WINNERS: u8 = 2;
 /// The shortest reveal window: one hour.
 const REVEAL_FOR: Duration = Duration::from_secs(3_600);
+/// The shortest expiry of a proof-mode bounty the SDK allows: an hour and 30 seconds (spec 7.5).
+const EXPIRES_IN: Duration = Duration::from_secs(3_630);
 const WINNERS_U64: u64 = 2;
 /// The cap on the priority fee of each transaction, in lamports (spec 7.4).
 const FEE_CAP: u64 = 50_000;
@@ -58,6 +65,8 @@ const FEE_OF_ONE_VERSION: u64 = BASE_FEE + FEE_CAP;
 /// ImmutableOwner extension (165, the account type, and a 4 byte extension header).
 const BOUNTY_LEN: usize = 536;
 const SUBMISSION_LEN: usize = 112;
+/// A WinnerRecord (spec 15.10).
+const WINNER_RECORD_LEN: usize = 75;
 const SPL_ACCOUNT_LEN: usize = 165;
 const TOKEN_2022_ACCOUNT_LEN: usize = 170;
 /// The transactions of the run that are not the SDK's: funding (one signature), the mint (two)
@@ -77,11 +86,16 @@ struct State {
     revealed: [bool; 2],
     paid: [bool; 2],
     closed: bool,
-    /// The deadlines of the bounty, once it exists or may exist.
+    /// The deadlines of the bounty, once it exists or may exist. In proof mode `reveal_deadline`
+    /// is the expiry.
     commit_deadline: Option<i64>,
     reveal_deadline: Option<i64>,
     /// The create was signed and its outcome is not known.
     create_unknown: bool,
+    /// Proof mode: each solver's proof was accepted and paid.
+    solved: [bool; 2],
+    /// Proof mode: each solver's winner record was closed.
+    recovered: [bool; 2],
 }
 
 struct Solver {
@@ -96,6 +110,7 @@ struct Rents {
     empty: u64,
     bounty: u64,
     submission: u64,
+    winner_record: u64,
     mint: u64,
     token_account: u64,
 }
@@ -111,6 +126,8 @@ struct Ctx<'a> {
     creator_path: PathBuf,
     cap: u64,
     asset: AssetArg,
+    /// The scheme of a proof-mode run; `None` for commit-reveal.
+    scheme: Option<u16>,
     genesis: String,
     state: Mutex<State>,
 }
@@ -154,7 +171,24 @@ pub fn run(run: &Run<'_>, a: args::E2e) -> Result<(), Fail> {
     let commit_for =
         parse_duration(&a.commit_for).map_err(|text| usage(format!("--commit-for: {text}")))?;
     // The whole schedule is checked before anything is read or sent.
-    commands::check_schedule(commit_for, REVEAL_FOR)?;
+    match a.scheme {
+        None => commands::check_schedule(commit_for, REVEAL_FOR)?,
+        Some(scheme) => {
+            commands::check_scheme(scheme, board_box_side())?;
+            // Only the schemes this binary proves natively (spec 15.2, "Rust SDK").
+            let prover = ArkworksGroth16::new();
+            if prover.scheme() != scheme || !prover.supports(board_box_side()) {
+                return Err(usage(format!(
+                    "--scheme: this CLI has no native prover for scheme {scheme}; a browser-only \
+                     scheme is tested through the TypeScript SDK"
+                )));
+            }
+            commands::check_any_schedule(&Schedule::ProofRelative {
+                scheme,
+                expires_in: EXPIRES_IN,
+            })?;
+        }
+    }
     let creator = commands::key(&a.signing.keypair)?;
     let endpoint = commands::endpoint(run)?;
     let genesis = commands::guard(run, &endpoint)?;
@@ -187,6 +221,7 @@ pub fn run(run: &Run<'_>, a: args::E2e) -> Result<(), Fail> {
             .max_priority_fee
             .map_or(FEE_CAP, |c| c.min(FEE_CAP)),
         asset: a.asset,
+        scheme: a.scheme,
         genesis: genesis.clone(),
         state: Mutex::new(State::default()),
     };
@@ -194,6 +229,11 @@ pub fn run(run: &Run<'_>, a: args::E2e) -> Result<(), Fail> {
     let result = ctx.scenario(&a, commit_for, &mut layout);
     // The message of a failure is printed by the caller, with what finishes the run after it.
     ctx.finish(result, &genesis, layout.as_ref())
+}
+
+/// The box side of the run's board.
+fn board_box_side() -> u8 {
+    Board::parse(BOARD).map_or(2, |board| board.box_side())
 }
 
 /// Where the run keeps its files.
@@ -292,7 +332,8 @@ impl Ctx<'_> {
         let mut builder = SudokuBountyClient::builder()
             .transport(Arc::clone(&self.transport))
             .scheduler(self.run.host.scheduler())
-            .wallet(Arc::new(key.insecure_clone()));
+            .wallet(Arc::new(key.insecure_clone()))
+            .prover(Arc::new(ArkworksGroth16::new()));
         if let Some(dir) = store {
             builder = builder.store(Arc::new(FileSolutionStore::new(dir)));
         }
@@ -353,6 +394,7 @@ impl Ctx<'_> {
             empty: rent(0)?,
             bounty: rent(BOUNTY_LEN)?,
             submission: rent(SUBMISSION_LEN)?,
+            winner_record: rent(WINNER_RECORD_LEN)?,
             mint: rent(token::MINT_LEN)?,
             token_account: rent(account_len)?,
         })
@@ -360,15 +402,21 @@ impl Ctx<'_> {
 
     /// What each solver is sent: the rent of a Submission and, for a token, of a token account,
     /// and the fees of three transactions (a commit, a reveal and a claim), each of which may
-    /// land in up to `VERSIONS` versions.
+    /// land in up to `VERSIONS` versions. In proof mode: the rent of a winner record, of a token
+    /// account for a token, and the fees of two transactions, a proof and the close of the
+    /// record.
     fn solver_amount(&self, rents: &Rents) -> u64 {
+        let (own, transactions) = match self.scheme {
+            None => (rents.submission, 3),
+            Some(_) => (rents.winner_record, 2),
+        };
         let rent = if self.token_program().is_some() {
-            rents.submission.saturating_add(rents.token_account)
+            own.saturating_add(rents.token_account)
         } else {
-            rents.submission
+            own
         };
         // The wallet keeps the rent-exempt minimum of an empty account after its last fee.
-        rent.saturating_add(3 * VERSIONS * FEE_OF_ONE_VERSION)
+        rent.saturating_add(transactions * VERSIONS * FEE_OF_ONE_VERSION)
             .saturating_add(rents.empty)
     }
 
@@ -455,58 +503,24 @@ impl Ctx<'_> {
         }
 
         // 4. The bounty. Its id and address are shown before anything is signed.
-        let id = commands::random_id().map_err(failed)?;
-        let bounty = commands::bounty_address(&creator, id);
-        out.field("id", id.to_string());
-        out.field("bounty", bounty.to_string());
-        out.say(format!(
-            "id: {id}, bounty: {bounty}. If the create is interrupted, `status` tells whether the \
-             bounty exists; the commands printed on a failure name it."
-        ));
-        out.sync();
         let client = self.client(&self.creator, None)?;
-        let prize = match &mint {
-            None => Prize::Sol {
-                per_winner: SOL_PRIZE,
+        let schedule = match self.scheme {
+            None => Schedule::Relative {
+                commit_for,
+                reveal_for: REVEAL_FOR,
             },
-            Some(mint) => Prize::Token {
-                mint: *mint,
-                per_winner: TOKEN_PRIZE,
+            Some(scheme) => Schedule::ProofRelative {
+                scheme,
+                expires_in: EXPIRES_IN,
             },
         };
-        let board = Board::parse(BOARD).map_err(|e| from_sdk(&e, &self.endpoint))?;
-        let created = client
-            .create_bounty_with(
-                CreateBounty {
-                    board,
-                    prize,
-                    winners: WINNERS,
-                    schedule: Schedule::Relative {
-                        commit_for,
-                        reveal_for: REVEAL_FOR,
-                    },
-                    id: Some(id),
-                },
-                &self.options("[creator] "),
-            )
-            .map_err(|error| {
-                if matches!(error, Error::OutcomeUnknown(_)) {
-                    let mut state = locked(&self.state);
-                    state.bounty = Some(bounty);
-                    state.create_unknown = true;
-                }
-                self.sdk("create the bounty", &error)
-            })?;
-        self.record("create the bounty", created.transaction.signature);
-        self.lag.landed(created.transaction.slot);
-        {
-            let mut state = locked(&self.state);
-            state.bounty = Some(created.bounty);
-            state.commit_deadline = Some(created.deadlines.commit_deadline);
-            state.reveal_deadline = Some(created.deadlines.reveal_deadline);
-        }
+        let created = self.create(&client, mint.as_ref(), schedule)?;
         let bounty = created.bounty;
         let reveal_deadline = created.deadlines.reveal_deadline;
+
+        if self.scheme.is_some() {
+            return self.proof_steps(&client, bounty, layout, mint.as_ref(), held);
+        }
 
         // 5. Both solvers commit, at the same time.
         let results = self.both(|i| {
@@ -596,6 +610,188 @@ impl Ctx<'_> {
         }
 
         // 7. Close the bounty, and check what is left.
+        self.close_and_check(&client, bounty)?;
+        for (i, address) in solver_addresses.iter().enumerate() {
+            // The claim paid the prize and returned the Submission's rent, which the solver had
+            // paid with its commit.
+            let fee = revealed.get(i).map_or(0, |r| r.fees);
+            let was = before.get(i).copied().unwrap_or(0);
+            self.check_paid(i, address, mint.as_ref(), was, fee, rents.submission)?;
+        }
+        out.field("accounts_closed", "yes");
+        out.field("prizes_paid", format!("{WINNERS}, one to each solver"));
+
+        // 8. The SOL left in the solver wallets goes back to the creator.
+        self.return_sol(layout, held)
+    }
+
+    /// Step 4: creates the bounty, with its id and address shown before anything is signed.
+    fn create(
+        &self,
+        client: &SudokuBountyClient,
+        mint: Option<&Address>,
+        schedule: Schedule,
+    ) -> Result<CreatedBounty, Fail> {
+        let out = self.out;
+        let creator = self.creator.pubkey();
+        let id = commands::random_id().map_err(failed)?;
+        let bounty = commands::bounty_address(&creator, id);
+        out.field("id", id.to_string());
+        out.field("bounty", bounty.to_string());
+        out.say(format!(
+            "id: {id}, bounty: {bounty}. If the create is interrupted, `status` tells whether the \
+             bounty exists; the commands printed on a failure name it."
+        ));
+        out.sync();
+        let prize = match mint {
+            None => Prize::Sol {
+                per_winner: SOL_PRIZE,
+            },
+            Some(mint) => Prize::Token {
+                mint: *mint,
+                per_winner: TOKEN_PRIZE,
+            },
+        };
+        let board = Board::parse(BOARD).map_err(|e| from_sdk(&e, &self.endpoint))?;
+        let created = client
+            .create_bounty_with(
+                CreateBounty {
+                    board,
+                    prize,
+                    winners: WINNERS,
+                    schedule,
+                    id: Some(id),
+                },
+                &self.options("[creator] "),
+            )
+            .map_err(|error| {
+                if matches!(error, Error::OutcomeUnknown(_)) {
+                    let mut state = locked(&self.state);
+                    state.bounty = Some(bounty);
+                    state.create_unknown = true;
+                }
+                self.sdk("create the bounty", &error)
+            })?;
+        self.record("create the bounty", created.transaction.signature);
+        self.lag.landed(created.transaction.slot);
+        {
+            let mut state = locked(&self.state);
+            state.bounty = Some(created.bounty);
+            state.commit_deadline = Some(created.deadlines.commit_deadline);
+            state.reveal_deadline = Some(created.deadlines.reveal_deadline);
+        }
+        Ok(created)
+    }
+
+    /// The proof-mode steps after the create (spec 7.4, `--scheme`): both wallets solve at the
+    /// same time, the creator closes the bounty, each wallet recovers its winner record, then steps
+    /// 7 to 9. Nothing waits for a deadline: a wallet that loses its slot ends the run.
+    fn proof_steps(
+        &self,
+        client: &SudokuBountyClient,
+        bounty: Address,
+        layout: &Layout,
+        mint: Option<&Address>,
+        held: u64,
+    ) -> Result<(), Fail> {
+        let out = self.out;
+        let solver_addresses: Vec<Address> =
+            layout.solvers.iter().map(|s| s.key.pubkey()).collect();
+        let mut before = Vec::new();
+        for address in &solver_addresses {
+            before.push(self.lamports(address)?);
+        }
+        // The fees of every version each solver signs, landed or not.
+        let fees: Vec<Arc<AtomicU64>> = (0..2).map(|_| Arc::new(AtomicU64::new(0))).collect();
+        let counting = |i: usize, name: &str| {
+            self.options_counting(&format!("[{name}] "), fees.get(i).map(Arc::clone))
+        };
+
+        // Both solve at the same time: each proves, submits and is paid.
+        let results = self.both(|i| {
+            let solver = layout
+                .solvers
+                .get(i)
+                .ok_or_else(|| failed("no such solver"))?;
+            let step = format!("solve ({})", solver.name);
+            let client = self.client(&solver.key, Some(&layout.store))?;
+            let done = client
+                .solve_with(Solve::new(bounty, &SOLUTION), &counting(i, solver.name))
+                .map_err(|error| self.sdk(&step, &error))?;
+            let SolveResult::Proved(proved) = done else {
+                return Err(failed(format!(
+                    "{step}: the bounty is not in proof mode, so the SDK committed"
+                )));
+            };
+            if let Some(landed) = &proved.transaction {
+                self.record(&step, landed.signature);
+                self.lag.landed(landed.slot);
+            }
+            out.field(
+                &format!("{}_proving_time", solver.name.replace('-', "_")),
+                commands::seconds(proved.proving_time),
+            );
+            locked(&self.state).solved[i] = true;
+            Ok(())
+        });
+        first_failure(results)?;
+
+        // The close: both prizes are paid, so it closes at once.
+        self.close_and_check(client, bounty)?;
+
+        // Each wallet recovers the rent of its winner record.
+        let results = self.both(|i| {
+            let solver = layout
+                .solvers
+                .get(i)
+                .ok_or_else(|| failed("no such solver"))?;
+            let step = format!("recover the winner record's rent ({})", solver.name);
+            let client = self.client(&solver.key, Some(&layout.store))?;
+            let done = client
+                .recover_rent_with(&bounty, &counting(i, solver.name))
+                .map_err(|error| self.sdk(&step, &error))?;
+            self.record(&step, done.transaction.signature);
+            self.lag.landed(done.transaction.slot);
+            if done.account != RentAccount::WinnerRecord {
+                return Err(failed(format!(
+                    "{step}: the SDK closed a Submission, not the winner record"
+                )));
+            }
+            locked(&self.state).recovered[i] = true;
+            Ok(())
+        });
+        first_failure(results)?;
+
+        // 7. What is left: each solver was paid one prize, and the record's rent came back.
+        for (i, address) in solver_addresses.iter().enumerate() {
+            let fee = fees.get(i).map_or(0, |f| f.load(Ordering::SeqCst));
+            let was = before.get(i).copied().unwrap_or(0);
+            self.check_paid(i, address, mint, was, fee, 0)?;
+        }
+        let records: Vec<Address> = solver_addresses
+            .iter()
+            .map(|solver| {
+                Address::find_program_address(
+                    &[b"winner", bounty.as_ref(), solver.as_ref()],
+                    &sudoku_bounty_sdk::PROGRAM_ID,
+                )
+                .0
+            })
+            .collect();
+        let left = self.sender.accounts(&records, None).map_err(failed)?;
+        if left.iter().any(Option::is_some) {
+            return Err(failed("a winner record is still there after its close"));
+        }
+        out.field("accounts_closed", "yes");
+        out.field("prizes_paid", format!("{WINNERS}, one to each solver"));
+        out.field("winner_records_closed", "yes");
+
+        // 8. The SOL left in the solver wallets goes back to the creator.
+        self.return_sol(layout, held)
+    }
+
+    /// Step 7's close: the bounty has paid every prize; it is closed, and its accounts are gone.
+    fn close_and_check(&self, client: &SudokuBountyClient, bounty: Address) -> Result<(), Fail> {
         let status = client
             .status(&bounty)
             .map_err(|error| self.sdk("status before the close", &error))?;
@@ -626,52 +822,61 @@ impl Ctx<'_> {
                 "the bounty's accounts are still there after the close",
             ));
         }
-        for (i, address) in solver_addresses.iter().enumerate() {
-            match (&mint, self.token_program()) {
-                (Some(mint), Some(program)) => {
-                    let account = token::associated_token_account(address, mint, &program);
-                    let balance = self
-                        .sender
-                        .accounts(&[account], None)
-                        .map_err(failed)?
-                        .into_iter()
-                        .next()
-                        .flatten()
-                        .and_then(|a| token::token_balance(&a.data));
-                    if balance != Some(TOKEN_PRIZE) {
-                        return Err(failed(format!(
-                            "solver {} does not hold exactly one prize of tokens",
-                            i + 1
-                        )));
-                    }
+        Ok(())
+    }
+
+    /// Step 7's check of one solver: for a token, its token account holds one prize; for SOL, its
+    /// balance grew by one prize and `rent_back`, less `fee`.
+    fn check_paid(
+        &self,
+        i: usize,
+        address: &Address,
+        mint: Option<&Address>,
+        was: u64,
+        fee: u64,
+        rent_back: u64,
+    ) -> Result<(), Fail> {
+        match (mint, self.token_program()) {
+            (Some(mint), Some(program)) => {
+                let account = token::associated_token_account(address, mint, &program);
+                let balance = self
+                    .sender
+                    .accounts(&[account], None)
+                    .map_err(failed)?
+                    .into_iter()
+                    .next()
+                    .flatten()
+                    .and_then(|a| token::token_balance(&a.data));
+                if balance != Some(TOKEN_PRIZE) {
+                    return Err(failed(format!(
+                        "solver {} does not hold exactly one prize of tokens",
+                        i + 1
+                    )));
                 }
-                _ => {
-                    let after = self.lamports(address)?;
-                    let was = before.get(i).copied().unwrap_or(0);
-                    let fee = revealed.get(i).map_or(0, |r| r.fees);
-                    // The claim paid the prize and returned the Submission's rent, which the solver
-                    // had paid with its commit: fees are all that left. The fees are those of
-                    // every version signed, not of the one that landed: a reveal that landed with
-                    // an error, or a version signed again, paid its fee too, and each version
-                    // pays at most once, so the sum is exact when each was signed once and an
-                    // upper bound otherwise. At least, since anyone can send SOL to the wallet.
-                    let expected = was
-                        .saturating_add(SOL_PRIZE)
-                        .saturating_add(rents.submission);
-                    if after.saturating_add(fee) < expected {
-                        return Err(failed(format!(
-                            "solver {} was not paid one prize of {}",
-                            i + 1,
-                            sol(SOL_PRIZE)
-                        )));
-                    }
+            }
+            _ => {
+                let after = self.lamports(address)?;
+                // Fees are all that left. The fees are those of every version signed, not of the
+                // one that landed: a transaction that landed with an error, or a version signed
+                // again, paid its fee too, and each version pays at most once, so the sum is exact
+                // when each was signed once and an upper bound otherwise. At least, since anyone
+                // can send SOL to the wallet.
+                let expected = was.saturating_add(SOL_PRIZE).saturating_add(rent_back);
+                if after.saturating_add(fee) < expected {
+                    return Err(failed(format!(
+                        "solver {} was not paid one prize of {}",
+                        i + 1,
+                        sol(SOL_PRIZE)
+                    )));
                 }
             }
         }
-        out.field("accounts_closed", "yes");
-        out.field("prizes_paid", format!("{WINNERS}, one to each solver"));
+        Ok(())
+    }
 
-        // 8. The SOL left in the solver wallets goes back to the creator.
+    /// Step 8: the SOL left in the solver wallets goes back to the creator.
+    fn return_sol(&self, layout: &Layout, held: u64) -> Result<(), Fail> {
+        let creator = self.creator.pubkey();
         let mut keys: Vec<&Keypair> = Vec::new();
         let mut returns = Vec::new();
         for solver in &layout.solvers {
@@ -690,7 +895,8 @@ impl Ctx<'_> {
             )?;
         }
         if let Ok(end) = self.lamports(&creator) {
-            out.field("creator_spent", sol(held.saturating_sub(end)));
+            self.out
+                .field("creator_spent", sol(held.saturating_sub(end)));
         }
         Ok(())
     }
@@ -867,10 +1073,6 @@ impl Ctx<'_> {
     fn hints(&self, state: &State, layout: &Layout) -> String {
         let mut lines: Vec<String> = Vec::new();
         let url = self.endpoint.option();
-        let cap = format!(" --max-priority-fee {FEE_CAP}");
-        let store = quote(&layout.store_base.display().to_string());
-        let creator = quote(&self.creator_path.display().to_string());
-        let solution = quote(&layout.solution.display().to_string());
         // The directory is printed as `directory` already. Its path is repeated only when it holds
         // nothing a shell acts on.
         let directory = layout.dir.display().to_string();
@@ -898,92 +1100,10 @@ impl Ctx<'_> {
             lines.push(format!(
                 "# To finish the run, run what is still to do. The bounty is {bounty}."
             ));
-            let now = self.chain_now();
-            let mut may_reveal = [false; 2];
-            for (i, solver) in layout.solvers.iter().enumerate() {
-                may_reveal[i] = state.committed[i];
-                if state.committed[i] {
-                    continue;
-                }
-                let key = quote(&solver.key_path.display().to_string());
-                if state.create_unknown {
-                    // The window of the commits is not known, and may close before `status` is
-                    // read: no commit is printed that could be refused.
-                    lines.push(format!(
-                        "# {} has not committed. Read the commit deadline in status. A commit is printed only when the create is known.",
-                        solver.name
-                    ));
-                    continue;
-                }
-                match (state.commit_deadline, now) {
-                    (Some(deadline), Some(now)) if now >= deadline => lines.push(format!(
-                        "# {} cannot commit any more: commits closed at {}.",
-                        solver.name,
-                        utc(deadline)
-                    )),
-                    (deadline, _) => {
-                        if let Some(deadline) = deadline {
-                            lines.push(format!("# Commits are open until {}.", utc(deadline)));
-                        } else {
-                            lines.push(
-                                "# Commits are open only until the commit deadline: see status."
-                                    .to_owned(),
-                            );
-                        }
-                        lines.push(format!(
-                            "sudoku-bounty commit {bounty} --keypair {key} --solution {solution} --store {store}{cap}{url}"
-                        ));
-                        may_reveal[i] = true;
-                    }
-                }
-            }
-            for (i, solver) in layout.solvers.iter().enumerate() {
-                if state.revealed[i] || !may_reveal[i] {
-                    continue;
-                }
-                let key = quote(&solver.key_path.display().to_string());
-                lines.push(format!(
-                    "sudoku-bounty reveal {bounty} --keypair {key} --store {store}{cap}{url}"
-                ));
-            }
-            let unpaid: Vec<usize> = (0..2)
-                .filter(|i| state.revealed[*i] && !state.paid[*i])
-                .collect();
-            if !unpaid.is_empty() {
-                match state.reveal_deadline {
-                    Some(deadline) => lines.push(format!(
-                        "# Claims of places past the winners are open from {}.",
-                        utc(deadline)
-                    )),
-                    None => lines.push(
-                        "# Claims of places past the winners, and the close, open at the reveal deadline: see status."
-                            .to_owned(),
-                    ),
-                }
-                for i in unpaid {
-                    if let Some(solver) = layout.solvers.get(i) {
-                        let key = quote(&solver.key_path.display().to_string());
-                        lines.push(format!(
-                            "sudoku-bounty claim {bounty} --keypair {key} --store {store}{cap}{url}"
-                        ));
-                    }
-                }
-            }
-            if !state.closed {
-                match state.reveal_deadline {
-                    Some(deadline) => lines.push(format!("# The close opens at {}.", utc(deadline))),
-                    None => lines.push(
-                        "# The close opens at the reveal deadline. status shows it as reveal_deadline."
-                            .to_owned(),
-                    ),
-                }
-                lines.push(
-                    "# A reveal that leaves its claim due needs a claim once claims are open: status lists the unpaid winners."
-                        .to_owned(),
-                );
-                lines.push(format!(
-                    "sudoku-bounty close {bounty} --keypair {creator} --store {store}{cap}{url}"
-                ));
+            if self.scheme.is_some() {
+                self.proof_hints(state, layout, bounty, &mut lines);
+            } else {
+                self.commit_reveal_hints(state, layout, bounty, &mut lines);
             }
         } else {
             lines.push("# No bounty was created.".to_owned());
@@ -1014,6 +1134,193 @@ impl Ctx<'_> {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    /// The commands left of a proof-mode run: the proofs not accepted yet, the close, and the
+    /// recovery of the winner records.
+    fn proof_hints(
+        &self,
+        state: &State,
+        layout: &Layout,
+        bounty: Address,
+        lines: &mut Vec<String>,
+    ) {
+        let url = self.endpoint.option();
+        let cap = format!(" --max-priority-fee {FEE_CAP}");
+        let store = quote(&layout.store_base.display().to_string());
+        let creator = quote(&self.creator_path.display().to_string());
+        let solution = quote(&layout.solution.display().to_string());
+        let now = self.chain_now();
+        for (i, solver) in layout.solvers.iter().enumerate() {
+            if state.solved[i] {
+                continue;
+            }
+            let key = quote(&solver.key_path.display().to_string());
+            if state.create_unknown {
+                lines.push(format!(
+                    "# {} has not solved. Read the expiry in status. A solve is printed only when the create is known.",
+                    solver.name
+                ));
+                continue;
+            }
+            match (state.reveal_deadline, now) {
+                (Some(expiry), Some(now)) if now >= expiry => lines.push(format!(
+                    "# {} cannot solve any more: the bounty expired at {}.",
+                    solver.name,
+                    utc(expiry)
+                )),
+                (expiry, _) => {
+                    match expiry {
+                        Some(expiry) => lines.push(format!(
+                            "# The bounty takes proofs until {}, while a slot is free.",
+                            utc(expiry)
+                        )),
+                        None => lines.push(
+                            "# The bounty takes proofs until its expiry, while a slot is free: see status."
+                                .to_owned(),
+                        ),
+                    }
+                    lines.push(format!(
+                        "sudoku-bounty solve {bounty} --keypair {key} --solution {solution} --store {store}{cap}{url}"
+                    ));
+                }
+            }
+        }
+        if !state.closed {
+            match state.reveal_deadline {
+                Some(expiry) => lines.push(format!(
+                    "# The close is open once both prizes are paid, or from the expiry, {}.",
+                    utc(expiry)
+                )),
+                None => lines.push(
+                    "# The close is open once both prizes are paid, or from the expiry: status shows it as expiry."
+                        .to_owned(),
+                ),
+            }
+            lines.push(format!(
+                "sudoku-bounty close {bounty} --keypair {creator} --store {store}{cap}{url}"
+            ));
+        }
+        let winners: Vec<usize> = (0..2)
+            .filter(|i| !state.recovered[*i] && (state.solved[*i] || !state.closed))
+            .collect();
+        if !winners.is_empty() {
+            lines.push(
+                "# Once the bounty is closed, each winner gets the rent of its winner record back:"
+                    .to_owned(),
+            );
+            for i in winners {
+                if let Some(solver) = layout.solvers.get(i) {
+                    let key = quote(&solver.key_path.display().to_string());
+                    lines.push(format!(
+                        "sudoku-bounty recover-rent {bounty} --keypair {key} --store {store}{cap}{url}"
+                    ));
+                }
+            }
+        }
+    }
+
+    /// The commands left of a commit-reveal run: the commits, the reveals, the claims and the
+    /// close.
+    fn commit_reveal_hints(
+        &self,
+        state: &State,
+        layout: &Layout,
+        bounty: Address,
+        lines: &mut Vec<String>,
+    ) {
+        let url = self.endpoint.option();
+        let cap = format!(" --max-priority-fee {FEE_CAP}");
+        let store = quote(&layout.store_base.display().to_string());
+        let creator = quote(&self.creator_path.display().to_string());
+        let solution = quote(&layout.solution.display().to_string());
+        let now = self.chain_now();
+        let mut may_reveal = [false; 2];
+        for (i, solver) in layout.solvers.iter().enumerate() {
+            may_reveal[i] = state.committed[i];
+            if state.committed[i] {
+                continue;
+            }
+            let key = quote(&solver.key_path.display().to_string());
+            if state.create_unknown {
+                // The window of the commits is not known, and may close before `status` is
+                // read: no commit is printed that could be refused.
+                lines.push(format!(
+                    "# {} has not committed. Read the commit deadline in status. A commit is printed only when the create is known.",
+                    solver.name
+                ));
+                continue;
+            }
+            match (state.commit_deadline, now) {
+                (Some(deadline), Some(now)) if now >= deadline => lines.push(format!(
+                    "# {} cannot commit any more: commits closed at {}.",
+                    solver.name,
+                    utc(deadline)
+                )),
+                (deadline, _) => {
+                    if let Some(deadline) = deadline {
+                        lines.push(format!("# Commits are open until {}.", utc(deadline)));
+                    } else {
+                        lines.push(
+                            "# Commits are open only until the commit deadline: see status."
+                                .to_owned(),
+                        );
+                    }
+                    lines.push(format!(
+                        "sudoku-bounty commit {bounty} --keypair {key} --solution {solution} --store {store}{cap}{url}"
+                    ));
+                    may_reveal[i] = true;
+                }
+            }
+        }
+        for (i, solver) in layout.solvers.iter().enumerate() {
+            if state.revealed[i] || !may_reveal[i] {
+                continue;
+            }
+            let key = quote(&solver.key_path.display().to_string());
+            lines.push(format!(
+                "sudoku-bounty reveal {bounty} --keypair {key} --store {store}{cap}{url}"
+            ));
+        }
+        let unpaid: Vec<usize> = (0..2)
+            .filter(|i| state.revealed[*i] && !state.paid[*i])
+            .collect();
+        if !unpaid.is_empty() {
+            match state.reveal_deadline {
+                Some(deadline) => lines.push(format!(
+                    "# Claims of places past the winners are open from {}.",
+                    utc(deadline)
+                )),
+                None => lines.push(
+                    "# Claims of places past the winners, and the close, open at the reveal deadline: see status."
+                        .to_owned(),
+                ),
+            }
+            for i in unpaid {
+                if let Some(solver) = layout.solvers.get(i) {
+                    let key = quote(&solver.key_path.display().to_string());
+                    lines.push(format!(
+                        "sudoku-bounty claim {bounty} --keypair {key} --store {store}{cap}{url}"
+                    ));
+                }
+            }
+        }
+        if !state.closed {
+            match state.reveal_deadline {
+                Some(deadline) => lines.push(format!("# The close opens at {}.", utc(deadline))),
+                None => lines.push(
+                    "# The close opens at the reveal deadline. status shows it as reveal_deadline."
+                        .to_owned(),
+                ),
+            }
+            lines.push(
+                "# A reveal that leaves its claim due needs a claim once claims are open: status lists the unpaid winners."
+                    .to_owned(),
+            );
+            lines.push(format!(
+                "sudoku-bounty close {bounty} --keypair {creator} --store {store}{cap}{url}"
+            ));
+        }
     }
 }
 

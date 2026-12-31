@@ -9,6 +9,7 @@ import {
   Board,
   computeCommitment,
   hours,
+  programErrorName,
   SigningFailedError,
   TransactionFailedError,
 } from "../../src/index.ts";
@@ -119,11 +120,65 @@ const createSolArgs = (e: Env) => ({
   boxSide: 2,
   maxWinners: 2,
   mode: 0,
-  schemes: 0,
+  scheme: 0,
   prizePerWinner: 1_000_000n,
   commitDeadline: BigInt(CD),
   revealDeadline: BigInt(RD),
   cells: new Uint8Array(16),
+});
+
+describe("error names (spec 5.7)", () => {
+  const names = [
+    "UnsupportedVersion",
+    "UnsupportedMode",
+    "InvalidBoard",
+    "InvalidGivens",
+    "InvalidWinnerCount",
+    "InvalidPrize",
+    "InvalidSchedule",
+    "AmountOverflow",
+    "WrongAsset",
+    "UnsupportedTokenProgram",
+    "UnsupportedMintExtension",
+    "VaultMismatch",
+    "DepositMismatch",
+    "DestinationNotOwned",
+    "CommitClosed",
+    "RevealNotOpen",
+    "RevealClosed",
+    "ClaimNotOpen",
+    "CloseNotAllowed",
+    "CommitmentMismatch",
+    "InvalidSolution",
+    "AlreadyVerified",
+    "StaleSubmission",
+    "NotAWinner",
+    "AccountNotWritable",
+    "InvalidAccountSize",
+    "InvalidSolutionLength",
+    "NotVerified",
+    "BountyMismatch",
+    "DuplicateAccounts",
+    "MintMismatch",
+    "InvalidVault",
+    // Proof mode, 6032 to 6039.
+    "UnsupportedScheme",
+    "BountyExpired",
+    "BountyFull",
+    "AlreadyWon",
+    "InvalidProofLength",
+    "InvalidProofPoint",
+    "InvalidProof",
+    "InvalidVerifyingKey",
+  ];
+
+  it("codes 6000 to 6039 map to their names and nothing else does", () => {
+    for (const [i, name] of names.entries()) {
+      expect(programErrorName(6000 + i), String(6000 + i)).toBe(name);
+    }
+    expect(names).toHaveLength(40);
+    for (const code of [0, 5999, 6040, 7000]) expect(programErrorName(code)).toBeNull();
+  });
 });
 
 describe("creation", () => {
@@ -132,8 +187,11 @@ describe("creation", () => {
     number,
     (a: ReturnType<typeof createSolArgs>) => Partial<ReturnType<typeof createSolArgs>>,
   ][] = [
-    ["UnsupportedMode", 6001, () => ({ mode: 1 })],
-    ["UnsupportedMode", 6001, () => ({ schemes: 1 })],
+    // Spec 5.3 and 15.10: mode 1 with scheme 0 fails on the scheme in the default build; an
+    // unknown mode is 2.
+    ["UnsupportedScheme", 6032, () => ({ mode: 1 })],
+    ["UnsupportedMode", 6001, () => ({ mode: 2 })],
+    ["UnsupportedMode", 6001, () => ({ scheme: 1 })],
     ["InvalidBoard", 6002, () => ({ boxSide: 5, cells: new Uint8Array(16) })],
     ["InvalidBoard", 6002, () => ({ cells: new Uint8Array(15) })],
     ["InvalidBoard", 6002, () => ({ boxSide: 3, cells: new Uint8Array(16) })],
@@ -409,32 +467,40 @@ describe("commit, reveal, claim, close", () => {
     expect(e.world.exists(victim)).toBe(true);
   });
 
-  it("every instruction on a Bounty in mode 1 fails with UnsupportedMode (6001)", async () => {
+  it("commit, reveal and claim fail with UnsupportedMode (6001) on a Bounty in mode 1 and on one in mode 2", async () => {
     const e = await env();
     await e.sdk(0).commit({ bounty: e.bounty, solution: A });
     await e.sdk(1).commit({ bounty: e.bounty, solution: A });
     e.world.setUnix(BigInt(CD + 60));
     await e.sdk(0).reveal({ bounty: e.bounty, claim: false });
     const data = new Uint8Array(e.world.dataOf(e.bounty));
-    data[9] = 1;
-    e.world.setRaw(e.bounty, (await import("../support/svm/world.ts")).PROGRAM_ID, data);
+    const { PROGRAM_ID } = await import("../support/svm/world.ts");
     const s0 = [e.solvers[0] as never];
-    await expectProgramError(
-      e.world,
-      s0,
-      [await commitIx(e, 0, new Uint8Array(32))],
-      "UnsupportedMode",
-      6001,
-    );
-    await expectProgramError(
-      e.world,
-      [e.solvers[1] as never],
-      [await revealIx(e, 1, A)],
-      "UnsupportedMode",
-      6001,
-    );
-    await expectProgramError(e.world, s0, [await claimSolIx(e, 0)], "UnsupportedMode", 6001);
+    // Mode 1 is a known mode that these instructions do not serve; mode 2 is unknown.
+    for (const mode of [1, 2]) {
+      data[9] = mode;
+      e.world.setRaw(e.bounty, PROGRAM_ID, data);
+      await expectProgramError(
+        e.world,
+        s0,
+        [await commitIx(e, 0, new Uint8Array(32))],
+        "UnsupportedMode",
+        6001,
+      );
+      await expectProgramError(
+        e.world,
+        [e.solvers[1] as never],
+        [await revealIx(e, 1, A)],
+        "UnsupportedMode",
+        6001,
+      );
+      await expectProgramError(e.world, s0, [await claimSolIx(e, 0)], "UnsupportedMode", 6001);
+    }
+    // close_bounty serves mode 1 (spec 15.10), so the closing instruction is tried on the
+    // unknown mode only.
     e.world.setUnix(BigInt(RD));
+    data[9] = 2;
+    e.world.setRaw(e.bounty, PROGRAM_ID, data);
     await expectProgramError(e.world, [e.creator], [closeSolIx(e)], "UnsupportedMode", 6001);
     // The last case of close_submission reads the winners list: a verified submission, not in it.
     const { getCloseSubmissionInstruction } = await import("../support/svm/forced.ts");

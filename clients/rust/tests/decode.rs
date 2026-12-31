@@ -9,7 +9,8 @@
 mod support;
 
 use sudoku_bounty_client::accounts::{
-    Bounty, Submission, BOUNTY_DISCRIMINATOR, SUBMISSION_DISCRIMINATOR,
+    Bounty, Submission, WinnerRecord, BOUNTY_DISCRIMINATOR, SUBMISSION_DISCRIMINATOR,
+    WINNER_RECORD_DISCRIMINATOR,
 };
 use support::*;
 
@@ -29,7 +30,7 @@ const BOUNTY_FIELDS: [(&str, usize, usize); 23] = [
     ("claimed", 7, 1),
     ("refunded", 8, 1),
     ("mode", 9, 1),
-    ("schemes", 10, 2),
+    ("scheme", 10, 2),
     ("creator", 12, 32),
     ("mint", 44, 32),
     ("vault", 76, 32),
@@ -57,7 +58,7 @@ fn bounty_bytes() -> Vec<u8> {
     d[7] = 0x77; // claimed
     d[8] = 0x88; // refunded
     d[9] = 0x99; // mode
-    d[10..12].copy_from_slice(&[0xAB, 0xCD]); // schemes = 0xCDAB
+    d[10..12].copy_from_slice(&[0xAB, 0xCD]); // scheme = 0xCDAB
     d[12..44].copy_from_slice(distinct(1).as_ref());
     d[44..76].copy_from_slice(distinct(2).as_ref());
     d[76..108].copy_from_slice(distinct(3).as_ref());
@@ -95,7 +96,7 @@ fn bounty_field(b: &Bounty, name: &str) -> Vec<u8> {
         "claimed" => vec![b.claimed],
         "refunded" => vec![b.refunded],
         "mode" => vec![b.mode],
-        "schemes" => b.schemes.to_le_bytes().to_vec(),
+        "scheme" => b.scheme.to_le_bytes().to_vec(),
         "creator" => b.creator.to_bytes().to_vec(),
         "mint" => b.mint.to_bytes().to_vec(),
         "vault" => b.vault.to_bytes().to_vec(),
@@ -136,7 +137,7 @@ fn every_bounty_field_decodes_to_the_value_at_its_offset() {
     assert_eq!(b.claimed, 0x77);
     assert_eq!(b.refunded, 0x88);
     assert_eq!(b.mode, 0x99);
-    assert_eq!(b.schemes, 0xCDAB);
+    assert_eq!(b.scheme, 0xCDAB);
     assert_eq!(b.creator, distinct(1));
     assert_eq!(b.mint, distinct(2));
     assert_eq!(b.vault, distinct(3));
@@ -177,7 +178,7 @@ fn bounty_values_of_distinct_fields_are_distinct() {
         u64::from(b.claimed),
         u64::from(b.refunded),
         u64::from(b.mode),
-        u64::from(b.schemes),
+        u64::from(b.scheme),
         b.id,
         b.prize_per_winner,
         b.created_slot,
@@ -447,4 +448,106 @@ fn try_from_account_info_gives_from_bytes_without_owner_or_discriminator_checks(
         Bounty::try_from(&info).unwrap_err().kind(),
         std::io::ErrorKind::InvalidData
     );
+}
+
+// ---------------------------------------------------------------------------
+// WinnerRecord: the table of spec 15.10
+// ---------------------------------------------------------------------------
+
+const WINNER_RECORD_LEN: usize = 75;
+
+const WINNER_FIELDS: [(&str, usize, usize); 7] = [
+    ("discriminator", 0, 1),
+    ("version", 1, 1),
+    ("bump", 2, 1),
+    ("bounty", 3, 32),
+    ("solver", 35, 32),
+    ("bounty_created_slot", 67, 8),
+    ("end", 75, 0),
+];
+
+fn winner_bytes() -> Vec<u8> {
+    let mut d = vec![0u8; WINNER_RECORD_LEN];
+    d[0] = 3;
+    d[1] = 0x13; // version
+    d[2] = 0x24; // bump
+    d[3..35].copy_from_slice(distinct(6).as_ref());
+    d[35..67].copy_from_slice(distinct(7).as_ref());
+    d[67..75].copy_from_slice(&[0xA1, 0xB2, 0xC3, 0xD4, 0xE5, 0xF6, 0x07, 0x18]);
+    d
+}
+
+fn winner_field(w: &WinnerRecord, name: &str) -> Vec<u8> {
+    match name {
+        "discriminator" => vec![w.discriminator],
+        "version" => vec![w.version],
+        "bump" => vec![w.bump],
+        "bounty" => w.bounty.to_bytes().to_vec(),
+        "solver" => w.solver.to_bytes().to_vec(),
+        "bounty_created_slot" => w.bounty_created_slot.to_le_bytes().to_vec(),
+        other => panic!("no field {other}"),
+    }
+}
+
+#[test]
+fn winner_record_layout_adds_up_to_75_bytes() {
+    let mut offset = 0;
+    for (name, start, size) in WINNER_FIELDS {
+        assert_eq!(start, offset, "{name}");
+        offset += size;
+    }
+    assert_eq!(offset, 75);
+    assert_eq!(WinnerRecord::LEN, 75);
+    assert_eq!(WINNER_RECORD_DISCRIMINATOR, 3);
+}
+
+#[test]
+fn every_winner_record_field_decodes_to_the_value_at_its_offset() {
+    let bytes = winner_bytes();
+    let w = WinnerRecord::from_bytes(&bytes).unwrap();
+    assert_eq!(w.discriminator, 3);
+    assert_eq!(w.version, 0x13);
+    assert_eq!(w.bump, 0x24);
+    assert_eq!(w.bounty, distinct(6));
+    assert_eq!(w.solver, distinct(7));
+    assert_eq!(w.bounty_created_slot, 0x1807_F6E5_D4C3_B2A1);
+    for (name, start, size) in WINNER_FIELDS {
+        if name == "end" {
+            continue;
+        }
+        assert_eq!(
+            winner_field(&w, name),
+            bytes[start..start + size].to_vec(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn reserializing_a_winner_record_gives_the_same_bytes() {
+    let bytes = winner_bytes();
+    let w = WinnerRecord::from_bytes(&bytes).unwrap();
+    assert_eq!(borsh::to_vec(&w).unwrap(), bytes);
+}
+
+#[test]
+fn winner_record_data_one_byte_short_is_refused() {
+    let bytes = winner_bytes();
+    for short in [&bytes[..WINNER_RECORD_LEN - 1], &[][..]] {
+        let e = WinnerRecord::from_bytes(short).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidData);
+    }
+}
+
+#[test]
+fn winner_record_data_one_byte_long_decodes_and_a_wrong_discriminator_is_not_refused() {
+    let mut long = winner_bytes();
+    long.push(0xEE);
+    assert_eq!(
+        WinnerRecord::from_bytes(&long).unwrap(),
+        WinnerRecord::from_bytes(&winner_bytes()).unwrap()
+    );
+    let mut bytes = winner_bytes();
+    bytes[0] = 2;
+    assert_eq!(WinnerRecord::from_bytes(&bytes).unwrap().discriminator, 2);
 }

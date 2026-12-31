@@ -13,6 +13,11 @@ const MIN_REVEAL_WINDOW: i64 = 3_600;
 const MAX_SCHEDULE: i64 = 365 * 86_400;
 /// The smallest `commit_for` the SDK accepts: `MIN_COMMIT_WINDOW` plus 30 seconds to land.
 pub(crate) const MIN_COMMIT_FOR: i64 = MIN_COMMIT_WINDOW + 30;
+/// A proof-mode bounty's expiry is at least this far after creation (spec 15.10).
+pub(crate) const MIN_PROOF_WINDOW: i64 = 3_600;
+/// The smallest `expires_in` the SDK accepts: `MIN_PROOF_WINDOW` plus 30 seconds to land (spec
+/// 7.5).
+pub(crate) const MIN_EXPIRES_IN: i64 = MIN_PROOF_WINDOW + 30;
 
 fn invalid(message: impl Into<String>) -> Error {
     Error::InvalidSchedule(message.into())
@@ -52,9 +57,24 @@ impl Schedule {
     /// # Errors
     ///
     /// [`Error::InvalidSchedule`](crate::Error::InvalidSchedule) when they break a limit of
-    /// spec 5.2 or 7.2.
+    /// spec 5.2, 7.2, 7.5 or 15.10. Whether the scheme is known and fits the board is checked
+    /// with the board, by `create_bounty`.
     pub fn resolve(&self, now: i64) -> Result<Deadlines> {
         let (commit_deadline, reveal_deadline) = match *self {
+            Self::ProofRelative { expires_in, .. } => {
+                let expires_in = whole_seconds("expires_in", expires_in)?;
+                if expires_in < MIN_EXPIRES_IN {
+                    return Err(invalid(format!(
+                        "expires_in must be at least {MIN_EXPIRES_IN} seconds: \
+                         {MIN_PROOF_WINDOW} for the program plus 30 to land."
+                    )));
+                }
+                let expiry = now
+                    .checked_add(expires_in)
+                    .ok_or_else(|| invalid("the schedule reaches past the end of time."))?;
+                return proof_deadlines(now, expiry);
+            }
+            Self::ProofAbsolute { expires_at, .. } => return proof_deadlines(now, expires_at),
             Self::Relative {
                 commit_for,
                 reveal_for,
@@ -109,4 +129,25 @@ impl Schedule {
             reveal_deadline,
         })
     }
+}
+
+/// The deadlines of a proof-mode bounty that expires at `expiry`: `commit_deadline` and
+/// `reveal_opens` are 0, and `reveal_deadline` is the expiry (spec 15.10).
+fn proof_deadlines(now: i64, expiry: i64) -> Result<Deadlines> {
+    if expiry < now.saturating_add(MIN_PROOF_WINDOW) {
+        return Err(invalid(format!(
+            "the expiry must be at least {MIN_PROOF_WINDOW} seconds (1 hour) after the chain's \
+             clock ({now})."
+        )));
+    }
+    if expiry > now.saturating_add(MAX_SCHEDULE) {
+        return Err(invalid(
+            "the expiry must be at most 365 days after the chain's clock.",
+        ));
+    }
+    Ok(Deadlines {
+        commit_deadline: 0,
+        reveal_opens: 0,
+        reveal_deadline: expiry,
+    })
 }

@@ -1,7 +1,7 @@
 /**
- * The creator's choice of proof scheme (spec 8, "Proof-mode preview in phase 1"; 15.2): the form
+ * The creator's choice of proof scheme (spec 8 "Proof mode", "Creating"; 15.2): the form
  * shows the admission mode switch and the choice of one scheme, as radio buttons grouped by proof
- * system, and sends exactly one scheme id.
+ * system, and sends exactly one scheme id, as `scheme`.
  */
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -36,7 +36,7 @@ vi.mock("../../src/features/wallet/signer.ts", () => ({
 const { CreateForm } = await import("../../src/features/bounty/CreateForm.tsx");
 
 let sim: Sim;
-const inputs: Array<{ mode?: string; schemes?: readonly number[] }> = [];
+const inputs: Array<{ mode?: string; scheme?: number }> = [];
 beforeEach(async () => {
   sim = await boot();
   const gw = sim.gw;
@@ -44,7 +44,7 @@ beforeEach(async () => {
   hold.gateway = new Proxy(gw, {
     get(target, prop, receiver) {
       if (prop === "createBounty")
-        return (input: { mode?: string; schemes?: readonly number[] }, ...rest: unknown[]) => {
+        return (input: { mode?: string; scheme?: number }, ...rest: unknown[]) => {
           inputs.push(input);
           return (target.createBounty as (...a: unknown[]) => unknown)(input, ...rest);
         };
@@ -104,7 +104,7 @@ describe("the form in proof mode", () => {
   it("choosing another scheme leaves exactly that one chosen", async () => {
     render(<CreateForm boxSide={2} cells={CELLS} />);
     await toProofMode();
-    for (const key of ["plonk-circom", "stark-plonky3", "groth16-gnark"]) {
+    for (const key of ["plonk-gnark", "stark-plonky3", "groth16-gnark", "groth16-circom"]) {
       const radio = document.querySelector<HTMLInputElement>(`[data-scheme="${key}"] input`);
       await act(async () => {
         fireEvent.click(radio as HTMLInputElement);
@@ -124,13 +124,31 @@ describe("the form in proof mode", () => {
     expect(text()).not.toMatch(/\bTick\b/);
   });
 
-  it("sends exactly the one scheme id that is chosen, as a list of one", async () => {
+  it("a commit-reveal create sends no scheme", async () => {
+    render(<CreateForm boxSide={2} cells={CELLS} />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Create bounty/ }));
+    });
+    await waitFor(() => expect(hold.navigate).toHaveBeenCalledTimes(1), { timeout: 8_000 });
+    expect(inputs[0]?.mode ?? "commit-reveal").toBe("commit-reveal");
+    expect(inputs[0]?.scheme ?? 0).toBe(0);
+  });
+
+  it("in proof mode asks for one expiry in place of the two deadlines", async () => {
+    render(<CreateForm boxSide={2} cells={CELLS} />);
+    expect(text()).toMatch(/reveal/i);
+    await toProofMode();
+    expect(text()).toMatch(/expir/i);
+    expect(text()).not.toMatch(/commit window|commit deadline/i);
+  });
+
+  it("sends exactly the one scheme id that is chosen, as a number", async () => {
     render(<CreateForm boxSide={2} cells={CELLS} />);
     await toProofMode();
     await act(async () => {
       fireEvent.click(
         document.querySelector<HTMLInputElement>(
-          '[data-scheme="plonk-circom"] input',
+          '[data-scheme="plonk-gnark"] input',
         ) as HTMLInputElement,
       );
     });
@@ -140,16 +158,17 @@ describe("the form in proof mode", () => {
     await waitFor(() => expect(hold.navigate).toHaveBeenCalledTimes(1), { timeout: 8_000 });
     expect(inputs).toHaveLength(1);
     expect(inputs[0]?.mode).toBe("proof");
-    expect(inputs[0]?.schemes).toEqual([4]);
+    expect(inputs[0]?.scheme).toBe(65_002);
+    expect("schemes" in (inputs[0] ?? {})).toBe(false);
   });
 
-  it("sends the default scheme, alone, when the creator chooses nothing else", async () => {
+  it("sends the default scheme, arkworks (1), when the creator chooses nothing else", async () => {
     render(<CreateForm boxSide={2} cells={CELLS} />);
     await toProofMode();
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: /Create bounty/ }));
     });
     await waitFor(() => expect(hold.navigate).toHaveBeenCalledTimes(1), { timeout: 8_000 });
-    expect(inputs[0]?.schemes).toEqual([0]);
+    expect(inputs[0]?.scheme).toBe(1);
   });
 });

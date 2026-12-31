@@ -12,5 +12,8 @@ pub const REVEAL_GAP: i64 = 60;
 /// Reveals stay open at least this long: one hour.
 pub const MIN_REVEAL_WINDOW: i64 = 3_600;
 
+/// In proof mode, `reveal_deadline` is at least this far after creation: one hour.
+pub const MIN_PROOF_WINDOW: i64 = 3_600;
+
 /// `reveal_deadline` is at most this far after creation: 365 days.
 pub const MAX_SCHEDULE: i64 = 31_536_000;

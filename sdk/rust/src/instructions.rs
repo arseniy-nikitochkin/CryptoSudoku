@@ -6,12 +6,15 @@ use solana_address::Address;
 use solana_instruction::Instruction;
 use sudoku_bounty_client::instructions::CommitInstructionArgs;
 use sudoku_bounty_client::instructions::{
-    ClaimSol, ClaimToken, CloseBountySol, CloseBountyToken, CloseSubmission, Commit,
-    CreateBountySol, CreateBountySolInstructionArgs, CreateBountyToken,
-    CreateBountyTokenInstructionArgs, Reveal, RevealInstructionArgs,
+    ClaimSol, ClaimToken, CloseBountySol, CloseBountyToken, CloseSubmission, CloseWinnerRecord,
+    Commit, CreateBountySol, CreateBountySolInstructionArgs, CreateBountyToken,
+    CreateBountyTokenInstructionArgs, Reveal, RevealInstructionArgs, SubmitProofSol,
+    SubmitProofSolInstructionArgs, SubmitProofToken, SubmitProofTokenInstructionArgs,
 };
 
-use crate::accounts::{derive_bounty, derive_submission, token_program_of, MODE_COMMIT_REVEAL};
+use crate::accounts::{
+    derive_bounty, derive_submission, derive_winner_record, mode_byte, token_program_of,
+};
 use crate::admission::{refundable, unpaid_winners};
 use crate::assets::{
     assert_accepted, assert_can_receive, associated_for, interpret_token_account, read_mint,
@@ -25,10 +28,12 @@ use crate::landing::Prepared;
 use crate::mints::TokenKind;
 use crate::prize::check_winners;
 use crate::programs::{create_associated_token_idempotent, ASSOCIATED_TOKEN, SYSTEM};
+use crate::provers::check_scheme;
 use crate::retry::Call;
 use crate::transport::Commitment;
 use crate::types::{
     AssetDescription, AssetKind, BountyAccount, CreateBounty, Deadlines, Prize, SubmissionAccount,
+    WinnerRecordAccount,
 };
 
 fn invalid_input(field: &'static str, message: &str) -> Error {
@@ -62,10 +67,14 @@ pub(crate) fn random_id() -> Result<u64> {
     Ok(u64::from_le_bytes(bytes))
 }
 
-/// The prize per winner of a create, checked.
+/// The prize per winner of a create, checked. A proof-mode schedule's scheme must be in the table
+/// for the board size (spec 7.5).
 pub(crate) fn validate_create(input: &CreateBounty) -> Result<(Option<Address>, u64)> {
     input.board.check_givens()?;
     check_winners(input.winners)?;
+    if let Some(scheme) = input.schedule.scheme() {
+        check_scheme(scheme, input.board.box_side())?;
+    }
     let (mint, per_winner) = match input.prize {
         Prize::Sol { per_winner } => (None, per_winner),
         Prize::Token { mint, per_winner } => (Some(mint), per_winner),
@@ -106,8 +115,11 @@ pub(crate) fn build_create(
     let board = &input.board;
     let givens = board.cells().iter().filter(|c| **c != 0).count();
     let (box_side, max_winners, prize_per_winner) = (board.box_side(), input.winners, per_winner);
-    // Commit-reveal, with no proof scheme (spec 5.3).
-    let (mode, schemes) = (MODE_COMMIT_REVEAL, 0u16);
+    // The form of the schedule decides the mode; commit-reveal has no scheme (spec 5.3, 15.10).
+    let (mode, scheme) = (
+        mode_byte(input.schedule.mode()),
+        input.schedule.scheme().unwrap_or(0),
+    );
     let cells = board.cells().to_vec();
     let Some(mint) = mint else {
         let instruction = CreateBountySol {
@@ -120,7 +132,7 @@ pub(crate) fn build_create(
             box_side,
             max_winners,
             mode,
-            schemes,
+            scheme,
             prize_per_winner,
             commit_deadline: deadlines.commit_deadline,
             reveal_deadline: deadlines.reveal_deadline,
@@ -202,7 +214,7 @@ pub(crate) fn build_create(
         box_side,
         max_winners,
         mode,
-        schemes,
+        scheme,
         prize_per_winner,
         commit_deadline: deadlines.commit_deadline,
         reveal_deadline: deadlines.reveal_deadline,
@@ -256,30 +268,32 @@ pub(crate) struct ClaimPart {
     work: Work,
 }
 
-/// Builds the instructions that pay the solver of `submission` their prize: for a token bounty the
-/// solver's associated token account, created idempotently by `payer` when missing. A claim never
-/// pays another account. For a token bounty it reads the vault, the destination and the mint in
-/// one request and refuses, before anything is signed, a claim that would fail: a frozen vault, or
-/// a destination that is frozen, requires memos, holds another mint or has another owner.
-pub(crate) fn build_claim_part(
+/// The solver's token account that a payout from a bounty's vault goes to, and what it takes.
+struct Payout {
+    mint: Address,
+    vault: Address,
+    token_program: Address,
+    /// The solver's associated token account.
+    destination: Address,
+    /// Its bump.
+    bump: u8,
+    variant: TokenVariant,
+    /// Its creation by the payer, idempotent, when it is missing.
+    create: Option<Instruction>,
+}
+
+/// Reads the vault, the solver's associated token account and the mint in one request, and
+/// refuses, before anything is signed, a payout that would fail: a frozen vault, or a destination
+/// that is frozen, requires memos, holds another mint or has another owner. A missing destination
+/// is created by `payer`. `None` for SOL.
+fn token_payout(
     call: &Call,
     bounty: &BountyAccount,
-    submission: &SubmissionAccount,
-    solver_signs: bool,
+    solver: &Address,
     payer: &Address,
-) -> Result<ClaimPart> {
-    let solver = (submission.solver, solver_signs);
+) -> Result<Option<Payout>> {
     let Some(token_program) = token_program_of(bounty.asset) else {
-        let instruction = ClaimSol {
-            solver,
-            bounty: bounty.address,
-            submission: submission.address,
-        }
-        .instruction();
-        return Ok(ClaimPart {
-            instructions: vec![instruction],
-            work: work(vec![Part::ClaimSol]),
-        });
+        return Ok(None);
     };
     let (Some(mint), Some(vault), Some(kind)) =
         (bounty.mint, bounty.vault, token_kind(bounty.asset))
@@ -289,8 +303,7 @@ pub(crate) fn build_claim_part(
             "a token bounty without a mint or a vault",
         ));
     };
-    let (destination, bump) =
-        crate::programs::associated_token(&submission.solver, &mint, &token_program);
+    let (destination, bump) = crate::programs::associated_token(solver, &mint, &token_program);
     let read = call.accounts(&[vault, destination, mint], Commitment::Confirmed, None)?;
     let [vault_snapshot, destination_snapshot, mint_snapshot] = read.value.as_slice() else {
         return Err(invalid_input(
@@ -325,38 +338,152 @@ pub(crate) fn build_claim_part(
         kind,
         TokenAccountRole::Destination,
     )?;
+    let create = match existing {
+        None => Some(create_associated_token_idempotent(
+            payer,
+            &destination,
+            solver,
+            &mint,
+            &token_program,
+        )),
+        Some(account) => {
+            assert_can_receive(&destination, &account, &mint, solver)?;
+            None
+        }
+    };
+    Ok(Some(Payout {
+        mint,
+        vault,
+        token_program,
+        destination,
+        bump,
+        variant,
+        create,
+    }))
+}
+
+/// Builds the instructions that pay the solver of `submission` their prize: for a token bounty the
+/// solver's associated token account, created idempotently by `payer` when missing. A claim never
+/// pays another account. For a token bounty it reads the vault, the destination and the mint in
+/// one request and refuses, before anything is signed, a claim that would fail: a frozen vault, or
+/// a destination that is frozen, requires memos, holds another mint or has another owner.
+pub(crate) fn build_claim_part(
+    call: &Call,
+    bounty: &BountyAccount,
+    submission: &SubmissionAccount,
+    solver_signs: bool,
+    payer: &Address,
+) -> Result<ClaimPart> {
+    let solver = (submission.solver, solver_signs);
+    let Some(payout) = token_payout(call, bounty, &submission.solver, payer)? else {
+        let instruction = ClaimSol {
+            solver,
+            bounty: bounty.address,
+            submission: submission.address,
+        }
+        .instruction();
+        return Ok(ClaimPart {
+            instructions: vec![instruction],
+            work: work(vec![Part::ClaimSol]),
+        });
+    };
     let mut instructions = Vec::new();
-    let mut work = work(vec![Part::ClaimToken(variant)]);
+    let mut work = work(vec![Part::ClaimToken(payout.variant)]);
     // A claim sent by someone else makes the program search the destination's address; the
     // creation of the account searches it in the Associated Token Account program.
-    work.search_bumps = vec![bump];
-    match existing {
-        None => {
-            instructions.push(create_associated_token_idempotent(
-                payer,
-                &destination,
-                &submission.solver,
-                &mint,
-                &token_program,
-            ));
-            work.associated_bumps = vec![bump];
-            work.created = vec![variant];
-        }
-        Some(account) => assert_can_receive(&destination, &account, &mint, &submission.solver)?,
+    work.search_bumps = vec![payout.bump];
+    if let Some(create) = payout.create {
+        instructions.push(create);
+        work.associated_bumps = vec![payout.bump];
+        work.created = vec![payout.variant];
     }
     instructions.push(
         ClaimToken {
             solver,
             bounty: bounty.address,
             submission: submission.address,
-            mint,
-            vault,
-            solver_token_account: destination,
-            token_program,
+            mint: payout.mint,
+            vault: payout.vault,
+            solver_token_account: payout.destination,
+            token_program: payout.token_program,
         }
         .instruction(),
     );
     Ok(ClaimPart { instructions, work })
+}
+
+/// Checks, for a token bounty, that the solver's token account can take a prize, as a claim does:
+/// what `solve` refuses before it proves.
+pub(crate) fn check_payout(
+    call: &Call,
+    bounty: &BountyAccount,
+    solver: &Address,
+    payer: &Address,
+) -> Result<()> {
+    token_payout(call, bounty, solver, payer).map(|_| ())
+}
+
+/// Builds `submit_proof_sol` or `submit_proof_token`: for a token bounty with the creation of the
+/// solver's associated token account by `payer` when it is missing, after the checks of a claim.
+pub(crate) fn build_submit_proof(
+    call: &Call,
+    bounty: &BountyAccount,
+    solver: &Address,
+    payer: &Address,
+    proof: &[u8],
+) -> Result<Prepared> {
+    let (winner_record, record_bump) = derive_winner_record(&bounty.address, solver);
+    let box_side = bounty.board.box_side();
+    let Some(payout) = token_payout(call, bounty, solver, payer)? else {
+        let instruction = SubmitProofSol {
+            solver: *solver,
+            bounty: bounty.address,
+            winner_record,
+            system_program: SYSTEM,
+        }
+        .instruction(SubmitProofSolInstructionArgs {
+            proof: proof.to_vec(),
+        });
+        let mut work = work(vec![Part::SubmitProofSol { box_side }]);
+        work.search_bumps = vec![record_bump];
+        return Ok(Prepared {
+            instructions: vec![instruction],
+            compute_units: compute_unit_limit(&work),
+        });
+    };
+    let mut instructions = Vec::new();
+    let mut work = work(vec![Part::SubmitProofToken {
+        box_side,
+        token: payout.variant,
+    }]);
+    // The program searches the record's address. The solver signs, so it does not search the
+    // destination's; the creation of the account searches it in the Associated Token Account
+    // program.
+    work.search_bumps = vec![record_bump];
+    if let Some(create) = payout.create {
+        instructions.push(create);
+        work.associated_bumps = vec![payout.bump];
+        work.created = vec![payout.variant];
+    }
+    instructions.push(
+        SubmitProofToken {
+            solver: *solver,
+            bounty: bounty.address,
+            winner_record,
+            mint: payout.mint,
+            vault: payout.vault,
+            solver_token_account: payout.destination,
+            token_program: payout.token_program,
+            system_program: SYSTEM,
+        }
+        .instruction(SubmitProofTokenInstructionArgs {
+            proof: proof.to_vec(),
+        }),
+    );
+    Ok(Prepared {
+        instructions,
+        compute_units: compute_unit_limit(&work),
+    })
 }
 
 /// Builds `reveal`, with the claim of the same solver when one is given.
@@ -522,6 +649,24 @@ pub(crate) fn build_close_submission(solver: &Address, submission: &SubmissionAc
     Prepared {
         instructions: vec![instruction],
         compute_units: compute_unit_limit(&work(vec![Part::CloseSubmission])),
+    }
+}
+
+/// Builds `close_winner_record`; the bounty is the address stored in the record, which may hold no
+/// account.
+pub(crate) fn build_close_winner_record(
+    solver: &Address,
+    record: &WinnerRecordAccount,
+) -> Prepared {
+    let instruction = CloseWinnerRecord {
+        solver: *solver,
+        winner_record: record.address,
+        bounty: record.bounty,
+    }
+    .instruction();
+    Prepared {
+        instructions: vec![instruction],
+        compute_units: compute_unit_limit(&work(vec![Part::CloseWinnerRecord])),
     }
 }
 

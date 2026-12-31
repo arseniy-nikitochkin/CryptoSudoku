@@ -213,14 +213,34 @@ fn an_account_the_sdk_cannot_read_is_named_in_the_error() {
         b.to_bytes(),
         AccountReason::UnsupportedVersion(2),
     ));
+    // Mode 1 is proof mode, which the SDK reads (spec 7.2 "Mode-aware"); the modes that no one
+    // knows are 2 and above.
     let mut b = good.clone();
     b.id = 25;
-    b.mode = 1;
+    b.mode = 3;
     cases.push((
-        "admission mode 1",
+        "admission mode 3",
         25,
         b.to_bytes(),
-        AccountReason::UnsupportedMode(1),
+        AccountReason::UnsupportedMode(3),
+    ));
+    let mut b = good.clone();
+    b.id = 28;
+    b.mode = 255;
+    cases.push((
+        "admission mode 255",
+        28,
+        b.to_bytes(),
+        AccountReason::UnsupportedMode(255),
+    ));
+    let mut b = good.clone();
+    b.id = 27;
+    b.mode = 2;
+    cases.push((
+        "admission mode 2",
+        27,
+        b.to_bytes(),
+        AccountReason::UnsupportedMode(2),
     ));
     let mut b = good.clone();
     b.id = 26;
@@ -254,9 +274,46 @@ fn an_account_the_sdk_cannot_read_is_named_in_the_error() {
 
 #[test]
 fn a_bounty_of_another_mode_is_refused_by_every_action() {
+    for mode in [2u8, 3, 255] {
+        a_bounty_of_mode_is_refused_by_every_action(mode);
+    }
+}
+
+#[test]
+fn a_proof_mode_bounty_is_read_and_refused_by_commit_reveal_and_claim() {
+    // A mode the SDK knows, with the scheme the program always writes with it (spec 15.10): the
+    // status reads it, and the three actions of the other mode refuse it before anything is sent.
     let s = Scene::new(Asset::Sol);
     let creator = s.creator.address;
-    let bounty = forge(&s, &creator, 1, |b| b.mode = 1);
+    let bounty = forge(&s, &creator, 1, |b| {
+        b.mode = 1;
+        b.scheme = 1;
+        b.commit_deadline = 0;
+    });
+    let status = s.client.status(&bounty).unwrap();
+    assert_eq!(status.account.mode, AdmissionMode::Proof);
+    assert_eq!(status.account.scheme, Some(1));
+    let a = s.solver("a");
+    let sent = s.sent();
+    for (what, result) in [
+        ("commit", a.client.commit(&bounty, &solution(2)).map(|_| ())),
+        ("reveal", a.client.reveal(&bounty).map(|_| ())),
+        ("claim", a.client.claim(&bounty).map(|_| ())),
+    ] {
+        match err_of(result) {
+            Error::InvalidAccount(e) => {
+                assert_eq!(e.reason, AccountReason::UnsupportedMode(1), "{what}")
+            }
+            other => panic!("{what}: expected InvalidAccount(UnsupportedMode(1)), got {other:?}"),
+        }
+    }
+    assert_eq!(s.sent(), sent);
+}
+
+fn a_bounty_of_mode_is_refused_by_every_action(mode: u8) {
+    let s = Scene::new(Asset::Sol);
+    let creator = s.creator.address;
+    let bounty = forge(&s, &creator, 1, |b| b.mode = mode);
     let a = s.solver("a");
     // A Submission exists, so the mode is the only thing wrong.
     let view = s.w.bounty_view(&bounty);
@@ -278,9 +335,11 @@ fn a_bounty_of_another_mode_is_refused_by_every_action() {
     ] {
         match err_of(result) {
             Error::InvalidAccount(e) => {
-                assert_eq!(e.reason, AccountReason::UnsupportedMode(1), "{what}")
+                assert_eq!(e.reason, AccountReason::UnsupportedMode(mode), "{what}")
             }
-            other => panic!("{what}: expected InvalidAccount(UnsupportedMode(1)), got {other:?}"),
+            other => {
+                panic!("{what}: expected InvalidAccount(UnsupportedMode({mode})), got {other:?}")
+            }
         }
     }
     assert_eq!(s.sent(), sent);
@@ -614,8 +673,10 @@ fn a_listing_leaves_out_what_the_sdk_cannot_handle() {
     let sh = shelf();
     let s = &sh.s;
     let c = s.creator.address;
-    // Another mode, another version, another asset, another type, other sizes, another owner.
-    forge(s, &c, 90, |b| b.mode = 1);
+    // Modes nobody knows, another version, another asset, another type, other sizes, another owner.
+    forge(s, &c, 90, |b| b.mode = 2);
+    forge(s, &c, 98, |b| b.mode = 3);
+    forge(s, &c, 99, |b| b.mode = 255);
     forge(s, &c, 91, |b| b.version = 2);
     forge(s, &c, 92, |b| b.asset = 9);
     let good = BountySpec::sol(c, 93, 2, givens(2));

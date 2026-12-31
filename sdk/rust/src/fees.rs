@@ -18,6 +18,12 @@
 //! - `claim_*` is the last of 32 sent by someone else, `commit` is the first with lamports below
 //!   the rent at the Submission's address, and `close_bounty_token` is always the refund, sweep
 //!   and close row, because anyone can put tokens into the vault after the read.
+//! - `submit_proof_*` is the proof-mode table, a new winner record at bump 255. Lamports sent to
+//!   the record's address below the rent add 2,275 units, so the limit always adds
+//!   [`PREFUNDED_RECORD_UNITS`]. `close_winner_record` is the dearer of its two rows, a Bounty of
+//!   another instance at the address. A proof-mode create costs a unit less than a commit-reveal
+//!   one, and a proof-mode close what a commit-reveal close does (684 for SOL, one above the row
+//!   used here), so both use the commit-reveal rows.
 //!
 //! Not measured: a mint whose extension data is large, and account extensions beyond
 //! `ImmutableOwner`. A transaction that runs out of compute is signed again once with twice the
@@ -40,6 +46,9 @@ const COMPUTE_BUDGET_UNITS: u64 = 300;
 const GIVEN_CELL_UNITS: u64 = 131;
 /// Units a create adds when lamports sit at the Bounty's address below the rent.
 const PREFUNDED_BOUNTY_UNITS: u64 = 2_300;
+/// Units a proof adds when lamports sit at the winner record's address below the rent (measured
+/// 2,275).
+const PREFUNDED_RECORD_UNITS: u64 = 2_300;
 /// Units that creating a token account adds when lamports sit at its address below the rent: the
 /// vault of a token create, and each associated token account a claim or a close creates.
 const PREFUNDED_TOKEN_ACCOUNT_UNITS: u64 = 1_340;
@@ -96,6 +105,14 @@ pub(crate) enum Part {
     CloseSol,
     CloseToken(TokenVariant),
     CloseSubmission,
+    SubmitProofSol {
+        box_side: u8,
+    },
+    SubmitProofToken {
+        box_side: u8,
+        token: TokenVariant,
+    },
+    CloseWinnerRecord,
 }
 
 /// What a transaction does, for sizing its compute limit.
@@ -138,6 +155,13 @@ const CLAIM_TOKEN: [u64; 3] = [3_183, 5_120, 7_661];
 const CLOSE_SOL: u64 = 683;
 const CLOSE_TOKEN: [u64; 3] = [5_019, 10_362, 15_444];
 const CLOSE_SUBMISSION: u64 = 1_027;
+const SUBMIT_PROOF_SOL: [u64; 3] = [90_169, 100_415, 131_027];
+const SUBMIT_PROOF_TOKEN: [[u64; 3]; 3] = [
+    [91_744, 101_990, 132_602],
+    [93_678, 103_924, 134_536],
+    [96_219, 106_465, 137_077],
+];
+const CLOSE_WINNER_RECORD: u64 = 699;
 /// One idempotent creation of an associated token account, new, at bump 255.
 const TOKEN_ACCOUNT_CREATE: [u64; 3] = [13_525, 16_353, 19_436];
 
@@ -167,6 +191,13 @@ impl Part {
             Self::CloseSol => CLOSE_SOL,
             Self::CloseToken(token) => CLOSE_TOKEN[token.index()],
             Self::CloseSubmission => CLOSE_SUBMISSION,
+            Self::SubmitProofSol { box_side } => {
+                SUBMIT_PROOF_SOL[size(box_side)] + PREFUNDED_RECORD_UNITS
+            }
+            Self::SubmitProofToken { box_side, token } => {
+                SUBMIT_PROOF_TOKEN[token.index()][size(box_side)] + PREFUNDED_RECORD_UNITS
+            }
+            Self::CloseWinnerRecord => CLOSE_WINNER_RECORD,
         }
     }
 }

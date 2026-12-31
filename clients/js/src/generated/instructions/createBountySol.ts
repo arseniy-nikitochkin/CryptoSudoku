@@ -88,7 +88,7 @@ export type CreateBountySolInstructionData = {
   boxSide: number;
   maxWinners: number;
   mode: number;
-  schemes: number;
+  scheme: number;
   prizePerWinner: bigint;
   commitDeadline: bigint;
   revealDeadline: bigint;
@@ -100,7 +100,7 @@ export type CreateBountySolInstructionDataArgs = {
   boxSide: number;
   maxWinners: number;
   mode: number;
-  schemes: number;
+  scheme: number;
   prizePerWinner: number | bigint;
   commitDeadline: number | bigint;
   revealDeadline: number | bigint;
@@ -115,7 +115,7 @@ export function getCreateBountySolInstructionDataEncoder(): Encoder<CreateBounty
       ["boxSide", getU8Encoder()],
       ["maxWinners", getU8Encoder()],
       ["mode", getU8Encoder()],
-      ["schemes", getU16Encoder()],
+      ["scheme", getU16Encoder()],
       ["prizePerWinner", getU64Encoder()],
       ["commitDeadline", getI64Encoder()],
       ["revealDeadline", getI64Encoder()],
@@ -132,7 +132,7 @@ export function getCreateBountySolInstructionDataDecoder(): Decoder<CreateBounty
     ["boxSide", getU8Decoder()],
     ["maxWinners", getU8Decoder()],
     ["mode", getU8Decoder()],
-    ["schemes", getU16Decoder()],
+    ["scheme", getU16Decoder()],
     ["prizePerWinner", getU64Decoder()],
     ["commitDeadline", getI64Decoder()],
     ["revealDeadline", getI64Decoder()],
@@ -166,7 +166,7 @@ export type CreateBountySolInput<
   boxSide: CreateBountySolInstructionDataArgs["boxSide"];
   maxWinners: CreateBountySolInstructionDataArgs["maxWinners"];
   mode: CreateBountySolInstructionDataArgs["mode"];
-  schemes: CreateBountySolInstructionDataArgs["schemes"];
+  scheme: CreateBountySolInstructionDataArgs["scheme"];
   prizePerWinner: CreateBountySolInstructionDataArgs["prizePerWinner"];
   commitDeadline: CreateBountySolInstructionDataArgs["commitDeadline"];
   revealDeadline: CreateBountySolInstructionDataArgs["revealDeadline"];

@@ -1,6 +1,6 @@
 //! The Rust SDK of Sudoku Bounty: create a bounty, commit and reveal a solution, claim a prize,
-//! in the terms of the task. Callers never name a program derived address, a token account or a
-//! token program.
+//! or in proof mode prove and be paid in one call, in the terms of the task. Callers never name a
+//! program derived address, a token account or a token program.
 //!
 //! ```no_run
 //! use std::sync::Arc;
@@ -37,6 +37,8 @@ mod abort;
 mod accounts;
 mod actions;
 mod admission;
+#[cfg(feature = "arkworks")]
+mod arkworks;
 mod assets;
 mod board;
 mod client;
@@ -51,6 +53,7 @@ mod mints;
 mod prize;
 mod programs;
 mod progress;
+mod provers;
 mod reads;
 mod retry;
 mod rpc;
@@ -60,18 +63,21 @@ mod transport;
 mod types;
 
 pub use abort::{AbortSignal, Aborted, Request, Waited};
+#[cfg(feature = "arkworks")]
+pub use arkworks::ArkworksGroth16;
 pub use board::Board;
 pub use client::{ClientBuilder, Instructions, SudokuBountyClient};
 pub use commitment::compute_commitment;
 pub use error::{
     AccountReason, BountyExists, Error, FailureStage, InvalidAccount, MintReason, OutcomeUnknown,
-    Result, SignedAttempt, StateReason, StoreError, StoreOperation, TokenAccountError,
+    ProverError, Result, SignedAttempt, StateReason, StoreError, StoreOperation, TokenAccountError,
     TokenAccountReason, TokenAccountRole, TransactionFailed, TransactionFailure, UnsupportedMint,
     WrongPhase,
 };
 pub use landing::Finalization;
 pub use prize::{split_prize, PrizeSplit};
 pub use progress::{Action, Outcome, Progress, ProgressCallback, TransactionLabel};
+pub use provers::{proof_scheme, ProofScheme, ProveInput, SolutionProver, PROOF_SCHEMES};
 pub use rpc::RpcTransport;
 pub use schedule::{days, hours, minutes, REVEAL_GAP};
 pub use stores::{

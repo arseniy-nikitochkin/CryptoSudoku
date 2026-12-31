@@ -13,7 +13,7 @@ import { solve } from "../../sudoku/solver.ts";
 import { fromHex } from "../commitment.ts";
 import type { CreateBountyInput } from "../gateway.ts";
 import { REVEAL_GAP } from "../program.ts";
-import { schemesInMask } from "../schemes.ts";
+import { schemeById } from "../schemes.ts";
 import { canStillWin, isWinner, winnersFinal } from "../status.ts";
 import type { SimClock } from "./clock.ts";
 import type { SimBounty, SimIdentity, WorldState } from "./world.ts";
@@ -35,7 +35,7 @@ export interface BotHost {
   closeBountyAs(actor: BotActor, bounty: Address): Promise<unknown>;
   closeSubmissionAs(actor: BotActor, bounty: Address): Promise<unknown>;
   createBountyAs(actor: BotActor, input: CreateBountyInput): Promise<unknown>;
-  proveAs(actor: BotActor, bounty: Address, solution: Uint8Array, scheme: number): Promise<unknown>;
+  proveAs(actor: BotActor, bounty: Address, solution: Uint8Array): Promise<unknown>;
 }
 
 interface Candidate {
@@ -193,9 +193,9 @@ export class SimBots {
         !b.refunded &&
         b.winnersLen < b.maxWinners
       ) {
-        const inline = schemesInMask(b.schemes).find(
-          (s) => s.delivery === "inline" && s.boxSides.includes(b.boxSide),
-        );
+        const scheme = schemeById(b.scheme);
+        const inline =
+          scheme?.delivery === "inline" && scheme.boxSides.includes(b.boxSide) ? scheme : null;
         const won = new Set(
           [...world.winnerRecords.values()]
             .filter((r) => r.bounty === b.address && r.bountyCreatedSlot === b.createdSlot)
@@ -207,7 +207,7 @@ export class SimBots {
             weight: 1,
             run: async () => {
               const solution = this.solutionFor(b);
-              if (solution) await this.host.proveAs(solver, b.address, solution, inline.id);
+              if (solution) await this.host.proveAs(solver, b.address, solution);
             },
           });
         }

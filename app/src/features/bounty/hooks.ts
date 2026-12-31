@@ -232,7 +232,7 @@ function nextActionBoundaries(next: SolverNextAction): number[] {
   }
 }
 
-/** Bounties taking commits (or, for the proof-mode preview, still open). */
+/** Bounties taking commits, or in proof mode taking proofs. */
 export function useBounties(boxSide: BoxSide | undefined): Query<readonly BountyView[]> {
   const reads = useReadsAllowed();
   return useChainQuery(

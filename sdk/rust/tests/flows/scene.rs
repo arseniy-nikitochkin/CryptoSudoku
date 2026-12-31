@@ -55,7 +55,15 @@ impl Scene {
     /// A scene whose token is described by `spec` (`None` for SOL). The creator holds
     /// `CREATOR_TOKENS` of it in the associated token account.
     pub fn with_mint(asset: Asset, spec: Option<MintSpec>) -> Self {
-        let w = World::new();
+        Self::in_world(World::new(), asset, spec)
+    }
+
+    /// A scene over the devnet build, which accepts proof-mode bounties.
+    pub fn devnet(asset: Asset) -> Self {
+        Self::in_world(World::devnet(), asset, asset.mint_spec())
+    }
+
+    fn in_world(w: World, asset: Asset, spec: Option<MintSpec>) -> Self {
         let creator = w.party("creator", 100 * SOL);
         let mint = spec.map(|s| w.add_mint(&s));
         if let Some(mint) = mint {

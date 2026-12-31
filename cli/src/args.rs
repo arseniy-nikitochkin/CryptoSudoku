@@ -31,13 +31,16 @@ pub enum Command {
     Create(Create),
     /// Commit a solution to a bounty
     Commit(Commit),
+    /// Solve a bounty: in proof mode prove, submit and be paid; in commit-reveal commit
+    Solve(Solve),
     /// Reveal the committed solution, and claim the prize
     Reveal(Reveal),
     /// Claim a revealed solution's prize
     Claim(Claim),
     /// Refund the unwon prizes, and close the bounty once every winner is paid
     Close(Close),
-    /// Close a submission that will never be paid, and get its rent back
+    /// Close a submission that will never be paid, or a winner record of a closed bounty, and get
+    /// its rent back
     RecoverRent(RecoverRent),
     /// Show a bounty, and a solver's side of it
     Status(Status),
@@ -83,11 +86,29 @@ pub struct Create {
     #[arg(long, value_name = "N")]
     pub winners: u8,
     /// How long commits stay open, at least 90s: 90s, 30m, 2h, 7d
-    #[arg(long, value_name = "DURATION")]
-    pub commit_for: String,
+    #[arg(
+        long,
+        value_name = "DURATION",
+        required_unless_present = "scheme",
+        conflicts_with = "scheme"
+    )]
+    pub commit_for: Option<String>,
     /// How long reveals stay open, at least 1h
-    #[arg(long, value_name = "DURATION")]
-    pub reveal_for: String,
+    #[arg(
+        long,
+        value_name = "DURATION",
+        required_unless_present = "scheme",
+        conflicts_with = "scheme"
+    )]
+    pub reveal_for: Option<String>,
+    /// Make a proof-mode bounty that accepts proofs of this scheme: 1 is Groth16 over BLS12-381
+    /// (arkworks), 2 the same with gnark, 3 with Circom; only a browser or the TypeScript SDK
+    /// proves 2 and 3. All use test keys
+    #[arg(long, value_name = "ID", requires = "expires_in")]
+    pub scheme: Option<u16>,
+    /// How long a proof-mode bounty takes proofs, at least 3630s (1h and 30s)
+    #[arg(long, value_name = "DURATION", requires = "scheme")]
+    pub expires_in: Option<String>,
     /// The mint of a token prize; without it the prize is SOL
     #[arg(long, value_name = "ADDRESS")]
     pub mint: Option<String>,
@@ -109,6 +130,23 @@ pub struct Commit {
     #[arg(long, value_name = "FILE|-")]
     pub solution: String,
     /// Replace the earlier commit that has this commitment, in hexadecimal
+    #[arg(long, value_name = "COMMITMENT_HEX")]
+    pub replace: Option<String>,
+}
+
+/// `solve`
+#[derive(Debug, Args)]
+pub struct Solve {
+    /// The bounty's address
+    pub bounty: String,
+    #[command(flatten)]
+    pub signing: Signing,
+    #[command(flatten)]
+    pub store: Store,
+    /// A file with the solution, or `-` for standard input
+    #[arg(long, value_name = "FILE|-")]
+    pub solution: String,
+    /// In commit-reveal, replace the earlier commit that has this commitment, in hexadecimal
     #[arg(long, value_name = "COMMITMENT_HEX")]
     pub replace: Option<String>,
 }
@@ -193,8 +231,19 @@ pub enum PhaseArg {
     Gap,
     /// Reveals are open
     Reveal,
-    /// Reveals have closed
+    /// Reveals have closed, or a proof-mode bounty has expired
     Settlement,
+    /// A proof-mode bounty takes proofs
+    Open,
+}
+
+/// An admission mode to list.
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum ModeArg {
+    /// Commit, then reveal
+    CommitReveal,
+    /// A proof, paid at once
+    Proof,
 }
 
 /// `list`
@@ -203,10 +252,13 @@ pub struct List {
     /// Only bounties in this phase
     #[arg(long, value_enum)]
     pub phase: Option<PhaseArg>,
+    /// Only bounties of this admission mode
+    #[arg(long, value_enum)]
+    pub mode: Option<ModeArg>,
     /// Only bounties of this creator
     #[arg(long, value_name = "ADDRESS")]
     pub creator: Option<String>,
-    /// Only bounties on which this address has a submission
+    /// Only bounties on which this address has a submission or a winner record
     #[arg(long, value_name = "ADDRESS")]
     pub solver: Option<String>,
 }
@@ -244,4 +296,8 @@ pub struct E2e {
     /// How long commits stay open, at least 90s
     #[arg(long, value_name = "DURATION", default_value = "90s")]
     pub commit_for: String,
+    /// Run the scenario of proof mode with a bounty of this scheme: 1, Groth16 over BLS12-381
+    /// (arkworks), the one this CLI proves
+    #[arg(long, value_name = "ID", conflicts_with = "commit_for")]
+    pub scheme: Option<u16>,
 }

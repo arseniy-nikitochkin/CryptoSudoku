@@ -49,7 +49,7 @@ export interface CreateOpts {
   revealDeadline?: number;
   id?: bigint;
   mode?: number;
-  schemes?: number;
+  scheme?: number;
   mint?: SimMint;
 }
 
@@ -133,7 +133,7 @@ export class Direct {
       boxSide: o.boxSide ?? 2,
       maxWinners: o.winners ?? 2,
       mode: o.mode ?? 0,
-      schemes: o.schemes ?? 0,
+      scheme: o.scheme ?? 0,
       prizePerWinner: o.prize ?? 1_000_000n,
       commitDeadline,
       revealDeadline,

@@ -1,14 +1,13 @@
 /**
- * Stub provers for the proof-mode preview (spec 8, 15). Provisional and
- * illustrative: no circuit, no proof system. A stub checks the solution as a
- * real prover's witness generation would (an invalid solution has no proof),
- * waits through placeholder durations, and returns random bytes labelled as
- * stub output.
+ * The simulation's stub provers (spec 8 "Proof mode"): no circuit, no proof
+ * system. A stub checks the solution as a real prover's witness generation
+ * would (an invalid solution has no proof), waits through placeholder
+ * durations, and returns random bytes.
  *
- * So that the simulated verifier can tell a proof made for this wallet from
- * one copied from another (the binding of 15.3), the first 16 bytes are a
- * tag: a non-cryptographic hash of the scheme, the board and the wallet. It
- * stands in for the binding only; it proves nothing.
+ * The bytes carry a tag of the statement, so that the simulated verifier can
+ * tell a proof made for this wallet from one copied from another (the binding
+ * of 15.3): the first 16 bytes are a non-cryptographic hash of the scheme, the
+ * board and the wallet. It stands in for the binding only; it proves nothing.
  */
 
 import { type Address, getAddressEncoder } from "@solana/kit";
@@ -19,7 +18,7 @@ import { type ProveInput, type ProverStage, type SolutionProver, schemeById } fr
 /** Bytes of the tag at the start of a stub proof. */
 export const STUB_TAG_BYTES = 16;
 
-const DOMAIN = new TextEncoder().encode("sudoku-bounty/stub-proof/v1");
+const DOMAIN = new TextEncoder().encode("sudoku-bounty/stub-proof/v2");
 
 /** A 128-bit non-cryptographic hash (cyrb128 over bytes). For the stub's tag only. */
 function hash128(bytes: Uint8Array): Uint8Array {
@@ -58,12 +57,14 @@ export function stubProofTag(
   wallet: string,
 ): Uint8Array {
   const walletBytes = getAddressEncoder().encode(wallet as Address);
-  const input = new Uint8Array(DOMAIN.length + 2 + givens.length + 32);
+  // The scheme id is a u16 (15.2), little-endian.
+  const input = new Uint8Array(DOMAIN.length + 3 + givens.length + 32);
   input.set(DOMAIN, 0);
   input[DOMAIN.length] = scheme & 0xff;
-  input[DOMAIN.length + 1] = boxSide & 0xff;
-  input.set(givens, DOMAIN.length + 2);
-  input.set(walletBytes, DOMAIN.length + 2 + givens.length);
+  input[DOMAIN.length + 1] = (scheme >> 8) & 0xff;
+  input[DOMAIN.length + 2] = boxSide & 0xff;
+  input.set(givens, DOMAIN.length + 3);
+  input.set(walletBytes, DOMAIN.length + 3 + givens.length);
   return hash128(input);
 }
 
@@ -144,7 +145,7 @@ async function stage(
   }
 }
 
-/** A stub prover for one scheme (plan 2.5 `SolutionProver`). Provisional. */
+/** The stub prover of one scheme (spec 8). */
 export function createStubProver(
   scheme: number,
   options: { readonly timeScale?: number } = {},

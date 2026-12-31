@@ -532,7 +532,7 @@ describe("warnings the app shows (spec 8)", () => {
 });
 
 describe("listing and modes", () => {
-  it("leaves out a bounty whose mode this client does not know, and marks proof mode as a preview", async () => {
+  it("leaves out a bounty whose mode this client does not know, and marks only a bounty of a scheme not built as a preview", async () => {
     const creator = await sim.signer();
     const made = await createSol(sim, creator, puzzle(2, 12));
     const mutable = sim.gw.world.bounties.get(made.bounty);
@@ -564,7 +564,10 @@ describe("listing and modes", () => {
     mutable.mode = 0;
     const proofListing = await sim.gw.listBounties({ mode: 1 });
     expect(proofListing.length).toBeGreaterThan(0);
-    expect(proofListing.every((v) => v.preview)).toBe(true);
+    // A bounty is a preview only when its scheme is not built, one of the simulation's own ids (spec 8).
+    for (const v of proofListing)
+      expect(v.preview, `scheme ${v.account.scheme}`).toBe(v.account.scheme >= 65_002);
+    expect(proofListing.some((v) => v.account.scheme >= 1 && v.account.scheme <= 3)).toBe(true);
   });
   it("leaves a bounty of an unknown mode out of the solver's list of submissions (7.2)", async () => {
     const creator = await sim.signer();

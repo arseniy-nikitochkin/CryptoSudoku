@@ -96,6 +96,14 @@ pub fn submission_pda(bounty: &Address, solver: &Address) -> (Address, u8) {
     )
 }
 
+/// Seeds `["winner", bounty, solver]` (spec 15.10).
+pub fn winner_pda(bounty: &Address, solver: &Address) -> (Address, u8) {
+    Address::find_program_address(
+        &[b"winner", bounty.as_ref(), solver.as_ref()],
+        &program_id(),
+    )
+}
+
 /// The associated token account of `owner` for `mint` under `token_program`.
 pub fn ata(owner: &Address, token_program: &Address, mint: &Address) -> Address {
     ata_with_bump(owner, token_program, mint).0
@@ -209,6 +217,21 @@ fn elf() -> Vec<u8> {
     })
 }
 
+/// The build with `devnet-test-keys`, the only one that has a key for a proof scheme (spec 15.2).
+fn devnet_elf() -> Vec<u8> {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../target/deploy-devnet/sudoku_bounty.so"
+    );
+    std::fs::read(path).unwrap_or_else(|e| {
+        panic!(
+            "cannot read {path}: {e}. Build it first: cargo build-sbf --manifest-path \
+             program/Cargo.toml --tools-version v1.57 --features devnet-test-keys \
+             --sbf-out-dir target/deploy-devnet"
+        )
+    })
+}
+
 /// LiteSVM with the program and the real token programs, the transport and scheduler over it, and
 /// the names of the addresses a test cares about.
 pub struct World {
@@ -227,8 +250,18 @@ impl Default for World {
 
 impl World {
     pub fn new() -> Self {
-        let mut svm = LiteSVM::new();
-        svm.add_program(program_id(), &elf())
+        Self::with_elf(&elf(), true)
+    }
+
+    /// The world over the devnet build, which has the keys of the proof schemes.
+    pub fn devnet() -> Self {
+        // A held transaction that lands late carries a blockhash that is no longer the newest.
+        Self::with_elf(&devnet_elf(), false)
+    }
+
+    fn with_elf(elf: &[u8], blockhash_check: bool) -> Self {
+        let mut svm = LiteSVM::new().with_blockhash_check(blockhash_check);
+        svm.add_program(program_id(), elf)
             .expect("load the program");
         let mut clock = svm.get_sysvar::<solana_clock::Clock>();
         clock.slot = SLOT;

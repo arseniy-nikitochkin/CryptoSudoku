@@ -99,7 +99,7 @@ if (typeof address !== "string" || base58Length(address) !== 32) {
   );
 }
 
-// PDAs of spec 5.1. The id is the u64 the creator chose, little-endian.
+// PDAs of spec 5.1 and 15.10. The id is the u64 the creator chose, little-endian.
 codama.update(
   updateAccountsVisitor({
     bounty: {
@@ -116,18 +116,26 @@ codama.update(
         variablePdaSeedNode("solver", publicKeyTypeNode(), "Who committed"),
       ],
     },
+    winnerRecord: {
+      seeds: [
+        constantPdaSeedNodeFromString("utf8", "winner"),
+        variablePdaSeedNode("bounty", publicKeyTypeNode(), "The bounty that was won"),
+        variablePdaSeedNode("solver", publicKeyTypeNode(), "Who won"),
+      ],
+    },
   }),
 );
 
-// The first byte of each account is its constant discriminator (spec 5.1).
+// The first byte of each account is its constant discriminator (spec 5.1, 15.10).
 codama.update(
   setAccountDiscriminatorFromFieldVisitor({
     bounty: { field: "discriminator", value: numberValueNode(1) },
     submission: { field: "discriminator", value: numberValueNode(2) },
+    winnerRecord: { field: "discriminator", value: numberValueNode(3) },
   }),
 );
 
-// Fixed account sizes (536 and 112 bytes) and byte arrays as bytes: the
+// Fixed account sizes (536, 112 and 75 bytes) and byte arrays as bytes: the
 // 32-byte commitment and the 256 cells.
 codama.update(setFixedAccountSizesVisitor());
 codama.update(transformU8ArraysToBytesVisitor([32, 256]));

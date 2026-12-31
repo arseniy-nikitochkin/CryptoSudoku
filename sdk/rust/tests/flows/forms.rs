@@ -140,7 +140,7 @@ fn create_form(asset: Asset) {
         ]
     };
     assert_eq!(ix.accounts, expected_accounts);
-    // Arguments, little-endian: id, box side, winners, mode, schemes, prize, deadlines, cells.
+    // Arguments, little-endian: id, box side, winners, mode, scheme, prize, deadlines, cells.
     let d = &ix.data;
     assert_eq!(u64::from_le_bytes(d[1..9].try_into().unwrap()), 0xfeed);
     assert_eq!((d[9], d[10], d[11]), (2, 3, 0));

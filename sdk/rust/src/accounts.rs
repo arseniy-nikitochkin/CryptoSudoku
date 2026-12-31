@@ -2,26 +2,31 @@
 //!
 //! The generated decoder checks only that enough bytes are there (spec 7.1), so this module checks
 //! the rest. An account counts only when it is owned by the program, has the right size and
-//! discriminator, and its `version` is 1. A Bounty must also have a `mode` this SDK knows (spec
-//! 7.2 "Mode-aware"). Anything else is refused with a reason: actions return it, listings leave
-//! the account out.
+//! discriminator, and its `version` is 1. A Bounty must also have a `mode` this SDK knows, 0 or 1
+//! (spec 7.2 "Mode-aware"). Anything else is refused with a reason: actions return it, listings
+//! leave the account out.
 
 use solana_address::Address;
-use sudoku_bounty_client::accounts::{Bounty, Submission};
+use sudoku_bounty_client::accounts::{Bounty, Submission, WinnerRecord};
 use sudoku_bounty_client::SUDOKU_BOUNTY_ID;
 
 use crate::board::Board;
 use crate::error::{AccountReason, Error, InvalidAccount};
 use crate::programs::{SPL_TOKEN, TOKEN_2022};
 use crate::transport::AccountSnapshot;
-use crate::types::{AssetKind, BountyAccount, SubmissionAccount, SubmissionState};
+use crate::types::{
+    AdmissionMode, AssetKind, BountyAccount, SubmissionAccount, SubmissionState,
+    WinnerRecordAccount,
+};
 
 /// Layout version this SDK reads.
 const LAYOUT_VERSION: u8 = 1;
-/// The only admission mode phase 1 knows: commit-reveal.
+/// The admission modes: commit-reveal and proof mode (spec 5.3, 15.10).
 pub(crate) const MODE_COMMIT_REVEAL: u8 = 0;
+pub(crate) const MODE_PROOF: u8 = 1;
 const BOUNTY_DISCRIMINATOR: u8 = 1;
 const SUBMISSION_DISCRIMINATOR: u8 = 2;
+const WINNER_RECORD_DISCRIMINATOR: u8 = 3;
 const STATE_COMMITTED: u8 = 1;
 const STATE_VERIFIED: u8 = 2;
 
@@ -30,11 +35,23 @@ pub(crate) const BOUNTY_MODE_OFFSET: usize = 9;
 pub(crate) const BOUNTY_CREATOR_OFFSET: usize = 12;
 pub(crate) const SUBMISSION_BOUNTY_OFFSET: usize = 4;
 pub(crate) const SUBMISSION_SOLVER_OFFSET: usize = 36;
+pub(crate) const WINNER_RECORD_BOUNTY_OFFSET: usize = 3;
+pub(crate) const WINNER_RECORD_SOLVER_OFFSET: usize = 35;
 
 pub(crate) const BOUNTY_SIZE: usize = Bounty::LEN;
 pub(crate) const SUBMISSION_SIZE: usize = Submission::LEN;
 pub(crate) const BOUNTY_TAG: u8 = BOUNTY_DISCRIMINATOR;
 pub(crate) const SUBMISSION_TAG: u8 = SUBMISSION_DISCRIMINATOR;
+pub(crate) const WINNER_RECORD_SIZE: usize = WinnerRecord::LEN;
+pub(crate) const WINNER_RECORD_TAG: u8 = WINNER_RECORD_DISCRIMINATOR;
+
+/// The `mode` byte of an admission mode.
+pub(crate) fn mode_byte(mode: AdmissionMode) -> u8 {
+    match mode {
+        AdmissionMode::CommitReveal => MODE_COMMIT_REVEAL,
+        AdmissionMode::Proof => MODE_PROOF,
+    }
+}
 
 /// A refused account.
 pub(crate) type Decoded<T> = Result<T, InvalidAccount>;
@@ -93,9 +110,13 @@ pub(crate) fn decode_bounty(
     let Ok(raw) = Bounty::from_bytes(data) else {
         return refuse(address, AccountReason::WrongSize);
     };
-    if raw.mode != MODE_COMMIT_REVEAL {
-        return refuse(address, AccountReason::UnsupportedMode(raw.mode));
-    }
+    let mode = match raw.mode {
+        MODE_COMMIT_REVEAL => AdmissionMode::CommitReveal,
+        // Scheme 0 names no scheme, and the program makes no proof-mode bounty without one
+        // (15.10): such an account is no bounty this SDK can handle.
+        MODE_PROOF if raw.scheme != 0 => AdmissionMode::Proof,
+        other => return refuse(address, AccountReason::UnsupportedMode(other)),
+    };
     let asset = match raw.asset {
         0 => AssetKind::Sol,
         1 => AssetKind::SplToken,
@@ -112,8 +133,26 @@ pub(crate) fn decode_bounty(
         return refuse(address, AccountReason::WrongSize);
     };
     let token = asset != AssetKind::Sol;
+    let proof = mode == AdmissionMode::Proof;
+    // In proof mode `winners` stays zero and `winners_len` counts the proofs accepted (15.10).
+    let winners: Vec<u32> = if proof {
+        Vec::new()
+    } else {
+        raw.winners
+            .iter()
+            .take(usize::from(raw.winners_len))
+            .copied()
+            .collect()
+    };
+    let winner_count = if proof {
+        raw.winners_len
+    } else {
+        u8::try_from(winners.len()).unwrap_or(u8::MAX)
+    };
     Ok(BountyAccount {
         address: *address,
+        mode,
+        scheme: proof.then_some(raw.scheme),
         asset,
         board,
         max_winners: raw.max_winners,
@@ -128,12 +167,8 @@ pub(crate) fn decode_bounty(
         commit_deadline: raw.commit_deadline,
         reveal_deadline: raw.reveal_deadline,
         commit_count: raw.commit_count,
-        winners: raw
-            .winners
-            .iter()
-            .take(usize::from(raw.winners_len))
-            .copied()
-            .collect(),
+        winners,
+        winner_count,
     })
 }
 
@@ -163,6 +198,29 @@ pub(crate) fn decode_submission(
     })
 }
 
+/// Decodes a WinnerRecord.
+pub(crate) fn decode_winner_record(
+    address: &Address,
+    snapshot: Option<&AccountSnapshot>,
+) -> Decoded<WinnerRecordAccount> {
+    let data = checked(
+        address,
+        snapshot,
+        WINNER_RECORD_DISCRIMINATOR,
+        WINNER_RECORD_SIZE,
+    )?;
+    let Ok(raw) = WinnerRecord::from_bytes(data) else {
+        return refuse(address, AccountReason::WrongSize);
+    };
+    Ok(WinnerRecordAccount {
+        address: *address,
+        bounty: raw.bounty,
+        solver: raw.solver,
+        bounty_created_slot: raw.bounty_created_slot,
+        lamports: snapshot.map_or(0, |s| s.lamports),
+    })
+}
+
 /// The Bounty address for `(creator, id)`, and its bump.
 pub(crate) fn derive_bounty(creator: &Address, id: u64) -> (Address, u8) {
     Bounty::find_pda(creator, id)
@@ -171,6 +229,16 @@ pub(crate) fn derive_bounty(creator: &Address, id: u64) -> (Address, u8) {
 /// The Submission address for `(bounty, solver)`, and its bump.
 pub(crate) fn derive_submission(bounty: &Address, solver: &Address) -> (Address, u8) {
     Submission::find_pda(bounty, solver)
+}
+
+/// The WinnerRecord address for `(bounty, solver)`, and its bump.
+pub(crate) fn derive_winner_record(bounty: &Address, solver: &Address) -> (Address, u8) {
+    WinnerRecord::find_pda(bounty, solver)
+}
+
+/// Whether the record was made by this instance of the bounty (`bounty_created_slot`).
+pub(crate) fn won_this_instance(bounty: &BountyAccount, record: &WinnerRecordAccount) -> bool {
+    record.bounty == bounty.address && record.bounty_created_slot == bounty.created_slot
 }
 
 /// The token program of a bounty's asset; `None` for SOL.

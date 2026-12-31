@@ -99,7 +99,7 @@ describe("a mode the client does not support is refused before anything is sent"
     const solver = await sim.signer();
     const p = puzzle(2, 5);
     const made = await sim.gw.createBounty(
-      createInput(p, { mode: "proof", schemes: [0], schedule: { expiresIn: 3_600 } }),
+      createInput(p, { mode: "proof", scheme: 1, schedule: { expiresIn: 3_600 } }),
       { signer: creator },
     );
     const before = sent();

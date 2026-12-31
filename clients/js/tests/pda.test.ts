@@ -6,6 +6,7 @@ import { describe, expect, test } from "vitest";
 import {
   findBountyPda,
   findSubmissionPda,
+  findWinnerRecordPda,
   SUDOKU_BOUNTY_PROGRAM_ADDRESS,
   fetchBounty,
   fetchSubmission,
@@ -126,6 +127,42 @@ describe("Submission PDA, seeds [\"submission\", bounty, solver]", () => {
   });
 });
 
+describe("WinnerRecord PDA, seeds [\"winner\", bounty, solver]", () => {
+  test("matches the independent derivation; the order of the keys and the prefix matter", async () => {
+    const expected = findPda(SUDOKU_BOUNTY_PROGRAM_ADDRESS, [
+      utf8("winner"),
+      b58decode(BOUNTY),
+      b58decode(SOLVER),
+    ]);
+    const [address, bump] = await findWinnerRecordPda({
+      bounty: BOUNTY as Address,
+      solver: SOLVER as Address,
+    });
+    expect(address).toBe(expected.address);
+    expect(bump).toBe(expected.bump);
+    const [swapped] = await findWinnerRecordPda({
+      bounty: SOLVER as Address,
+      solver: BOUNTY as Address,
+    });
+    expect(swapped).not.toBe(address);
+    const [submission] = await findSubmissionPda({
+      bounty: BOUNTY as Address,
+      solver: SOLVER as Address,
+    });
+    expect(submission).not.toBe(address);
+  });
+
+  test("another program id gives another address", async () => {
+    const other = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" as Address;
+    const expected = findPda(other, [utf8("winner"), b58decode(BOUNTY), b58decode(SOLVER)]);
+    const [address] = await findWinnerRecordPda(
+      { bounty: BOUNTY as Address, solver: SOLVER as Address },
+      { programAddress: other },
+    );
+    expect(address).toBe(expected.address);
+  });
+});
+
 describe("the program creates its accounts at the independently derived addresses", () => {
   test("Bounty at (creator, id above 2**53) and Submission at (bounty, solver), with the canonical bumps", async () => {
     const world = await createWorld();
@@ -144,7 +181,7 @@ describe("the program creates its accounts at the independently derived addresse
       boxSide: 2,
       maxWinners: 1,
       mode: 0,
-      schemes: 0,
+      scheme: 0,
       prizePerWinner: 1_000_000n,
       commitDeadline: NOW + 1_000n,
       revealDeadline: NOW + 100_000n,

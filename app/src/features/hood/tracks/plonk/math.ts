@@ -16,7 +16,7 @@
  * - 6 per row, column and box: a + b = s₁, s₁ + c = s₂, s₂ + d − 10 = 0, and
  *   a·b = p₁, p₁·c = p₂, p₂·d − 24 = 0. With every value in 1..4, a sum of 10
  *   and a product of 24 hold only for 1, 2, 3, 4 in some order;
- * - the wallet: w·w − w² = 0, modulo BN254's scalar field;
+ * - the wallet: w·w − w² = 0, modulo BLS12-381's scalar field;
  * - empty gates up to the domain's size, if the board needs fewer rows.
  *
  * The toy field is F_p with p = 65537, whose multiplicative group has a
@@ -30,15 +30,11 @@
 
 import type { HoodInput } from "../../model.ts";
 import { hashBytes, hashString, seeded, seededHex } from "../../seed.ts";
-import { sub, walletElement } from "../groth16/math.ts";
-
-/** The scalar field of BN254, over which snarkjs's PLONK and `mosaic-plonk` work (spec 15.4, 13.20). */
-export const BN254_R =
-  21888242871839275222246405745257275088548364400416034343698204186575808495617n;
+import { BLS12_381_R, sub, walletElement } from "../groth16/math.ts";
 
 // ---------------------------------------------------------------- the toy field
 
-/** The toy field's prime: 2¹⁶ + 1. A real PLONK on Solana works over BN254's scalar field. */
+/** The toy field's prime: 2¹⁶ + 1. A real PLONK on Solana works over BLS12-381's scalar field. */
 export const TOY_P = 65_537;
 
 const mod = (x: number) => ((x % TOY_P) + TOY_P) % TOY_P;
@@ -156,7 +152,7 @@ export interface Challenges {
 }
 
 /** The challenges, in the order the transcript draws them. */
-export const CHALLENGE_NAMES = ["beta", "gamma", "alpha", "zeta", "v", "u"] as const;
+export const CHALLENGE_NAMES = ["gamma", "beta", "alpha", "zeta", "v", "u"] as const;
 export type ChallengeName = (typeof CHALLENGE_NAMES)[number];
 
 /** Greek letters of the challenges. */
@@ -201,7 +197,7 @@ export interface PlonkDrawn {
   readonly pairing: number;
 }
 
-/** The nine commitments of a PLONK proof (snarkjs layout). */
+/** The nine commitments of a PLONK proof (gnark's order). */
 export const COMMITMENT_NAMES = [
   "a",
   "b",
@@ -416,7 +412,7 @@ export function buildGates(input: HoodInput): Built {
       symbolic: "w − x_w = 0",
       numeric: "w − w = 0",
       cells: [],
-      modulus: BN254_R,
+      modulus: BLS12_381_R,
     });
   });
 
@@ -531,7 +527,7 @@ export function buildGates(input: HoodInput): Built {
 
   section("wallet", "wallet", () => {
     const w2 = newVar("w²");
-    values.set(w2, (wallet * wallet) % BN254_R);
+    values.set(w2, (wallet * wallet) % BLS12_381_R);
     gate({
       kind: "wallet",
       where: "wallet",
@@ -540,7 +536,7 @@ export function buildGates(input: HoodInput): Built {
       symbolic: "w·w − w² = 0",
       numeric: "w·w − w² = 0 (mod r)",
       cells: [],
-      modulus: BN254_R,
+      modulus: BLS12_381_R,
     });
   });
 
@@ -665,7 +661,7 @@ const fieldBytes = (x: number) => Uint8Array.from([(x >>> 16) & 0xff, (x >>> 8) 
 
 function bigBytes(x: bigint): Uint8Array {
   const out = new Uint8Array(32);
-  let v = ((x % BN254_R) + BN254_R) % BN254_R;
+  let v = ((x % BLS12_381_R) + BLS12_381_R) % BLS12_381_R;
   for (let i = 31; i >= 0; i--) {
     out[i] = Number(v & 0xffn);
     v >>= 8n;
@@ -695,7 +691,7 @@ const toHex = (bytes: Uint8Array, count: number) =>
 /**
  * A challenge: the hash of the absorbed bytes, reduced into the toy field. A
  * hash that lands on 0 or in the domain is hashed again with a counter, which
- * a 254-bit field makes needless.
+ * a 255-bit field makes needless.
  */
 async function challenge(
   parts: readonly Uint8Array[],
@@ -711,10 +707,11 @@ async function challenge(
 }
 
 /**
- * The transcript's challenges, in the order snarkjs draws them, with SHA-256
- * for Keccak: β from the verifying key, the public inputs and [a], [b], [c];
- * γ from β; α from β, γ and [z]; ζ from α and the quotient's three parts; v
- * from ζ and the six evaluations; u from the two opening proofs.
+ * The transcript's challenges, in the order of spec 15.16: γ from the
+ * verifying key, the public inputs and [a], [b], [c]; β from γ; α from β and
+ * [z]; ζ from α and the quotient's three parts; v from ζ and the six
+ * evaluations; u, the spec's lambda, from ζ, v, [z] and the two opening proofs.
+ * Shortened: v and u leave out the commitments the verifier adds up itself.
  */
 async function transcript(
   n: number,
@@ -726,23 +723,29 @@ async function transcript(
   sigma: readonly number[],
 ): Promise<{ challenges: Challenges; z: number[] }> {
   const c = (name: CommitmentName) => hexBytes(commitments[name]);
-  let beta = await challenge([vkBytes, ...publicInputs.map(bigBytes), c("a"), c("b"), c("c")]);
-  let gamma = await challenge([fieldBytes(beta.value)]);
+  let gamma = await challenge([vkBytes, ...publicInputs.map(bigBytes), c("a"), c("b"), c("c")]);
+  let beta = await challenge([fieldBytes(gamma.value)]);
   let z = grandProduct(wires, sigma, n, beta.value, gamma.value);
-  // A zero factor in the toy field: draw again. Over BN254 this does not happen.
+  // A zero factor in the toy field: draw again. Over BLS12-381 this does not happen.
   for (let k = 1; z === null; k++) {
-    beta = await challenge([fieldBytes(beta.value), Uint8Array.from([k])]);
-    gamma = await challenge([fieldBytes(beta.value)]);
+    gamma = await challenge([fieldBytes(gamma.value), Uint8Array.from([k])]);
+    beta = await challenge([fieldBytes(gamma.value)]);
     z = grandProduct(wires, sigma, n, beta.value, gamma.value);
   }
-  const alpha = await challenge([fieldBytes(beta.value), fieldBytes(gamma.value), c("z")]);
+  const alpha = await challenge([fieldBytes(beta.value), c("z")]);
   const zeta = await challenge([fieldBytes(alpha.value), c("tlo"), c("tmid"), c("thi")], n);
   const e = evaluations;
   const v = await challenge([
     fieldBytes(zeta.value),
     ...(e ? [e.a, e.b, e.c, e.s1, e.s2, e.zw].map(fieldBytes) : []),
   ]);
-  const u = await challenge([c("wzeta"), c("wzetaw")]);
+  const u = await challenge([
+    fieldBytes(zeta.value),
+    fieldBytes(v.value),
+    c("z"),
+    c("wzeta"),
+    c("wzetaw"),
+  ]);
   return {
     challenges: {
       beta: beta.value,

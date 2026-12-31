@@ -5,15 +5,15 @@
  * simulation uses all of them; the devnet adapter takes phases and next
  * actions from the SDK and uses the warnings and `nextPhaseOf` only.
  *
- * Proof mode (mode 1) is a provisional preview: one deadline, stored in
- * `revealDeadline`, after which unwon prizes return (13.16); winners are paid
- * at once, so `claimed == winnersLen` (15.2).
+ * Proof mode (mode 1, spec 15.10, 7.5 "Status"): one deadline, the expiry,
+ * stored in `revealDeadline`, from which unwon prizes return; winners are paid
+ * at once, so `claimed == winnersLen`.
  */
 
 import type { Address } from "@solana/kit";
 import { toHex } from "./commitment.ts";
 import { MAX_WINNERS, REVEAL_GAP } from "./program.ts";
-import { schemesInMask } from "./schemes.ts";
+import { schemeById } from "./schemes.ts";
 import {
   type Asset,
   type AssetWarning,
@@ -54,12 +54,13 @@ export function insertWinner(
   return list.slice(0, Math.min(maxWinners, MAX_WINNERS));
 }
 
-/** The mode's answer to "are the winners final?" (plan 2.5 `winners_final`). Unknown modes: false. */
+/**
+ * The mode's answer to "are the winners final?" (plan 2.5 `winners_final`):
+ * the same rule in both modes (15.10 "Lifecycle"). Unknown modes: false.
+ */
 export function winnersFinal(bounty: BountyAccount, now: number): boolean {
-  if (bounty.mode === 0)
+  if (bounty.mode === 0 || bounty.mode === 1)
     return now >= bounty.revealDeadline || bounty.claimed === bounty.maxWinners;
-  if (bounty.mode === 1)
-    return now >= bounty.revealDeadline || bounty.winnersLen >= bounty.maxWinners;
   return false;
 }
 
@@ -68,13 +69,12 @@ export function revealOpensAt(bounty: BountyAccount): number {
   return bounty.commitDeadline + REVEAL_GAP;
 }
 
-/** The phase of a bounty at `now` (5.4; proof mode provisional). */
+/** The phase of a bounty at `now` (5.4; proof mode 7.5 "Status"). */
 export function bountyPhase(bounty: BountyAccount, now: number, accountOpen = true): BountyPhase {
   if (!accountOpen) return "closed";
   if (bounty.mode === 1) {
-    if (bounty.refunded) return "closed";
-    if (bounty.winnersLen >= bounty.maxWinners) return "full";
-    return now >= bounty.revealDeadline ? "expired" : "open";
+    if (bounty.winnersLen >= bounty.maxWinners || bounty.refunded) return "closed";
+    return now < bounty.revealDeadline ? "open" : "settlement";
   }
   if (bounty.claimed === bounty.maxWinners) return "closed";
   if (now >= bounty.revealDeadline && bounty.refunded && bounty.claimed === bounty.winnersLen)
@@ -104,7 +104,7 @@ export function nextPhaseOf(
     case "reveal":
       return at("settlement", bounty.revealDeadline);
     case "open":
-      return at("expired", bounty.revealDeadline);
+      return at("settlement", bounty.revealDeadline);
     default:
       return null;
   }
@@ -125,7 +125,7 @@ export function assetWarnings(asset: Asset): AssetWarning[] {
   return warnings;
 }
 
-/** The bounty warnings of spec 8: the mint's, the commit count, the same board elsewhere, the preview. */
+/** The bounty warnings of spec 8: the mint's, the commit count, the same board elsewhere, a one-party setup. */
 export function bountyWarnings(
   b: BountyAccount,
   asset: Asset,
@@ -142,7 +142,8 @@ export function bountyWarnings(
   // Only a commit-reveal bounty has a reveal that could publish the solution.
   if (b.mode === 0 && sameBoardInCommit.length > 0)
     warnings.push({ kind: "same-board-in-commit", bounties: sameBoardInCommit });
-  if (b.mode === 1) warnings.push({ kind: "proof-mode-preview" });
+  if (b.mode === 1 && schemeById(b.scheme)?.onePartySetup)
+    warnings.push({ kind: "one-party-setup", scheme: b.scheme });
   return warnings;
 }
 
@@ -191,8 +192,8 @@ export interface BountyStatusInput {
   /** False once the bounty was closed; `account` is then its last state. */
   readonly accountOpen: boolean;
   /**
-   * Other bounties with the same box side and givens that still take commits,
-   * or proofs in the preview. Used only for a commit-reveal bounty.
+   * Other bounties with the same box side and givens that still take commits.
+   * Used only for a commit-reveal bounty.
    */
   readonly sameBoardInCommit: readonly Address[];
   readonly simulated: boolean;
@@ -230,7 +231,7 @@ export function computeBountyStatus(input: BountyStatusInput): BountyStatus {
     clock,
     schedule:
       b.mode === 1
-        ? { kind: "proof", provisional: true, createdSlot: b.createdSlot, expiry: b.revealDeadline }
+        ? { kind: "proof", createdSlot: b.createdSlot, expiry: b.revealDeadline }
         : {
             kind: "commit-reveal",
             createdSlot: b.createdSlot,
@@ -265,7 +266,7 @@ export interface SolverStatusInput {
   readonly accountOpen: boolean;
   /** The solver's Submission at `(bounty, solver)`, if one exists. */
   readonly submission: SubmissionAccount | null;
-  /** Proof mode's winner record, if one exists (provisional). */
+  /** Proof mode's winner record at `(bounty, solver)`, of this instance or an earlier one, if one exists. */
   readonly winnerRecord: WinnerRecordAccount | null;
   /** The payout of this solver on this bounty instance, where known. */
   readonly paid: SolverStatus["paid"];
@@ -384,27 +385,29 @@ export function computeSolverStatus(input: SolverStatusInput): SolverStatus {
       next = { kind: "nothing", reason: "bounty-closed" };
     }
   } else if (mode === 1) {
+    // A wallet that has won is paid in the same transaction and is offered no other proof (7.5).
     const record = input.winnerRecord;
     const recordLive = record !== null && record.bountyCreatedSlot === bounty.createdSlot;
     if (recordLive || input.paid) {
       outcome = "won-paid";
       winner = true;
-      next = live
-        ? { kind: "nothing", reason: "already-won" }
-        : { kind: "close-submission", reason: "winner-record" };
-    } else if (record && !recordLive) {
+      // Once the bounty is closed, the record's rent can be recovered (15.10).
+      next =
+        live || record === null
+          ? { kind: "nothing", reason: "paid" }
+          : { kind: "close-submission", reason: "winner-record" };
+    } else if (live && bountyPhase(bounty, now) === "open") {
+      // A record of an earlier instance at this address is overwritten by a win (15.10).
+      next = { kind: "prove", closesAt: bounty.revealDeadline, scheme: bounty.scheme };
+    } else if (record) {
+      // A record of an earlier instance at this address: its rent can be recovered.
       next = { kind: "close-submission", reason: "winner-record" };
+    } else if (!live) {
+      next = { kind: "nothing", reason: "bounty-closed" };
+    } else if (bounty.winnersLen >= bounty.maxWinners) {
+      next = { kind: "nothing", reason: "bounty-full" };
     } else {
-      const phase = bountyPhase(bounty, now, input.accountOpen);
-      if (phase === "open") {
-        next = {
-          kind: "prove",
-          closesAt: bounty.revealDeadline,
-          acceptedSchemes: schemesInMask(bounty.schemes).map((s) => s.id),
-        };
-      } else if (phase === "full") next = { kind: "nothing", reason: "bounty-full" };
-      else if (phase === "expired") next = { kind: "nothing", reason: "bounty-expired" };
-      else next = { kind: "nothing", reason: "bounty-closed" };
+      next = { kind: "nothing", reason: "bounty-expired" };
     }
   } else {
     next = { kind: "nothing", reason: "unknown-mode" };

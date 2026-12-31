@@ -230,14 +230,17 @@ export interface ChunkCounts {
   readonly failed: number;
 }
 
-/** The proof pipeline of a "prove-and-submit" operation. Everything here is provisional (spec 8). */
+/** The proof pipeline of a "prove-and-submit" operation (spec 8 "Under the hood"). */
 export interface ProofView {
   readonly scheme: number | null;
   readonly generated: {
     readonly bytes: number;
     readonly delivery: "inline" | "chunked";
     readonly chunks: number;
-    readonly stub: true;
+    /** True for a stub's bytes (the simulation); false for a real proof (devnet). */
+    readonly stub: boolean;
+    /** How long proving took, in milliseconds, when the prover reported it. */
+    readonly provingMs: number | null;
   } | null;
   readonly buffer: Address | null;
   readonly chunkTotal: number;
@@ -888,6 +891,7 @@ function applyToOperation(op: OperationView, event: ChainEvent): OperationView {
             delivery: event.delivery,
             chunks: event.chunks,
             stub: event.stub,
+            provingMs: event.provingMs,
           },
           chunkTotal: Math.max(op.proof?.chunkTotal ?? 0, event.chunks),
         },

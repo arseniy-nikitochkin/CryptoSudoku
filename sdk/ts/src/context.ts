@@ -6,6 +6,7 @@
 import type { Address, TransactionSigner } from "@solana/kit";
 import { WalletRequiredError } from "./errors.ts";
 import type { LandingEnvironment, ProgressCallback } from "./landing.ts";
+import type { SolutionProver } from "./provers.ts";
 import { type Budget, createMarks, type Marks, withRetries } from "./retry.ts";
 import type { SolutionStore } from "./stores.ts";
 import type { Scheduler, Transport } from "./transport.ts";
@@ -40,6 +41,8 @@ export interface SdkContext {
   readonly store: SolutionStore;
   /** The client's memory store: where a commit allowed to be memory-only keeps its solution. */
   readonly memoryStore: SolutionStore;
+  /** The provers registered with the client (spec 7.5 "Provers"); empty when none. */
+  readonly provers: readonly SolutionProver[];
   readonly env: LandingEnvironment;
   /** Reads the signers. @throws WalletRequiredError when no wallet is connected. */
   signers(): Signers;

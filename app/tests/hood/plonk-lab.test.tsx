@@ -186,9 +186,9 @@ describe("the stages, in the order of spec 8", () => {
         /called blinding/,
         /KZG/,
         /the Fiat–Shamir transcript, a running hash/,
-        /β and γ/,
+        /γ and β/,
       ],
-      desc: [/wire columns a, b and c/, /blinded/, /commitment/, /β = \d+ and γ = \d+/],
+      desc: [/wire columns a, b and c/, /blinded/, /commitment/, /γ = \d+ and β = \d+/],
     },
     {
       id: "round-2",
@@ -218,13 +218,19 @@ describe("the stages, in the order of spec 8", () => {
       id: "proof",
       title: /^Commitments and evaluations$/,
       words: [/nine commitments/, /six evaluations/, /the values read at ζ and ζω/],
-      desc: [/Nine curve points in G1/, /six field elements/, /768 bytes/, /480/],
+      desc: [
+        /Nine curve points in G1/,
+        /six field elements/,
+        /five evaluations at ζ and one at ζω/,
+        /624 compressed/,
+        /1,056 bytes uncompressed/,
+      ],
     },
     {
       id: "delivery",
       title: /^Inline delivery$/,
       words: [/one transaction, the same one that checks it and pays/, /1,232 bytes/],
-      desc: [/1,232 bytes/, /768 bytes/, /fits one transaction/],
+      desc: [/1,232 bytes/, /624 bytes/, /fits one transaction/],
     },
     {
       id: "transcript",
@@ -401,7 +407,7 @@ describe("the values the page shows are the ones recomputed here", () => {
     await openPlonk();
     await pause();
     await jump("round-1");
-    expect(drawingText()?.desc).toContain(`β = ${mine.beta} and γ = ${mine.gamma}`);
+    expect(drawingText()?.desc).toContain(`γ = ${mine.gamma} and β = ${mine.beta}`);
     await jump("round-2");
     expect(drawingText()?.desc).toContain(`α = ${mine.alpha}`);
     await jump("round-3");
@@ -411,7 +417,7 @@ describe("the values the page shows are the ones recomputed here", () => {
     expect(drawingText()?.desc).toContain(`a(ζ) = ${prepared.evaluations.a}`);
     await jump("transcript");
     expect(drawingText()?.desc).toContain(
-      `β = ${mine.beta}, γ = ${mine.gamma}, α = ${mine.alpha}, ζ = ${mine.zeta}, v = ${mine.v}, u = ${mine.u}`,
+      `γ = ${mine.gamma}, β = ${mine.beta}, α = ${mine.alpha}, ζ = ${mine.zeta}, v = ${mine.v}, u = ${mine.u}`,
     );
     const pi = publicInputAt(table.publicInputs, mine.zeta, table.n);
     expect(drawingText()?.desc).toContain(`PI(ζ) = ${pi}`);
@@ -421,19 +427,20 @@ describe("the values the page shows are the ones recomputed here", () => {
     expect(column()).toMatch(new RegExp(`Steps${table.n}`));
   });
 
-  it("the proof's sizes: nine points of 64 or 32 bytes and six elements of 32 make 768 or 480 bytes", async () => {
+  it("the proof's sizes: nine points of 48 bytes compressed and six elements of 32 make the 624 bytes of spec 15.16, or 1,056 uncompressed", async () => {
     await openPlonk();
     await pause();
     await jump("proof");
-    expect(9 * 64 + 6 * 32).toBe(768);
-    expect(9 * 32 + 6 * 32).toBe(480);
-    expect(drawingText()?.desc).toMatch(/9 × 64 \+ 6 × 32 = 768 bytes uncompressed/);
-    expect(drawingText()?.desc).toMatch(/9 × 32 \+ 6 × 32 = 480 compressed/);
-    expect(column()).toMatch(/768 or 480 B/);
-    expect(column()).toMatch(/9 × 64 or 32 B/);
+    expect(9 * 48 + 6 * 32).toBe(624);
+    expect(9 * 96 + 6 * 32).toBe(1_056);
+    expect(drawingText()?.desc).toMatch(/9 × 96 \+ 6 × 32 = 1,056 bytes uncompressed/);
+    expect(drawingText()?.desc).toMatch(/9 × 48 \+ 6 × 32 = 624 compressed/);
+    expect(drawingText()?.desc).toMatch(/five evaluations at ζ and one at ζω/);
+    expect(column()).toMatch(/624 B/);
+    expect(column()).toMatch(/9 × 48 B/);
     expect(column()).toMatch(/6 × 32 B/);
     await jump("delivery");
-    expect(drawingText()?.desc).toMatch(/the proof's 768 bytes/);
+    expect(drawingText()?.desc).toMatch(/the proof's 624 bytes/);
   });
 });
 
@@ -487,34 +494,35 @@ describe("what the lab says about its values", () => {
     }
   });
 
-  it("the toy field and the toy transcript are named: 65,537 elements, and SHA-256 where snarkjs uses Keccak-256", async () => {
+  it("the toy field and the toy transcript are named: 65,537 elements, and the real hash and field of spec 15.16", async () => {
     await openPlonk();
     await pause();
     await jump("round-2");
     expect(column()).toMatch(/toy field of 65,537 elements, with a domain of 128 rows/);
     await jump("round-1");
-    expect(column()).toMatch(/SHA-256 over small toy numbers/);
-    expect(column()).toMatch(/snarkjs uses Keccak-256 over BN254's scalar field/);
+    expect(column()).toMatch(/shortened transcript over small toy numbers/);
+    expect(column()).toMatch(
+      /hashes with SHA-256 too, over the far larger numbers of BLS12-381's scalar field/,
+    );
+    expect(column()).not.toMatch(/snarkjs|Keccak|BN254/);
     await jump("transcript");
-    expect(column()).toMatch(/snarkjs uses Keccak-256/);
+    expect(column()).toMatch(/BLS12-381's scalar field/);
   });
 
-  it("the pairing check's compute is the spec's estimate, with its section, and that the proof fits one transaction is stated as assumed, not checked", async () => {
+  it("the pairing check's compute is the spec's estimate of 15.16, over the curve operations alone, and the verifier is said not to be written", async () => {
     await openPlonk();
     await pause();
     const pairing = await labelsAt("pairing");
     expect(pairing.kinds).toContain("estimate");
-    expect(pairing.texts).toContain("Spec 15.4: about 968,000 compute units");
-    expect(column()).toMatch(/about 968,000 CU/);
+    expect(pairing.texts).toContain("Spec 15.16: over 148,000 compute units");
+    expect(column()).toMatch(/over 148,000 CU/);
     expect(column()).toMatch(
-      /Verification leaves about 400,000 compute units for the rest of the transaction/,
+      /curve operations alone are estimated at about 148,000 compute units. The program's own arithmetic comes on top and is not measured/,
     );
-    expect(column()).toMatch(/assumed, not checked \(spec 15\.8\)/);
-    expect(column()).toMatch(/mosaic-plonk, unaudited: devnet only/);
+    expect(column()).toMatch(/not written yet/);
+    expect(column()).not.toMatch(/968,000|mosaic-plonk|400,000/);
     await jump("delivery");
-    expect(column()).toMatch(
-      /whether the proof fits one transaction next to the token accounts is not checked \(spec 15\.8\)/,
-    );
+    expect(column()).toMatch(/1,221 of the 1,232 bytes \(spec 15\.16\)/);
   });
 
   it("the proof's size is a spec estimate with its section, and the delivery's layout is a placeholder marked as such", async () => {
@@ -522,7 +530,7 @@ describe("what the lab says about its values", () => {
     await pause();
     const proof = await labelsAt("proof");
     expect(proof.kinds).toContain("estimate");
-    expect(proof.texts).toContain("Spec 15.4: under 1 KB, from the proof's layout");
+    expect(proof.texts).toContain("Spec 15.16: 624 bytes, by the design");
     const delivery = await labelsAt("delivery");
     expect(delivery.kinds).toContain("placeholder");
     expect(delivery.texts.find((t) => t.startsWith("Placeholder:"))).toContain("layout");
@@ -676,16 +684,16 @@ describe("a copied proof: it fails at the pairing check", () => {
     await jump("transcript");
     const desc = drawingText()?.desc ?? "";
     expect(desc).toContain(
-      `β = ${forB.beta}, γ = ${forB.gamma}, α = ${forB.alpha}, ζ = ${forB.zeta}, v = ${forB.v}, u = ${forB.u}`,
+      `γ = ${forB.gamma}, β = ${forB.beta}, α = ${forB.alpha}, ζ = ${forB.zeta}, v = ${forB.v}, u = ${forB.u}`,
     );
     expect(desc).toContain(`PI(ζ) = ${publicInputAt(inputsB, forB.zeta, table.n)}`);
     // The prover's, drawn for wallet A, are named beside them.
     expect(desc).toContain(
-      `β = ${forA.beta}, γ = ${forA.gamma}, α = ${forA.alpha}, ζ = ${forA.zeta}, v = ${forA.v}, u = ${forA.u}`,
+      `γ = ${forA.gamma}, β = ${forA.beta}, α = ${forA.alpha}, ζ = ${forA.zeta}, v = ${forA.v}, u = ${forA.u}`,
     );
     expect(forA.beta).not.toBe(forB.beta);
     expect(forA.zeta).not.toBe(forB.zeta);
-    expect(desc).toMatch(/every challenge but u differs/);
+    expect(desc).toMatch(/every challenge differs/);
     expect(summary()).toMatch(/wallet B/);
     expect(summary()).toMatch(/so does PI\(ζ\)/);
   });
@@ -756,7 +764,7 @@ describe("the verifier's stages name what they check", () => {
       /the public inputs it gathers itself \(the bounty's givens and the wallet that signed\)/,
     );
     expect(summary()).toMatch(/evaluates the public inputs at ζ, which gives PI\(ζ\)/);
-    expect(column()).toMatch(/β, γ, α, ζ, v, u/);
+    expect(column()).toMatch(/γ, β, α, ζ, v, u/);
   });
 
   it("the combination: [D], [F] and [E]", async () => {

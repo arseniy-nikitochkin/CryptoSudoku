@@ -232,14 +232,22 @@ function LiveRun({
       }
       canJump={(stage) => plan.path.includes(stage)}
       badges={
-        <>
+        op.simulated ? (
+          <>
+            {scheme.built ? null : (
+              <Badge appearance="outline" className="h-5 px-2 text-2xs">
+                Preview
+              </Badge>
+            )}
+            <Badge appearance="outline" className="h-5 px-2 text-2xs">
+              Stub prover
+            </Badge>
+          </>
+        ) : (
           <Badge appearance="outline" className="h-5 px-2 text-2xs">
-            Preview
+            Real proof
           </Badge>
-          <Badge appearance="outline" className="h-5 px-2 text-2xs">
-            Stub prover
-          </Badge>
-        </>
+        )
       }
       status={
         verifierRunning && inline && result.frames[verdict]?.status === "upcoming" ? (
@@ -248,11 +256,20 @@ function LiveRun({
       }
       footer={
         <>
-          <p data-hood-live-honesty="">
-            In a live run the stages are drawn, not computed: the stub prover and the stub verifier
-            perform none of them. How the proving time divides among the prover's stages is a
-            placeholder.
-          </p>
+          {op.simulated ? (
+            <p data-hood-live-honesty="">
+              In a live run the stages are drawn, not computed: the stub prover and the stub
+              verifier perform none of them. How the proving time divides among the prover's stages
+              is a placeholder.
+            </p>
+          ) : (
+            <p data-hood-live-honesty="">
+              The proof is really made in this browser and checked by the program. The stages are
+              drawn, not computed: they illustrate what happens without showing the real proof's
+              values. The prover reports only when it starts and ends, so how its time divides among
+              its stages is a placeholder, a share of the time measured for this board size.
+            </p>
+          )}
           {inline ? (
             <p data-hood-one-transaction="" className="mt-1.5">
               On-chain, the verifier's stages all happen inside one transaction, the one that also

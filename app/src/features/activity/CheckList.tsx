@@ -153,7 +153,8 @@ export function InstructionChecks({
       </header>
       {spec.provisional ? (
         <p className="text-ink-muted text-xs">
-          Provisional checks of the proof-mode preview, in the illustrative order of plan 2.3.
+          Checks of the simulation's STARK preview: the program has no such instruction, so their
+          order is illustrative.
         </p>
       ) : null}
       {inferred ? (

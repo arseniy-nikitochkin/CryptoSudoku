@@ -12,6 +12,7 @@ use solana_signer::Signer;
 use crate::abort::{lock, AbortSignal};
 use crate::error::{Error, Result};
 use crate::landing::Actor;
+use crate::provers::SolutionProver;
 use crate::retry::{Call, Env};
 use crate::rpc::RpcTransport;
 use crate::stores::{MemorySolutionStore, SolutionFilter, SolutionStore, StoredSolution};
@@ -35,6 +36,8 @@ pub(crate) struct Shared {
     /// The latest slot in which a commit landed, by bounty and solver.
     landed: Mutex<HashMap<(Address, Address), u64>>,
     next_transaction: AtomicU64,
+    /// The provers registered, in order.
+    provers: Vec<Arc<dyn SolutionProver>>,
 }
 
 impl Shared {
@@ -104,6 +107,14 @@ impl Shared {
         let held = landed.entry(key).or_insert(slot);
         *held = (*held).max(slot);
     }
+
+    /// The first prover registered for this scheme and board size.
+    pub fn prover_for(&self, scheme: u16, box_side: u8) -> Option<Arc<dyn SolutionProver>> {
+        self.provers
+            .iter()
+            .find(|prover| prover.scheme() == scheme && prover.supports(box_side))
+            .cloned()
+    }
 }
 
 /// A client of the Sudoku Bounty program. Its calls block. Clones share one state, also between
@@ -134,6 +145,7 @@ pub struct ClientBuilder {
     scheduler: Option<Arc<dyn Scheduler>>,
     poll_interval: Option<Duration>,
     read_timeout: Option<Duration>,
+    provers: Vec<Arc<dyn SolutionProver>>,
 }
 
 impl ClientBuilder {
@@ -205,6 +217,16 @@ impl ClientBuilder {
         }
     }
 
+    /// Registers a prover for `solve` in proof mode. Without one for a bounty's scheme and board
+    /// size, everything but proving works, and `solve` ends with
+    /// [`Error::ProverRequired`](crate::Error::ProverRequired). With the feature `arkworks`,
+    /// [`ArkworksGroth16`](crate::ArkworksGroth16) proves scheme 1. When several fit, the first
+    /// registered is used.
+    pub fn prover(mut self, prover: Arc<dyn SolutionProver>) -> Self {
+        self.provers.push(prover);
+        self
+    }
+
     /// The client.
     ///
     /// # Errors
@@ -246,6 +268,7 @@ impl ClientBuilder {
                 pending: Mutex::default(),
                 landed: Mutex::default(),
                 next_transaction: AtomicU64::new(1),
+                provers: self.provers,
             }),
         })
     }
@@ -346,6 +369,23 @@ impl SudokuBountyClient {
         actions::reveal(&self.shared, input, options)
     }
 
+    /// Solves a bounty, by its mode. In commit-reveal it is [`commit`](Self::commit), and the
+    /// caller goes on with [`reveal`](Self::reveal). In proof mode it proves, submits and is paid
+    /// in one call: it refuses before proving a wallet that has won it, a bounty that has expired
+    /// or is full, a wrong solution, a scheme without a registered prover for the board size and,
+    /// for a token, a token account that cannot be paid; then proves on a thread of its own, and
+    /// signs again until the expiry. A win of this wallet that the call did not land itself, seen
+    /// in the winner record, is a success with [`ProofOutcome::WonEarlier`](crate::ProofOutcome)
+    /// and no signature. The solution is never stored, sent or reported.
+    pub fn solve(&self, bounty: &Address, solution: &[u8]) -> Result<SolveResult> {
+        self.solve_with(Solve::new(*bounty, solution), &ActionOptions::default())
+    }
+
+    /// [`solve`](Self::solve) with its optional inputs and options.
+    pub fn solve_with(&self, input: Solve<'_>, options: &ActionOptions) -> Result<SolveResult> {
+        actions::solve(&self.shared, input, options)
+    }
+
     /// Pays the wallet's own prize. It does not wait: before the prize can be paid it ends with
     /// [`Error::WrongPhase`](crate::Error::WrongPhase) (with a sequence number not below the number
     /// of winners, it can be paid from the reveal deadline), or with [`Error::InvalidState`](crate::Error::InvalidState) when the
@@ -368,9 +408,9 @@ impl SudokuBountyClient {
     }
 
     /// Returns unwon prizes to the creator, and closes the bounty once every winner is paid. It
-    /// does not wait: before the reveal deadline it ends with
+    /// does not wait: before the reveal deadline, in proof mode the expiry, it ends with
     /// [`Error::WrongPhase`](crate::Error::WrongPhase), unless every prize is paid already. From
-    /// the reveal deadline it refunds what was not won; while winners are unpaid the accounts stay
+    /// that deadline it refunds what was not won; while winners are unpaid the accounts stay
     /// open, and the result says how many are unpaid (`closed` is false) until they are claimed.
     pub fn close_bounty(&self, bounty: &Address) -> Result<CloseBountyResult> {
         self.close_bounty_with(bounty, &ActionOptions::default())
@@ -385,8 +425,11 @@ impl SudokuBountyClient {
         actions::close_bounty(&self.shared, bounty, options)
     }
 
-    /// Closes the wallet's Submission when it will never be paid, and returns its rent. One that
-    /// can still be revealed or paid is refused.
+    /// Closes the wallet's Submission on a bounty when it will never be paid, or its winner record
+    /// once that bounty instance is gone, and returns the rent; the result says which. A
+    /// Submission that can still be revealed or paid, and a record whose bounty instance still
+    /// exists, are refused. When the wallet holds one of each at the bounty's addresses, a call
+    /// closes the Submission and the next one the record.
     pub fn recover_rent(&self, bounty: &Address) -> Result<RecoverRentResult> {
         self.recover_rent_with(bounty, &ActionOptions::default())
     }
@@ -410,9 +453,11 @@ impl SudokuBountyClient {
         reads::status(&self.shared, bounty, options)
     }
 
-    /// The bounties that match. Accounts this SDK cannot handle are left out: those of another
-    /// layout version, of another admission mode, or malformed. A solver can still enter a bounty
-    /// in the [`BountyPhase::Commit`] phase only: filter on it to find bounties to commit to.
+    /// The bounties that match, in both modes unless the filter names one. Accounts this SDK cannot
+    /// handle are left out: those of another layout version, of an unknown admission mode, or
+    /// malformed. A bounty whose scheme has no registered prover is listed all the same. A solver
+    /// can still enter a bounty in the [`BountyPhase::Commit`] or [`BountyPhase::Open`] phase only:
+    /// filter on them to find bounties to solve.
     pub fn list_bounties(&self, filter: &BountyFilter) -> Result<Vec<BountyStatus>> {
         self.list_bounties_with(filter, &AbortSignal::new())
     }
@@ -439,6 +484,26 @@ impl SudokuBountyClient {
         abort: &AbortSignal,
     ) -> Result<Vec<SubmissionListing>> {
         reads::list_submissions(&self.shared, bounty, abort)
+    }
+
+    /// Winner records: by bounty, the winners of that proof-mode bounty's instance; by solver, the
+    /// records whose rent can be recovered, those whose bounty instance no longer exists.
+    /// Malformed accounts are left out, and so is a record whose address holds a Bounty this SDK
+    /// cannot read.
+    pub fn list_winner_records(
+        &self,
+        filter: &WinnerRecordFilter,
+    ) -> Result<Vec<WinnerRecordListing>> {
+        self.list_winner_records_with(filter, &AbortSignal::new())
+    }
+
+    /// [`list_winner_records`](Self::list_winner_records) with an abort signal.
+    pub fn list_winner_records_with(
+        &self,
+        filter: &WinnerRecordFilter,
+        abort: &AbortSignal,
+    ) -> Result<Vec<WinnerRecordListing>> {
+        reads::list_winner_records(&self.shared, filter, abort)
     }
 
     /// Describes a mint: its token program, decimals, authorities and extensions.
@@ -486,8 +551,9 @@ impl SudokuBountyClient {
 /// signing, except where said, and sign and send nothing. The wallet and the fee payer appear as
 /// signers in the instructions.
 ///
-/// `create_bounty_*`, `claim_*`, `close_bounty_*` and `close_submission` in the docs below are the
-/// names of the program's instructions: each form picks the SOL or the token one itself.
+/// `create_bounty_*`, `claim_*`, `close_bounty_*`, `submit_proof_*`, `close_submission` and
+/// `close_winner_record` in the docs below are the names of the program's instructions: each form
+/// picks the SOL or the token one itself.
 pub struct Instructions<'a> {
     client: &'a SudokuBountyClient,
 }
@@ -522,7 +588,17 @@ impl Instructions<'_> {
         actions::built_close(&self.client.shared, bounty)
     }
 
-    /// `close_submission`.
+    /// In commit-reveal, [`commit`](Self::commit). In proof mode, `submit_proof_*` with the
+    /// creation of the solver's token account when it is missing: it makes the checks of `solve`,
+    /// proves in the calling thread, and stores nothing. The instruction data holds the proof, never
+    /// the solution.
+    pub fn solve(&self, bounty: &Address, solution: &[u8]) -> Result<BuiltInstructions> {
+        actions::built_solve(&self.client.shared, bounty, solution)
+    }
+
+    /// `close_submission`, or `close_winner_record`: what [`recover_rent`] would close.
+    ///
+    /// [`recover_rent`]: SudokuBountyClient::recover_rent
     pub fn recover_rent(&self, bounty: &Address) -> Result<BuiltInstructions> {
         actions::built_recover(&self.client.shared, bounty)
     }

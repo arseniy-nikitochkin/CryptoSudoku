@@ -1,224 +1,284 @@
 /**
- * The "Prove with" menu and the prove button (spec 8 "Proof-mode preview in
- * phase 1", 15.2): a prover is fetched only when a scheme is chosen, never
- * while idle, on hover or on focus, and only that scheme's.
+ * The "Prove with" menu and the prove button (spec 8 "Proof mode", "Solving"; 15.2): the menu
+ * shows the bounty's one scheme with its figures; a scheme this app has no prover for is shown by
+ * its id and cannot be solved; while a proof runs the control says it runs in this browser, shows
+ * the time so far beside the time measured for the board size, and offers to cancel, which sends
+ * nothing; a second press while it runs starts nothing.
  */
 
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { useState } from "react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { maskOf, SCHEMES, schemeByKey } from "../../src/chain/index.ts";
-import { controlledLoaders } from "./helpers.ts";
+import { ChainError } from "../../src/chain/errors.ts";
+import { SCHEMES } from "../../src/chain/index.ts";
+import { ProveAction } from "../../src/features/bounty/ProveAction.tsx";
+import { ProveWithMenu } from "../../src/features/proof/ProveWithMenu.tsx";
 
-const loaders = vi.hoisted(() => ({ api: null as null | ReturnType<typeof controlledLoaders> }));
-
-vi.mock("../../src/features/proof/provers.ts", () => ({
-  proverLoader: (scheme: { id: number; key: string }) =>
-    (loaders.api as ReturnType<typeof controlledLoaders>).proverLoader(scheme),
+// The run the control follows: none until a test gives one.
+const hold = vi.hoisted(() => ({ op: null as unknown }));
+vi.mock("../../src/features/proof/run.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/features/proof/run.ts")>()),
+  useProofOperation: () => hold.op,
 }));
 
-const { ProveWithMenu } = await import("../../src/features/proof/ProveWithMenu.tsx");
-const { ProveAction } = await import("../../src/features/bounty/ProveAction.tsx");
+/** A running proof operation whose prover started `agoMs` milliseconds ago. */
+function provingOp(agoMs: number) {
+  return {
+    status: "running",
+    startedAt: Date.now() - agoMs - 10,
+    steps: [{ step: "prove", startedAt: Date.now() - agoMs }],
+    proof: null,
+  };
+}
 
-const GROTH = schemeByKey("groth16-arkworks");
-const STARK = schemeByKey("stark-plonky3");
-const BOTH = [GROTH.id, STARK.id];
-
-let api: ReturnType<typeof controlledLoaders>;
-beforeEach(() => {
-  api = controlledLoaders();
-  loaders.api = api;
+afterEach(() => {
+  cleanup();
+  hold.op = null;
 });
-afterEach(() => cleanup());
 
-function Menu(props: { onStatus?: (id: number, s: string) => void }) {
-  const [value, setValue] = useState<number | null>(null);
-  return (
-    <ProveWithMenu
-      accepted={maskOf(BOTH)}
-      value={value}
-      onChange={setValue}
-      boxSide={2}
-      {...(props.onStatus ? { onProverStatus: props.onStatus } : {})}
-    />
-  );
-}
-
-const radio = (key: string) =>
-  document.querySelector<HTMLInputElement>(`[data-scheme="${key}"] input`) as HTMLInputElement;
-const line = () => document.querySelector("[data-prover]") as HTMLElement;
-
-async function settle() {
-  await act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
-  });
-}
+const cards = () => [...document.querySelectorAll("[data-scheme]")];
 
 describe("ProveWithMenu", () => {
-  it("shows one card per accepted scheme and fetches nothing before a choice, on hover or on focus", () => {
-    render(<Menu />);
-    expect(document.querySelectorAll("[data-scheme]")).toHaveLength(2);
-    expect(line().dataset.prover).toBe("idle");
-    expect(line().textContent).toContain("Nothing is fetched before.");
-    const card = document.querySelector(`[data-scheme="${STARK.key}"]`) as HTMLElement;
-    fireEvent.mouseEnter(card);
-    fireEvent.mouseOver(card);
-    fireEvent.pointerEnter(card);
-    fireEvent.focus(radio(STARK.key));
-    expect(api.requested).toEqual([]);
-    expect(api.fetched).toEqual([]);
-  });
-
-  // Spec 8: a simulated world saved before 2026-12-28 may hold a preview bounty with several
-  // schemes; its "Prove with" menu shows each of them.
-  it("a bounty saved with several schemes, from before 2026-12-28, shows a card for each", () => {
-    render(
-      <ProveWithMenu
-        accepted={maskOf(SCHEMES.map((x) => x.id))}
-        value={null}
-        onChange={() => {}}
-        boxSide={2}
-      />,
-    );
-    expect(
-      [...document.querySelectorAll("[data-scheme]")].map((e) => e.getAttribute("data-scheme")),
-    ).toEqual(SCHEMES.map((x) => x.key));
-  });
-
   it.each(SCHEMES.map((x) => [x.key, x] as const))(
-    "a bounty that accepts %s, its one scheme, shows one card for it, and no Sunspot or Noir (spec 8, 15.2, 15.5)",
+    "a bounty with scheme %s shows one card, for that scheme alone, and no Sunspot or Noir (spec 8, 15.2, 15.5)",
     (_key, scheme) => {
-      render(
-        <ProveWithMenu
-          accepted={maskOf([scheme.id])}
-          value={null}
-          onChange={() => {}}
-          boxSide={2}
-        />,
-      );
-      expect(document.querySelectorAll("[data-scheme]")).toHaveLength(1);
-      expect(document.querySelector("[data-scheme]")?.getAttribute("data-scheme")).toBe(scheme.key);
+      render(<ProveWithMenu scheme={scheme.id} boxSide={2} network="simulation" />);
+      expect(cards()).toHaveLength(1);
+      expect(cards()[0]?.getAttribute("data-scheme")).toBe(scheme.key);
       expect(document.body.textContent).not.toMatch(/Sunspot|Noir/);
     },
   );
 
-  it("choosing a scheme fetches only that scheme's prover, once", async () => {
-    const statuses: string[] = [];
-    render(<Menu onStatus={(id, s) => statuses.push(`${id}:${s}`)} />);
-    fireEvent.click(radio(STARK.key));
-    expect(api.requested).toEqual([STARK.key]);
-    expect(api.fetched).toEqual([STARK.id]);
-    expect(line().dataset.prover).toBe("loading");
-    expect(statuses).toEqual([`${STARK.id}:loading`]);
-    api.pending.get(STARK.id)?.resolve();
-    await settle();
-    expect(line().dataset.prover).toBe("ready");
-    expect(statuses).toEqual([`${STARK.id}:loading`, `${STARK.id}:ready`]);
-    expect(api.fetched).not.toContain(GROTH.id);
+  it("never lists the other schemes: no radio group to choose from, one radio, checked", () => {
+    render(<ProveWithMenu scheme={2} boxSide={3} network="devnet" />);
+    const radios = [...document.querySelectorAll<HTMLInputElement>("input[type=radio]")];
+    expect(radios).toHaveLength(1);
+    expect(radios[0]?.checked).toBe(true);
+    expect(radios[0]?.value).toBe("2");
   });
 
-  it("choosing another scheme fetches that one too, and a late answer of the first does not change the line", async () => {
-    render(<Menu />);
-    fireEvent.click(radio(STARK.key));
-    fireEvent.click(radio(GROTH.key));
-    expect(api.fetched).toEqual([STARK.id, GROTH.id]);
-    api.pending.get(STARK.id)?.resolve();
-    await settle();
-    expect(line().dataset.prover).toBe("loading");
-    api.pending.get(GROTH.id)?.resolve();
-    await settle();
-    expect(line().dataset.prover).toBe("ready");
+  it("marks each figure as measured, an estimate or a placeholder, and says on what", () => {
+    render(<ProveWithMenu scheme={1} boxSide={2} network="devnet" />);
+    const marks = [...document.querySelectorAll("[data-figure]")].map((e) =>
+      e.getAttribute("data-figure"),
+    );
+    expect(marks.length).toBeGreaterThan(0);
+    for (const m of marks) expect(["measured", "estimate", "placeholder"]).toContain(m);
+    // Spec 15.4: 192 bytes; 15.12: 0.09 s for 4x4; docs/compute.md: 90,169 units.
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("192 B");
+    expect(text).toContain("90 ms");
+    expect(text).toContain("90,169 CU");
+    expect(document.querySelector("[data-figure-sources]")?.textContent).toMatch(/Measured/);
   });
 
-  it("a prover that fails to load says so and can be chosen again to retry", async () => {
-    render(<Menu />);
-    fireEvent.click(radio(GROTH.key));
-    api.pending.get(GROTH.id)?.reject(new Error("network"));
-    await settle();
-    expect(line().dataset.prover).toBe("failed");
-    expect(line().textContent).toContain("did not load");
+  it("says on devnet that the prover is downloaded when Prove is pressed, not before, and on the simulation that a stub stands in", () => {
+    render(<ProveWithMenu scheme={1} boxSide={2} network="devnet" />);
+    expect(document.querySelector("[data-prover-note]")?.textContent).toMatch(
+      /downloaded when you press Prove, not before/,
+    );
+    cleanup();
+    render(<ProveWithMenu scheme={1} boxSide={2} network="simulation" />);
+    expect(document.querySelector("[data-prover-note]")?.textContent).toMatch(/stub/);
+    expect(document.body.textContent).toMatch(/Simulation · stub prover/);
   });
+
+  it.each([
+    [1, "devnet"],
+    [2, "devnet"],
+    [3, "devnet"],
+    [1, "simulation"],
+    [3, "simulation"],
+  ] as const)(
+    "the prover list of scheme %i on %s says that whoever made the keys could forge a proof (15.6)",
+    (id, network) => {
+      render(<ProveWithMenu scheme={id} boxSide={2} network={network} />);
+      const warning = document.querySelectorAll('[data-warning="one-party-setup"]');
+      expect(warning).toHaveLength(1);
+      expect(warning[0]?.textContent).toMatch(/could forge a proof and take the prizes/);
+      expect(warning[0]?.textContent).toMatch(/devnet only/);
+    },
+  );
+
+  it("the preview scheme shows no such warning, nor does a scheme that cannot be solved here", () => {
+    render(<ProveWithMenu scheme={65_002} boxSide={2} network="simulation" />);
+    expect(document.querySelector('[data-warning="one-party-setup"]')).toBeNull();
+    cleanup();
+    render(<ProveWithMenu scheme={777} boxSide={2} network="devnet" />);
+    expect(document.querySelector('[data-warning="one-party-setup"]')).toBeNull();
+  });
+
+  it("a preview scheme is marked as one on the simulation", () => {
+    render(<ProveWithMenu scheme={65_002} boxSide={2} network="simulation" />);
+    expect(document.body.textContent).toMatch(/preview/);
+  });
+
+  it.each([
+    ["an unknown id", 777, "devnet"],
+    ["the unused 65001", 65_001, "simulation"],
+    ["a preview on devnet", 65_002, "devnet"],
+    ["scheme 0", 0, "simulation"],
+  ] as const)(
+    "%s is shown by its id, and the menu says it cannot be solved here",
+    (_l, id, network) => {
+      render(<ProveWithMenu scheme={id} boxSide={2} network={network} />);
+      const note = document.querySelector(`[data-scheme-unsupported="${id}"]`);
+      expect(note).not.toBeNull();
+      expect(note?.textContent).toContain(`scheme ${id}`);
+      expect(note?.textContent).toMatch(/cannot be solved here/);
+      expect(note?.textContent).toMatch(/creator can close it/);
+      expect(document.querySelector("input[type=radio]")).toBeNull();
+    },
+  );
 });
 
 describe("ProveAction", () => {
   const onSubmit = vi.fn();
-  beforeEach(() => onSubmit.mockClear());
-  const button = () =>
-    screen.getByRole("button", { name: /Choose a scheme to prove with|Prove and submit/ });
+  const onCancel = vi.fn();
+  beforeEach(() => {
+    onSubmit.mockClear();
+    onCancel.mockClear();
+  });
 
-  function renderAction(state: { status: "idle" } | { status: "running" } = { status: "idle" }) {
-    return render(
+  function renderAction(
+    props: Partial<Parameters<typeof ProveAction>[0]> = {},
+    state: Parameters<typeof ProveAction>[0]["state"] = { status: "idle" },
+  ) {
+    const element = (p: typeof props, s: typeof state) => (
       <ProveAction
         bounty="BountyAddr"
-        acceptedSchemes={BOTH}
+        scheme={1}
         boxSide={2}
-        state={state}
+        network="devnet"
+        state={s}
+        since={null}
         onSubmit={onSubmit}
-      />,
+        onCancel={onCancel}
+        {...p}
+      />
     );
+    const view = render(element(props, state));
+    return { rerender: (s: typeof state, p: typeof props = props) => view.rerender(element(p, s)) };
   }
+  const button = () => screen.getByRole("button", { name: /Prove and submit/ });
 
-  it("stays disabled and asks for a scheme until one is chosen", () => {
+  it("offers Prove and submit for the bounty's scheme, which sends one submit when pressed", () => {
     renderAction();
-    expect(button().textContent).toBe("Choose a scheme to prove with");
-    expect(button().getAttribute("aria-disabled")).toBe("true");
-    fireEvent.click(button());
-    expect(onSubmit).not.toHaveBeenCalled();
-    expect(api.fetched).toEqual([]);
-  });
-
-  it("stays busy while the prover loads, ignores presses, then submits the chosen scheme", async () => {
-    renderAction();
-    fireEvent.click(radio(STARK.key));
-    expect(button().textContent).toBe("Prove and submit");
-    expect(button().getAttribute("aria-busy")).toBe("true");
-    fireEvent.click(button());
-    expect(onSubmit).not.toHaveBeenCalled();
-    api.pending.get(STARK.id)?.resolve();
-    await settle();
-    expect(button().getAttribute("aria-busy")).toBeNull();
-    expect(button().getAttribute("aria-disabled")).toBeNull();
-    fireEvent.click(button());
-    expect(onSubmit).toHaveBeenCalledExactlyOnceWith(STARK.id);
-  });
-
-  it("is disabled again when the chosen scheme's prover failed to load", async () => {
-    renderAction();
-    fireEvent.click(radio(GROTH.key));
-    api.pending.get(GROTH.id)?.reject(new Error("offline"));
-    await settle();
-    expect(button().getAttribute("aria-disabled")).toBe("true");
-    fireEvent.click(button());
-    expect(onSubmit).not.toHaveBeenCalled();
-  });
-
-  it("is busy while the action runs, and the menu folds to one line", async () => {
-    const view = renderAction();
-    fireEvent.click(radio(GROTH.key));
-    api.pending.get(GROTH.id)?.resolve();
-    await settle();
-    view.rerender(
-      <ProveAction
-        bounty="BountyAddr"
-        acceptedSchemes={BOTH}
-        boxSide={2}
-        state={{ status: "running" }}
-        onSubmit={onSubmit}
-      />,
+    expect(document.querySelector("[data-scheme]")?.getAttribute("data-scheme")).toBe(
+      "groth16-arkworks",
     );
-    expect(button().getAttribute("aria-busy")).toBe("true");
-    expect(document.querySelector("[data-prover]")).toBeNull();
-    expect(screen.getByText(/Proving with/)).toBeTruthy();
+    fireEvent.click(button());
+    expect(onSubmit).toHaveBeenCalledTimes(1);
   });
 
-  it("choosing a second scheme makes the button busy again until that prover has loaded", async () => {
-    renderAction();
-    fireEvent.click(radio(GROTH.key));
-    api.pending.get(GROTH.id)?.resolve();
-    await settle();
-    expect(button().getAttribute("aria-busy")).toBeNull();
-    fireEvent.click(radio(STARK.key));
-    expect(button().getAttribute("aria-busy")).toBe("true");
+  it("offers no button for a scheme it has no prover for, and says so with the id", () => {
+    renderAction({ scheme: 65_003, network: "devnet" });
+    expect(screen.queryByRole("button", { name: /Prove and submit/ })).toBeNull();
+    expect(document.querySelector('[data-scheme-unsupported="65003"]')).not.toBeNull();
+  });
+
+  it("before the prover has started its first text is 'Getting ready', and it does not yet say the proof is made", () => {
+    renderAction({ scheme: 3, boxSide: 3 }, { status: "running" });
+    const proving = document.querySelector('[data-proving="running"]');
+    expect(proving?.textContent).toMatch(/^Getting ready/);
+    expect(proving?.textContent).not.toMatch(/in this browser/);
+    // Cancelling is offered from the start.
+    expect(screen.getByRole("button", { name: /Cancel the proof/ })).not.toBeNull();
+  });
+
+  it("while it runs says the proof is made in this browser, with the time so far beside the time measured for the board size, and a cancel", () => {
+    hold.op = provingOp(700);
+    renderAction({ scheme: 3, boxSide: 3 }, { status: "running" });
+    const proving = document.querySelector('[data-proving="running"]');
+    expect(proving?.textContent).toMatch(/in this browser/);
+    expect(proving?.textContent).toMatch(/So far/);
+    // Spec 15.15: 0.8 s for 9x9 with Circom.
+    expect(proving?.textContent).toMatch(/Measured for a 9x9 board\s*800 ms/);
+    expect(proving?.textContent).toMatch(/Cancelling before the proof is made sends nothing/);
+    fireEvent.click(screen.getByRole("button", { name: /Cancel the proof/ }));
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("states the time measured for each built scheme on a 4x4 board (spec 15.12, 15.14, 15.15)", () => {
+    for (const [scheme, text] of [
+      [1, "90 ms"],
+      [2, "300 ms"],
+      [3, "150 ms"],
+    ] as const) {
+      hold.op = provingOp(50);
+      renderAction({ scheme }, { status: "running" });
+      expect(document.querySelector('[data-proving="running"]')?.textContent).toContain(text);
+      cleanup();
+    }
+  });
+
+  it("a second press while it runs starts nothing, and the button shows it is busy", () => {
+    renderAction({}, { status: "running" });
+    const b = button();
+    expect(b.getAttribute("aria-busy")).toBe("true");
+    fireEvent.click(b);
+    fireEvent.click(b);
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("when the run is over the button works again", () => {
+    const r = renderAction({}, { status: "running" });
+    fireEvent.click(button());
+    expect(onSubmit).not.toHaveBeenCalled();
+    r.rerender({ status: "idle" });
+    fireEvent.click(button());
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  it("is disabled, with the reason, when actions cannot run on the network", () => {
+    renderAction({ unavailable: "Devnet is not reachable." });
+    fireEvent.click(button());
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain("Devnet is not reachable.");
+  });
+
+  describe("a prover whose files cannot be loaded (spec 8 'After a deploy')", () => {
+    const failed = (check: string, raw: string) => ({
+      status: "failed" as const,
+      error: new ChainError({ kind: "client-check", check, raw, instruction: null }),
+    });
+    const reload = vi.fn();
+    beforeEach(() => {
+      reload.mockClear();
+      Object.defineProperty(window, "location", {
+        configurable: true,
+        value: { ...window.location, reload },
+      });
+    });
+
+    it("says so in its own words, with a reload button, and that the reload clears the digits", () => {
+      renderAction(
+        {},
+        failed("prover-not-loaded", 'The prover\'s key file "k.bin" could not be loaded (404).'),
+      );
+      const text = document.body.textContent ?? "";
+      expect(text).toMatch(/could not be loaded/);
+      expect(text).toMatch(/nothing was sent/i);
+      expect(text).toMatch(/reload the page/i);
+      expect(text).toMatch(/clears the digits/);
+      const reloadButton = document.querySelector("[data-reload]") as HTMLElement;
+      expect(reloadButton).not.toBeNull();
+      fireEvent.click(reloadButton);
+      expect(reload).toHaveBeenCalledTimes(1);
+    });
+
+    it("another prover failure keeps its own message and offers no reload", () => {
+      renderAction({}, failed("prover", "The prover ran out of memory."));
+      const text = document.body.textContent ?? "";
+      expect(text).toContain("The prover ran out of memory");
+      expect(text).not.toMatch(/clears the digits/);
+      expect(document.querySelector("[data-reload]")).toBeNull();
+      expect(screen.queryByRole("button", { name: /Reload/ })).toBeNull();
+    });
+
+    it("a failure that is not the prover's offers no reload either", () => {
+      renderAction({}, failed("prover-required", "No prover."));
+      expect(document.querySelector("[data-reload]")).toBeNull();
+    });
   });
 });

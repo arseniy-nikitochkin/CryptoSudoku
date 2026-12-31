@@ -36,7 +36,10 @@ use pinocchio_token::instructions::{CloseAccount, TransferChecked};
 use crate::{
     accounts::SignerAccount,
     error::SudokuBountyError,
-    state::{Asset, Bounty, BountyAccount, SubmissionAccount, BOUNTY_DISCRIMINATOR, BOUNTY_SEED},
+    state::{
+        Asset, Bounty, BountyAccount, SubmissionAccount, WinnerRecordAccount, BOUNTY_DISCRIMINATOR,
+        BOUNTY_SEED,
+    },
     token::TokenMint,
 };
 
@@ -163,7 +166,17 @@ pub fn close_submission_account(
     close_program_account(submission, recipient, program_id)
 }
 
-/// A Bounty or Submission handle whose lamports the routines in this module
+/// Closes a WinnerRecord account as [`close_submission_account`] closes a
+/// Submission.
+pub fn close_winner_record_account(
+    record: WinnerRecordAccount<'_>,
+    recipient: &mut AccountView,
+    program_id: &Address,
+) -> ProgramResult {
+    close_program_account(record, recipient, program_id)
+}
+
+/// A handle of one of the program's accounts, whose lamports the routines in this module
 /// move, and which they close.
 trait ProgramAccount: Sized {
     fn view(&self) -> &AccountView;
@@ -195,7 +208,19 @@ impl ProgramAccount for SubmissionAccount<'_> {
     }
 }
 
-/// Closes an account owned by this program, a Bounty or a Submission: moves
+impl ProgramAccount for WinnerRecordAccount<'_> {
+    fn view(&self) -> &AccountView {
+        WinnerRecordAccount::view(self)
+    }
+    fn set_lamports(&mut self, lamports: u64) {
+        WinnerRecordAccount::set_lamports(self, lamports);
+    }
+    fn close(self) -> ProgramResult {
+        WinnerRecordAccount::close(self)
+    }
+}
+
+/// Closes an account owned by this program, whatever its type: moves
 /// all its lamports to `recipient`, then releases it to the System Program with
 /// no data. Refuses any other account (`InvalidAccountOwner`), so it can never
 /// be applied to the vault, which the token program owns.
@@ -390,7 +415,7 @@ fn record_refund(bounty: &mut BountyAccount<'_>, asset: Asset) -> Result<u64, Pr
     Ok(amount)
 }
 
-/// Moves lamports from a Bounty or Submission account to another account. The
+/// Moves lamports from one of the program's accounts to another account. The
 /// debit is applied before the credit is read, so the total is unchanged even
 /// if both are the same account.
 fn move_lamports(

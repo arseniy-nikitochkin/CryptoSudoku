@@ -48,10 +48,14 @@ const SCHEDULE: Array<[string, string]> = [
   ["Schedule", "≤ 365 days"],
 ];
 
-/** Verification cost on Solana, estimated (spec 15.4). */
+/**
+ * Verification cost on Solana: Groth16's measured, the whole submit_proof_sol
+ * instruction from 4x4 to 16x16 (docs/compute.md); PLONK is not built and not measured (spec 15.16),
+ * and the STARK is an estimate (spec 15.7).
+ */
 const PROOF_SYSTEMS: Array<[ProofSystem, string]> = [
-  ["groth16", "80k–120k CU"],
-  ["plonk", "≈968k CU"],
+  ["groth16", "90k–131k CU"],
+  ["plonk", "not measured"],
   ["stark", "several transactions"],
 ];
 
@@ -132,7 +136,11 @@ function Landing() {
           />
           <AdmissionRoute
             title="Zero-knowledge proof"
-            status={<Badge appearance="outline">Phase 2 · preview</Badge>}
+            status={
+              <Badge tone="success" dot>
+                Available
+              </Badge>
+            }
             lead="A proof convinces the program the board is solved while the solution stays private."
             steps={PROOF_STEPS}
             footer={
@@ -149,7 +157,8 @@ function Landing() {
           />
         </div>
         <p className="text-ink-faint text-xs">
-          Verification costs are estimates, not measurements.
+          Groth16's cost is measured, for the program's whole proof instruction. PLONK is planned
+          and not measured, and STARK's is an estimate.
         </p>
       </section>
 

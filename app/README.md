@@ -1,6 +1,8 @@
 # Sudoku Bounty web app
 
-The browser client of spec section 8: TanStack Start with React, server-rendered on a Cloudflare Worker named `sudoku` and served at https://sudoku.chainworks.workers.dev. It reads and acts on the deployed program on devnet through the TypeScript SDK (`@sudoku-bounty/sdk`); a first visit opens devnet. A network switch also offers a simulation of the program in the browser, which needs no wallet or SOL. Every screen says which of the two it shows. The app refuses an RPC endpoint whose genesis hash is not devnet's.
+The browser client of spec section 8: TanStack Start with React, server-rendered on a Cloudflare Worker named `sudoku` and served at https://sudoku.chainworks.workers.dev. It reads and acts on the deployed program on devnet through the TypeScript SDK (`@sudoku-bounty/sdk`); a first visit opens devnet. A network switch also offers a simulation of the program in the browser, which needs no wallet or SOL. Every screen says which of the two it shows. The app refuses an RPC endpoint whose genesis hash is not devnet's. Both networks offer proof mode: on devnet the SDK's provers (`@sudoku-bounty/sdk/provers/arkworks` and `/gnark`) and `@sudoku-bounty/prover-circom` make the proof in a Web Worker in the browser and the program verifies it; the simulation uses stub provers.
+
+The app is under GPL-3.0 ([LICENSE](LICENSE)), because the Circom prover it ships contains snarkjs, which is. Its footer links to the source code.
 
 ## Layout
 
@@ -26,7 +28,7 @@ app/
     chain/                      ChainGateway; devnet/ is its adapter over the SDK, simulated/ the in-browser simulation of the program
     features/board/             the board input component
     features/activity/          narrator, transaction pipeline, program checks; ActivityPanel.tsx is the dock's content
-    features/proof/             mode switch, scheme menu, proof pipeline, chunked upload
+    features/proof/             mode switch, scheme choice, "Prove with" menu, figures, compact proof view, chunked upload (simulation)
     features/bounty/            create form, lists, bounty page
     features/devnet/            endpoint check, funding and faucet notes
     features/wallet/            wallet menu, Wallet Standard client, the devnet demo key
@@ -58,7 +60,7 @@ Configuration, read at build time: `VITE_RPC_URL` (default `https://api.devnet.s
 
 - Each route file is split into its own chunk by TanStack Start. Do not export components from a route file; put shared route pieces in `src/routes/-components/` and app-wide ones in `src/ui/` or `src/layout/`.
 - A heavy component or module is wrapped with `lazyWithPreload` or `preloadable` from `src/lib/preload.ts`. It is warmed after first paint with `usePreloadOnIdle` or `preloadOnIdle`, and loaded at once on intent by spreading `intentHandlers(x.preload)` on the control that needs it.
-- Prover modules and their keys use `{ prefetch: "on-demand" }`: fetched only when a scheme is chosen, never while idle, on hover or on focus (spec 15.2).
+- Prover modules and their keys are fetched only when the user starts a proof, never while idle, on hover or on focus (spec 15.2). `chain/devnet/provers.ts` imports a prover on its first proof; the SDK's prover then starts its worker, which fetches the WebAssembly module and the board size's key. Pages render on the server, which never proves, so the provers stay out of the Worker's bundle. Chunks that hold no prover but are needed only for a proof use `{ prefetch: "on-demand" }`.
 - No chain data is rendered on the server. Routes that show chain data render skeletons in SSR, at the final size, and fill in on the client.
 - Nothing shifts when data arrives: reserve the space, use `BoardSkeleton` and `BOARD_FIT` for boards, keep the board's square aspect ratio.
 
@@ -68,7 +70,8 @@ Configuration, read at build time: `VITE_RPC_URL` (default `https://api.devnet.s
 - Server-rendered markup has no `style` attribute: the CSP blocks it. Use classes, literal lookup classes for computed values, or set styles through the CSSOM (`element.style.setProperty`) after hydration.
 - The Worker serves pages and files only. Do not add `createServerFn` or server routes; the middleware answers them with 404.
 - Connections go to the app's origin and the configured RPC endpoint only. A new origin is a change to spec 8 first.
-- No solution, witness, proof, commitment or stored solution goes into a URL, a cookie or a request to the Worker.
+- The pages' policy allows no WebAssembly. Only the files under `/assets/` (public/_headers), whose policy is the one Web Workers run under, allow WebAssembly and fetches from the app's own origin: that is where a prover's worker compiles its module and loads its keys.
+- No solution, witness, proof, commitment or stored solution goes into a URL, a cookie or a request to the Worker. The solution of a proof-mode bounty is not stored at all: it stays on the board on the page.
 
 ### Design
 

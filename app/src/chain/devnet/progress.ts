@@ -26,6 +26,14 @@
  *   The SDK reports a landed error right after the status that shows it,
  *   before any timer runs, so success is decided on a timer or at the end.
  *
+ * - "proving": a `prove` step, with the scheme, the board size and the time
+ *   measured for that size (spec 8 "Under the hood": the prover reports only
+ *   its start and its end, and the stages follow placeholder shares of that
+ *   time). "proved": the step finished, then `proof.generated` with the
+ *   proving time and the proof's size. A proof that never came, because the
+ *   action was cancelled or the prover failed, finishes the step as not ok
+ *   when the action ends.
+ *
  * `tx.finalized` may come after `operation.finished`.
  */
 
@@ -34,11 +42,13 @@ import type { ProgressReport } from "@sudoku-bounty/sdk";
 import type { ChainErrorDetail } from "../errors.ts";
 import type { ChainEventInput, InstructionSummary } from "../events.ts";
 import { INSTRUCTIONS, MAX_TRANSACTION_SIZE } from "../program.ts";
+import { measuredFor, schemeById } from "../schemes.ts";
 import { type MessageInstruction, nameInstruction, summarizeInstruction } from "./message.ts";
 import type { SentMessage } from "./transport.ts";
 
 type Failed = Extract<ProgressReport, { type: "failed" }>;
 type Signed = Extract<ProgressReport, { type: "signed" }>;
+type Proving = Extract<ProgressReport, { type: "proving" | "proved" }>;
 
 /**
  * What became of the transactions an operation sent, for an error whose text
@@ -104,6 +114,9 @@ export class ProgressMapper {
   private readonly landed = new Map<string, "ok" | "failed">();
   private readonly context: ProgressContext;
   private offSend: (() => void) | null;
+  /** The `prove` step that runs, with when it started. */
+  private proving: { readonly stepId: string; readonly startedAt: number } | null = null;
+  private steps = 0;
 
   constructor(context: ProgressContext) {
     this.context = context;
@@ -131,6 +144,13 @@ export class ProgressMapper {
   /** Signatures made for a transaction. */
   attemptsOf(txId: string | null): number {
     return txId === null ? 0 : (this.txs.get(txId)?.attempt ?? 0);
+  }
+
+  /** Compute units the transaction of a signature used, as its processed report gave them. */
+  computeUnitsOf(signature: string | null): number | null {
+    if (signature === null) return null;
+    const txId = this.bySignature.get(signature);
+    return txId === undefined ? null : (this.txs.get(txId)?.computeUnits ?? null);
   }
 
   /** True once anything was signed. */
@@ -165,6 +185,7 @@ export class ProgressMapper {
   flush(): void {
     this.offSend?.();
     this.offSend = null;
+    this.endProving(false, {});
     for (const tx of this.txs.values()) {
       this.release(tx, false);
       this.settle(tx);
@@ -240,6 +261,10 @@ export class ProgressMapper {
   private handle(report: ProgressReport): void {
     if (report.type === "outcome") {
       this.flush();
+      return;
+    }
+    if (report.type === "proving" || report.type === "proved") {
+      this.prover(report);
       return;
     }
     // A signature not sent by the time of its transaction's next report never reached the transport.
@@ -362,6 +387,58 @@ export class ProgressMapper {
         this.last = txId;
         return;
     }
+  }
+
+  /** The prover's start and end, which carry no transaction. */
+  private prover(report: Proving): void {
+    const operationId = this.context.operationId;
+    if (report.type === "proving") {
+      this.endProving(false, {});
+      const stepId = `${operationId}/prove/${++this.steps}`;
+      this.proving = { stepId, startedAt: Date.now() };
+      const info = schemeById(report.scheme);
+      const measuredMs = info ? measuredFor(info.figures.browserProvingTime, report.boxSide) : null;
+      this.emit({
+        type: "step.started",
+        operationId,
+        stepId,
+        step: "prove",
+        detail: {
+          scheme: report.scheme,
+          boxSide: report.boxSide,
+          ...(measuredMs === null ? {} : { measuredMs }),
+        },
+        // The stages are drawn with placeholder shares of the measured time.
+        placeholder: true,
+      });
+      return;
+    }
+    this.endProving(true, { bytes: report.proofBytes, provingMs: report.provingMs });
+    this.emit({
+      type: "proof.generated",
+      operationId,
+      scheme: report.scheme,
+      bytes: report.proofBytes,
+      stub: false,
+      provingMs: report.provingMs,
+      delivery: "inline",
+      chunks: 0,
+    });
+  }
+
+  private endProving(ok: boolean, detail: Record<string, number>): void {
+    const running = this.proving;
+    if (running === null) return;
+    this.proving = null;
+    this.emit({
+      type: "step.finished",
+      operationId: this.context.operationId,
+      stepId: running.stepId,
+      step: "prove",
+      ok,
+      detail,
+      durationMs: detail.provingMs ?? Date.now() - running.startedAt,
+    });
   }
 
   /** Shows what is held for `tx`: a final failure, or a confirmation without one. */

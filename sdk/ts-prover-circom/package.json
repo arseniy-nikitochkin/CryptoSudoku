@@ -1,0 +1,37 @@
+{
+  "name": "@sudoku-bounty/prover-circom",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "The Circom prover of Sudoku Bounty, for the TypeScript SDK. It contains snarkjs and is under GPL-3.0",
+  "license": "GPL-3.0-only",
+  "engines": {
+    "node": ">=24"
+  },
+  "sideEffects": [
+    "./src/worker.ts"
+  ],
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "scripts": {
+    "setup:devnet": "node setup/devnet-setup.ts",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check .",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@sudoku-bounty/sdk": "workspace:*",
+    "snarkjs": "0.8.1"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.12",
+    "@solana/kit": "8.6.0",
+    "@types/node": "26.6.12",
+    "typescript": "7.1.2",
+    "vitest": "5.1.2"
+  }
+}

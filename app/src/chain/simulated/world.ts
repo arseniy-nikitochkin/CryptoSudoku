@@ -25,10 +25,17 @@ import {
   type WinnerRecordAccount,
 } from "../types.ts";
 
-/** The `localStorage` key of the world; the version changes when the layout does. */
-export const WORLD_STORAGE_KEY = "sudoku-bounty/sim/world/v2";
+/**
+ * The `localStorage` key of the world; the version changes when the layout
+ * does. Version 3 has the program's proof mode: one `scheme` per bounty and
+ * the winner record of 15.10. A world saved before it is replaced (spec 8).
+ */
+export const WORLD_STORAGE_KEY = "sudoku-bounty/sim/world/v3";
 /** Keys of earlier layouts, removed when a world is loaded. */
-const LEGACY_WORLD_KEYS: readonly string[] = ["sudoku-bounty/sim/world/v1"];
+const LEGACY_WORLD_KEYS: readonly string[] = [
+  "sudoku-bounty/sim/world/v1",
+  "sudoku-bounty/sim/world/v2",
+];
 /** Signatures of applied transactions a world remembers, newest last. */
 export const APPLIED_SIGNATURES_KEPT = 1_024;
 
@@ -38,10 +45,10 @@ type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 export type SimBounty = Mutable<BountyAccount>;
 /** A Submission the simulated program writes. */
 export type SimSubmission = Mutable<SubmissionAccount>;
-/** A winner record (provisional). */
+/** A winner record (15.10). */
 export type SimWinnerRecord = Mutable<WinnerRecordAccount>;
 
-/** A proof buffer (provisional, illustrative). */
+/** A proof buffer of the chunked STARK preview (illustrative, simulation only). */
 export interface SimProofBuffer extends Mutable<ProofBufferAccount> {
   /** Which chunks have landed. */
   chunks: boolean[];
@@ -98,7 +105,7 @@ export interface SimIdentity {
 
 /** Everything the simulation persists. */
 export interface WorldState {
-  version: 2;
+  version: 3;
   /** Local `Date.now()` when the world was seeded; a reset makes a new world with a new value. */
   seededAt: number;
   /** Local `Date.now()` when the world was last saved; on load the chain clock catches up from it. */
@@ -131,7 +138,7 @@ export interface WorldState {
 /** An empty world at the given chain time. */
 export function emptyWorld(slot: number, unixMs: number): WorldState {
   return {
-    version: 2,
+    version: 3,
     seededAt: Date.now(),
     savedAt: Date.now(),
     revision: 0,
@@ -262,7 +269,7 @@ const isBounty = shape({
   claimed: isNat,
   refunded: isBool,
   mode: isNat,
-  schemes: isNat,
+  scheme: isNat,
   creator: isAddr,
   mint: isAddr,
   vault: isAddr,
@@ -313,12 +320,12 @@ const isTokenAccount = shape({
 
 const isWinnerRecord = shape({
   address: isAddr,
-  provisional: oneOf(true),
+  discriminator: oneOf(3),
+  version: oneOf(1),
+  bump: isNat,
   bounty: isAddr,
   solver: isAddr,
   bountyCreatedSlot: isNat,
-  scheme: isNat,
-  slotIndex: isNat,
 });
 
 const isProofBuffer = shape({
@@ -357,7 +364,7 @@ const isIdentity = shape({
 });
 
 const isWorld = shape({
-  version: oneOf(2),
+  version: oneOf(3),
   seededAt: isNum,
   savedAt: isNum,
   revision: isNat,

@@ -21,7 +21,7 @@ pub struct Bounty {
     pub claimed: u8,
     pub refunded: u8,
     pub mode: u8,
-    pub schemes: u16,
+    pub scheme: u16,
     pub creator: Address,
     pub mint: Address,
     pub vault: Address,

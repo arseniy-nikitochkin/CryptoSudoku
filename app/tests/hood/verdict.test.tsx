@@ -77,7 +77,7 @@ interface Levers {
  * act on the run at that moment: cancel it, lose its transactions, or let the bounty expire.
  */
 async function endedRun(
-  key: "groth16-arkworks" | "plonk-circom" | "stark-plonky3",
+  key: "groth16-arkworks" | "plonk-gnark" | "stark-plonky3",
   react: (e: ChainEvent, lever: Levers) => void,
   options: { boxSide?: 2 | 3; dropFromStart?: boolean } = {},
 ): Promise<ProofRun> {
@@ -112,7 +112,7 @@ async function endedRun(
     const made = await gw.createBounty(
       createInput(p, {
         mode: "proof",
-        schemes: [scheme.id],
+        scheme: scheme.id,
         winners: 2,
         schedule: { expiresIn: 3_600 },
       }),
@@ -125,7 +125,7 @@ async function endedRun(
     let error: unknown = null;
     await gw
       .proveAndSubmit(
-        { bounty: made.bounty, solution: p.solution, scheme: scheme.id },
+        { bounty: made.bounty, solution: p.solution },
         { signer: solver, signal: controller.signal },
       )
       .catch((e: unknown) => {
@@ -285,7 +285,7 @@ beforeAll(async () => {
   plonk = await plonkRun();
   stark = await starkRun();
   starkExpired = await starkRun({ expire: true });
-  more.plonkNeverLands = await endedRun("plonk-circom", () => {}, { dropFromStart: true });
+  more.plonkNeverLands = await endedRun("plonk-gnark", () => {}, { dropFromStart: true });
   more.starkOpen = await endedRun("stark-plonky3", (e, l) => {
     if (e.type === "step.finished" && e.step === "derive-addresses") l.drop();
   });
