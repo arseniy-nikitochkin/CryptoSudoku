@@ -1,8 +1,13 @@
-//! Plonky3's own verifier compiled for Solana, to measure what it costs. It runs in one
-//! instruction and needs far more than a transaction's compute limit, so it runs only in
-//! Mollusk with the limit raised. Not the program.
+//! Two verifiers of the 4x4 sudoku STARK as a Solana program, to measure what they cost. Not
+//! the program: the proof is in an account that nothing binds to its signer.
 //!
-//! Instruction data: log2 of the rows, log2 of the blowup, the queries, the grinding bits,
+//! `OWN` as the first byte runs `verifier`, written for this statement; the givens (16) follow.
+//! Its accounts are those below, with the proof in the layout of `stark_4x4::flat`.
+//!
+//! Without it, Plonky3's own verifier runs. It needs far more than a transaction's compute
+//! limit, so it runs only in Mollusk with the limit raised.
+//!
+//! Its instruction data: log2 of the rows, log2 of the blowup, the queries, the grinding bits,
 //! log2 of the folding arity, log2 of the final polynomial's length; then the givens (16).
 //! Accounts: the wallet; an account whose data is the proof.
 
@@ -11,6 +16,8 @@ use stark_4x4::{
     config::{config, Params, Proof},
     public_inputs, SudokuAir,
 };
+
+pub mod verifier;
 
 pinocchio::program_entrypoint!(process_instruction);
 
@@ -30,6 +37,14 @@ pub fn process_instruction(
     let [wallet, proof, ..] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
+    if let Some((&OWN, givens)) = data.split_first() {
+        let givens = givens
+            .try_into()
+            .map_err(|_| ProgramError::InvalidInstructionData)?;
+        let proof = proof.try_borrow()?;
+        return verifier::verify(wallet.address().as_array(), givens, words(&proof)?)
+            .map_err(ProgramError::Custom);
+    }
     let (&[log_rows, log_blowup, queries, query_pow, log_arity, log_final], givens) = data
         .split_first_chunk::<6>()
         .ok_or(ProgramError::InvalidInstructionData)?;
@@ -50,6 +65,19 @@ pub fn process_instruction(
     let inputs = public_inputs(wallet.address().as_array(), givens);
     p3_uni_stark::verify(&config(params, [0; 32]), &SudokuAir, &proof, &inputs)
         .map_err(|_| ProgramError::Custom(REFUSED))
+}
+
+/// First byte that runs `verifier`.
+pub const OWN: u8 = 254;
+
+/// The proof's bytes as words. The runtime aligns account data to 8 bytes.
+fn words(bytes: &[u8]) -> Result<&[u32], ProgramError> {
+    // SAFETY: every bit pattern is a u32, and `align_to` puts only aligned, whole words within
+    // `bytes` into the middle slice.
+    match unsafe { bytes.align_to::<u32>() } {
+        ([], words, []) => Ok(words),
+        _ => Err(ProgramError::Custom(verifier::WRONG_LENGTH)),
+    }
 }
 
 /// Instruction data that runs `operations` instead of the verifier.
@@ -87,7 +115,7 @@ fn operations(seed: &Address) -> ProgramResult {
         block[..32].copy_from_slice(&digest);
     }
     units();
-    black_box((x, block));
+    let _ = black_box((x, block));
     Ok(())
 }
 

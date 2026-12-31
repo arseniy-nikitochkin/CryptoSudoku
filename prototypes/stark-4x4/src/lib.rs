@@ -85,6 +85,7 @@ pub fn public_inputs(wallet: &[u8; 32], givens: &[u8; CELLS]) -> Vec<Val> {
 }
 
 pub mod config;
+pub mod flat;
 
 pub const SOLUTION: [u8; CELLS] = [1, 2, 3, 4, 3, 4, 1, 2, 2, 1, 4, 3, 4, 3, 2, 1];
 pub const GIVENS: [u8; CELLS] = [1, 0, 0, 4, 0, 4, 1, 0, 0, 1, 4, 0, 4, 0, 0, 1];

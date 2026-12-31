@@ -3500,6 +3500,7 @@ dependencies = [
  "p3-uni-stark",
  "pinocchio",
  "postcard",
+ "sha2 0.11.0",
  "solana-account",
  "solana-address 2.8.0",
  "solana-define-syscall 5.4.0",

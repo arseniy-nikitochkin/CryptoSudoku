@@ -1,13 +1,15 @@
 # Prototype of milestone M17
 
-A 4x4 sudoku STARK with Plonky3 0.8.0 in its hiding mode, proved natively and checked by Plonky3's own verifier inside a Solana runtime. It measures what the design of step 3 (section 15.4 of [docs/spec.md](../../docs/spec.md)) depends on: proof size and compute. It is not part of the product and has had no independent review.
+A 4x4 sudoku STARK with Plonky3 0.8.0 in its hiding mode, proved natively and checked inside a Solana runtime by two verifiers: Plonky3's own, and one written for this statement. It measures what the design of step 3 (section 15.4 of [docs/spec.md](../../docs/spec.md)) depends on: proof size and compute. It is not part of the product and has had no independent review.
 
 | Path | Content |
 | --- | --- |
 | `src/lib.rs` | The statement as constraints, and its public inputs |
 | `src/config.rs` | The proof system's configuration |
 | `src/bin/measure.rs` | Proof size, security and proving time for a range of parameters |
-| `onchain/` | Plonky3's verifier as a Solana program, and its cost under Mollusk |
+| `src/flat.rs` | The proof's layout for the verifier written for this statement |
+| `onchain/src/verifier.rs` | That verifier |
+| `onchain/` | Both verifiers as a Solana program, their tests, and their cost under Mollusk |
 
 It is a Cargo workspace of its own, so its dependencies cannot move the versions pinned for the program.
 
@@ -65,8 +67,34 @@ One operation, 100 runs each, loop included:
 
 A query reads 92 base-field values from three trees, 64 of them from the quotient. The proof of the third row carries 655 sibling digests and has 3 folding rounds.
 
+## The verifier for this statement
+
+`onchain/src/verifier.rs` accepts the proofs of the third row and no other parameters. It reads the proof in place, allocates nothing, and runs within a transaction's own limits.
+
+| What | Value |
+| --- | --- |
+| Compute units, 20 proofs | 341,718 to 358,212, about a fourteenth of Plonky3's verifier |
+| Proof in its layout, one example | 47,092 bytes |
+
+The cost varies with the number of sibling digests. Three things make it cheap:
+
+- `%` is one instruction on Solana, so products are reduced with it and not with Montgomery's method.
+- The proof's values stay in the scaled form Plonky3 stores and hashes. Every step but the constraints is linear in them.
+- The trace is opened at one point only, so a query needs one division, and all queries share one inversion.
+
+### Tests
+
+- It accepts 60 proofs with different wallets and randomness, all accepted by Plonky3's verifier.
+- It refuses a change of one bit in each of a proof's 11,445 words, every changed wallet byte and given, every field element plus the prime, and wrong lengths.
+- It refuses proofs of a wrong solution, which are honest but for the constraints.
+- The three fixed byte strings it absorbs are compared with what Plonky3 hashes.
+- 14 checks were removed one at a time. The tests noticed 13. The other one refuses a challenge that lies in the trace's domain, which happens with a chance of about 2^-118.
+
+Not covered: a proof whose only fault is that its columns are not polynomials of low degree. The check that refuses it is reached by damaged proofs, but they also fail elsewhere. Such a proof needs a prover written to cheat.
+
 ## What follows from it
 
-- The upload dominates: at about 1,000 bytes per transaction, the third row takes 47 transactions.
-- **Estimate, not measured:** a verifier written for this one statement needs 0.6 to 0.9 million units for the third row, so it would fit one transaction. It adds up about 800 hashes, 2,000 column terms and 66 folds from the table above, and leaves out Plonky3's parsing, allocation and symbolic evaluation.
+- **One transaction verifies the proof** and can pay in the same step, using about a quarter of the limit of 1.4 million units. No verification over several transactions is needed.
+- **The upload is what remains.** At about 1,000 bytes per transaction, the third row takes about 48 transactions.
+- Plonky3 salts each of the 8 quotient chunks in a leaf separately. One salt per leaf would save about 4,900 bytes, but needs a commitment scheme of our own in the prover.
 - Constraints of a lower degree would shrink the quotient's share of each query.

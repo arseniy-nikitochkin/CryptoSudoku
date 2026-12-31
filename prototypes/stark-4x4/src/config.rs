@@ -24,7 +24,19 @@ impl CryptographicHasher<u8, [u8; 32]> for Sha256 {
 #[cfg(not(target_os = "solana"))]
 pub fn sha256(bytes: &[u8]) -> [u8; 32] {
     use sha2::Digest;
+    RECORD.with_borrow_mut(|record| {
+        if let Some(record) = record {
+            record.push(bytes.to_vec());
+        }
+    });
     sha2::Sha256::digest(bytes).into()
+}
+
+#[cfg(not(target_os = "solana"))]
+std::thread_local! {
+    /// When set, every input this thread hashes. Tests read the transcript's fixed parts from it.
+    pub static RECORD: core::cell::RefCell<Option<alloc::vec::Vec<alloc::vec::Vec<u8>>>> =
+        const { core::cell::RefCell::new(None) };
 }
 
 #[cfg(target_os = "solana")]

@@ -131,3 +131,59 @@ fn operations() {
         ProgramResult::Success
     );
 }
+
+/// Within a transaction's own limits: 1.4 million units and the default heap of 32 KiB.
+#[test]
+fn cost_of_the_verifier_for_this_statement() {
+    let p = stark_4x4::flat::PARAMS;
+    let (mut lowest, mut highest) = (u64::MAX, 0);
+    for seed in 0..20 {
+        let wallet = [seed ^ 0xa5; 32];
+        let proof = prove(
+            &config(p, [seed; 32]),
+            &SudokuAir,
+            trace(&SOLUTION, p.log_rows),
+            &public_inputs(&wallet, &GIVENS),
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+        let bytes: Vec<u8> = stark_4x4::flat::flat(&proof)
+            .iter()
+            .flat_map(|w| w.to_le_bytes())
+            .collect();
+        let run = |wallet: [u8; 32], proof: &[u8]| {
+            let mollusk = Mollusk::new(
+                &PROGRAM,
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../target/deploy/stark_4x4_onchain"
+                ),
+            );
+            let (wallet, buffer) = (
+                Address::new_from_array(wallet),
+                Address::new_from_array([3; 32]),
+            );
+            let instruction = Instruction {
+                program_id: PROGRAM,
+                accounts: vec![
+                    AccountMeta::new_readonly(wallet, false),
+                    AccountMeta::new_readonly(buffer, false),
+                ],
+                data: [&[stark_4x4_onchain::OWN][..], &GIVENS].concat(),
+            };
+            let accounts = [(wallet, account(vec![])), (buffer, account(proof.to_vec()))];
+            mollusk.process_instruction(&instruction, &accounts)
+        };
+        let result = run(wallet, &bytes);
+        assert_eq!(result.program_result, ProgramResult::Success, "seed {seed}");
+        lowest = lowest.min(result.compute_units_consumed);
+        highest = highest.max(result.compute_units_consumed);
+        if seed == 0 {
+            println!("{} bytes", bytes.len());
+            assert!(run([1; 32], &bytes).program_result.is_err());
+            let mut damaged = bytes.clone();
+            *damaged.last_mut().unwrap() ^= 1;
+            assert!(run(wallet, &damaged).program_result.is_err());
+        }
+    }
+    println!("own verifier: {lowest} to {highest} units over 20 proofs");
+}
