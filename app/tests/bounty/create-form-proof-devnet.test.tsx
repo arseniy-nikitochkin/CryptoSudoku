@@ -2,7 +2,8 @@
  * The creator's form in proof mode on devnet (spec 8 "Proof mode": "Creating", "A one-party setup",
  * "A program without the scheme"; 15.2): the form has the admission switch, one expiry in place of
  * the two deadlines and one radio group of the schemes the SDK knows and the app can prove, ids 1 to
- * 3; the one-party warning is beside the choice; the create sends one `scheme`; and a program that
+ * 4; the one-party warning is beside the choice of 1 to 3, and PLONK (4) says instead that its
+ * verifier is unaudited and that it is for devnet only (15.16); the create sends one `scheme`; and a program that
  * refuses it with `UnsupportedScheme` or `UnsupportedMode` is reported as one that does not accept
  * this kind of bounty yet, with nothing deposited. The gateway is a fake devnet one.
  */
@@ -61,14 +62,15 @@ describe("the creator's form on devnet offers proof mode", () => {
     expect(document.querySelector("[data-admission=commit-reveal]")).toBeNull();
   });
 
-  it("in proof mode offers one radio group of exactly the schemes 1 to 3, built ones, no preview", async () => {
+  it("in proof mode offers one radio group of exactly the schemes 1 to 4, built ones, no preview", async () => {
     await open();
     await toProof();
     expect(screen.getByRole("group", { name: "Proof scheme" })).toBeTruthy();
-    expect(schemeRadios().map((r) => Number(r.value))).toEqual([1, 2, 3]);
+    expect(schemeRadios().map((r) => Number(r.value))).toEqual([1, 2, 3, 4]);
     expect(new Set(schemeRadios().map((r) => r.name)).size).toBe(1);
     expect(schemeRadios().filter((r) => r.checked)).toHaveLength(1);
-    expect(body()).not.toMatch(/PLONK|STARK|preview/i);
+    expect(body()).toMatch(/PLONK/);
+    expect(body()).not.toMatch(/STARK|preview/i);
     expect(
       document.querySelectorAll('fieldset[data-selected] input[type="checkbox"]'),
     ).toHaveLength(0);
@@ -94,6 +96,29 @@ describe("the creator's form on devnet offers proof mode", () => {
       );
       expect(warning?.textContent).toMatch(/devnet only/);
     }
+  });
+
+  it("PLONK's choice carries no one-party warning, and says that its verifier is unaudited and that it is for devnet only", async () => {
+    await open();
+    await toProof();
+    await act(async () => {
+      fireEvent.click(
+        document.querySelector<HTMLInputElement>(
+          '[data-scheme="plonk-gnark"] input',
+        ) as HTMLInputElement,
+      );
+    });
+    const item = document.querySelector('[data-scheme="plonk-gnark"]') as HTMLElement;
+    expect(item.querySelector('[data-warning="one-party-setup"]')).toBeNull();
+    expect(document.querySelector('[data-warning="one-party-setup"]')).toBeNull();
+    expect(item.querySelectorAll('[data-warning="unaudited-verifier"]')).toHaveLength(1);
+    expect(item.textContent).toMatch(/unaudited/i);
+    expect(item.textContent).toMatch(/devnet only/i);
+    expect(
+      schemeRadios()
+        .filter((r) => r.checked)
+        .map((r) => Number(r.value)),
+    ).toEqual([4]);
   });
 
   it("asks for one expiry, and no commit window", async () => {

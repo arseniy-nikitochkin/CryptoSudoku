@@ -54,7 +54,7 @@ pub enum Error {
     /// No prover registered with the client proves the bounty's scheme for its board size
     /// (`docs/spec.md` 7.5). Nothing was proved or sent. Register one with
     /// [`ClientBuilder::prover`](crate::ClientBuilder::prover). For a scheme of the table that
-    /// this SDK has no prover for, schemes 2 and 3, the message says that it can only be proved in a
+    /// this SDK has no prover for, schemes 2 to 4, the message says that it can only be proved in a
     /// browser or with the TypeScript SDK.
     #[error("{}", prover_required_text(*scheme, *box_side))]
     ProverRequired {

@@ -115,7 +115,8 @@ describe("a live run is drawn, not computed", () => {
     expect(line).toMatch(/placeholder/);
     expect(line).toMatch(/proving time divides among the prover's stages/);
     expect(root.textContent).toContain("Stub prover");
-    expect(root.textContent).toContain("Preview");
+    // PLONK is a built scheme (15.2), so the view is not marked as a preview.
+    expect(root.textContent).not.toContain("Preview");
   });
 
   it("no stage is labelled as computed with toy parameters in a live run: every value is drawn", async () => {
@@ -151,15 +152,18 @@ describe("a live run is drawn, not computed", () => {
     }
   });
 
-  it("the stub's compute is a placeholder beside the spec's estimate of over 148,000 units, and the proof's size is the design's 624 bytes", async () => {
+  it("a built scheme's compute is the measured figure, with no estimate of 148,000 and no placeholder, and the proof's size is 624 bytes", async () => {
     show(good);
     await ready();
     await click(railButton("pairing"));
     const texts = honestyTexts();
-    expect(texts).toContain("Spec 15.16: over 148,000 compute units");
-    expect(texts).toContain("Placeholder: the stub verifier's compute");
-    expect(column()).toMatch(/Stub's compute[\d,]+ CU/);
-    expect(column()).not.toMatch(/968,000|mosaic-plonk/);
+    expect(texts.some((t) => /148,000/.test(t))).toBe(false);
+    expect(honestyKinds()).toContain("measured");
+    expect(texts).not.toContain("Placeholder: the stub verifier's compute");
+    expect(column()).toContain("Compute, measured on the devnet build");
+    expect(column()).not.toMatch(/968,000|mosaic-plonk|not written yet/);
+    await click(railButton("proof"));
+    expect(column()).toMatch(/624 B/);
     await click(railButton("delivery"));
     expect(honestyTexts().find((t) => t.startsWith("Placeholder:"))).toContain("stub's proof");
   });

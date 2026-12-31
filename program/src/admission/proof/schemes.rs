@@ -7,10 +7,7 @@
 
 use pinocchio::{error::ProgramError, ProgramResult};
 
-use super::{
-    groth16::{self, VerifyingKey},
-    PublicInputs,
-};
+use super::{groth16, plonk, PublicInputs};
 use crate::error::SudokuBountyError;
 
 /// Groth16 over BLS12-381 with arkworks, under the devnet test keys (spec 15.6).
@@ -27,15 +24,27 @@ pub const GROTH16_GNARK_TEST: u16 = 2;
 #[cfg(feature = "devnet-test-keys")]
 pub const GROTH16_CIRCOM_TEST: u16 = 3;
 
+/// PLONK over BLS12-381 with gnark, under Ethereum's KZG ceremony (spec 15.16).
+/// Not a test key, but its verifier is unaudited, so it is compiled in only with
+/// the test keys.
+#[cfg(feature = "devnet-test-keys")]
+pub const PLONK_GNARK: u16 = 4;
+
 /// Starts the file of every key made by a one-party setup, whose operator could
 /// forge proofs. Such a key is compiled in only with `devnet-test-keys`, with
 /// this marker beside it, so that a test finds it in a binary (spec 15.6).
 #[cfg(feature = "devnet-test-keys")]
 pub const INSECURE_SETUP_MARKER: &[u8] = b"sudoku-bounty/insecure-test-setup/v1";
 
+/// Starts the file of every key whose verifier nobody outside the project has
+/// audited, for the same kind of test (spec 15.16).
+#[cfg(feature = "devnet-test-keys")]
+pub const UNAUDITED_VERIFIER_MARKER: &[u8] = b"sudoku-bounty/unaudited-verifier/v1";
+
 /// A proof system with the key of one scheme and board size.
 pub enum Verifier {
-    Groth16(VerifyingKey<'static>),
+    Groth16(groth16::VerifyingKey<'static>),
+    Plonk(plonk::VerifyingKey<'static>),
 }
 
 impl Verifier {
@@ -62,6 +71,11 @@ impl Verifier {
             (GROTH16_CIRCOM_TEST, 3) => test_key(include_bytes!("keys/circom/9x9.vk")),
             #[cfg(feature = "devnet-test-keys")]
             (GROTH16_CIRCOM_TEST, 4) => test_key(include_bytes!("keys/circom/16x16.vk")),
+            // The domain's size and the number of public inputs of each circuit.
+            #[cfg(feature = "devnet-test-keys")]
+            (PLONK_GNARK, 2) => plonk_key(include_bytes!("keys/plonk/4x4.vk"), 9, 3),
+            #[cfg(feature = "devnet-test-keys")]
+            (PLONK_GNARK, 3) => plonk_key(include_bytes!("keys/plonk/9x9.vk"), 12, 5),
             _ => Err(SudokuBountyError::UnsupportedScheme.into()),
         }
     }
@@ -70,6 +84,7 @@ impl Verifier {
     pub fn verify(&self, inputs: &PublicInputs, proof: &[u8]) -> ProgramResult {
         match self {
             Verifier::Groth16(key) => groth16::verify(key, inputs.as_slice(), proof),
+            Verifier::Plonk(key) => plonk::verify(key, inputs.as_slice(), proof),
         }
     }
 }
@@ -80,5 +95,16 @@ fn test_key(file: &'static [u8]) -> Result<Verifier, ProgramError> {
     let key = file
         .strip_prefix(INSECURE_SETUP_MARKER)
         .ok_or(SudokuBountyError::InvalidVerifyingKey)?;
-    Ok(Verifier::Groth16(VerifyingKey::parse(key)?))
+    Ok(Verifier::Groth16(groth16::VerifyingKey::parse(key)?))
+}
+
+/// Reads a PLONK key file, which must start with its marker.
+#[cfg(feature = "devnet-test-keys")]
+fn plonk_key(file: &'static [u8], log_size: u32, inputs: usize) -> Result<Verifier, ProgramError> {
+    let key = file
+        .strip_prefix(UNAUDITED_VERIFIER_MARKER)
+        .ok_or(SudokuBountyError::InvalidVerifyingKey)?;
+    Ok(Verifier::Plonk(plonk::VerifyingKey::parse(
+        key, log_size, inputs,
+    )?))
 }

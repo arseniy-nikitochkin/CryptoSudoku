@@ -142,8 +142,9 @@ export function bountyWarnings(
   // Only a commit-reveal bounty has a reveal that could publish the solution.
   if (b.mode === 0 && sameBoardInCommit.length > 0)
     warnings.push({ kind: "same-board-in-commit", bounties: sameBoardInCommit });
-  if (b.mode === 1 && schemeById(b.scheme)?.onePartySetup)
-    warnings.push({ kind: "one-party-setup", scheme: b.scheme });
+  const scheme = b.mode === 1 ? schemeById(b.scheme) : null;
+  if (scheme?.onePartySetup) warnings.push({ kind: "one-party-setup", scheme: b.scheme });
+  else if (scheme?.built) warnings.push({ kind: "unaudited-verifier", scheme: b.scheme });
   return warnings;
 }
 

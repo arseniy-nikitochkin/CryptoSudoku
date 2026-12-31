@@ -9,6 +9,7 @@ import (
 	"github.com/consensys/gnark/constraint"
 	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/frontend/cs/r1cs"
+	"github.com/consensys/gnark/frontend/cs/scs"
 )
 
 // ChunkLen is the number of bytes packed into one public input (15.3).
@@ -43,6 +44,11 @@ func New(boxSide int) *Circuit {
 		Clues:   make([]frontend.Variable, cells),
 		boxSide: boxSide,
 	}
+}
+
+// CompilePlonk builds the gates of a board size for PLONK (15.16).
+func CompilePlonk(boxSide int) (constraint.ConstraintSystem, error) {
+	return frontend.Compile(ecc.BLS12_381.ScalarField(), scs.NewBuilder, New(boxSide))
 }
 
 // Compile builds the constraint system of a board size.

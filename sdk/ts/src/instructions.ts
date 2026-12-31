@@ -244,7 +244,7 @@ export async function buildCreate(
   const givens = board.cells.reduce((count, cell) => (cell === 0 ? count : count + 1), 0);
   if (mint === null) {
     const work: ComputeWork = {
-      instructions: [{ name: "createBountySol", boxSide: board.boxSide, givens }],
+      instructions: [{ name: "createBountySol", boxSide: board.boxSide, givens, scheme }],
       searchBumps: [bounty.bump],
       tokenAccountsCreated: [],
     };
@@ -319,6 +319,7 @@ export async function buildCreate(
         name: "createBountyToken",
         boxSide: board.boxSide,
         givens,
+        scheme,
         token: mintVariant(kind, read.parsed.extensionTypes.length),
       },
     ],
@@ -752,7 +753,7 @@ export function buildCloseSubmission(
  * Builds `submit_proof_sol` or `submit_proof_token` for `solver`, the wallet the proof was made
  * for (spec 15.10). For a token bounty the prize goes to the solver's associated token account,
  * created first when missing, after the checks a claim makes (`prepareTokenPayout`). The compute
- * limit is the measured cost for the board size and the token, plus the address searches, plus 10%
+ * limit is the measured cost for the board size, the token and the scheme, plus the address searches, plus 10%
  * (spec 7.5).
  *
  * @param payer Pays for a token account that has to be created.
@@ -782,7 +783,7 @@ export async function buildSubmitProof(
         ),
       ],
       computeUnits: computeUnitLimit({
-        instructions: [{ name: "submitProofSol", boxSide: bounty.boxSide }],
+        instructions: [{ name: "submitProofSol", boxSide: bounty.boxSide, scheme: bounty.scheme }],
         searchBumps: [record.bump],
         tokenAccountsCreated: [],
       }),
@@ -810,7 +811,14 @@ export async function buildSubmitProof(
       ),
     ],
     computeUnits: computeUnitLimit({
-      instructions: [{ name: "submitProofToken", boxSide: bounty.boxSide, token: payout.variant }],
+      instructions: [
+        {
+          name: "submitProofToken",
+          boxSide: bounty.boxSide,
+          token: payout.variant,
+          scheme: bounty.scheme,
+        },
+      ],
       // The solver signs, so the program does not derive the destination (spec 15.10); creating
       // it searches its address in the Associated Token Account program.
       searchBumps: [record.bump],

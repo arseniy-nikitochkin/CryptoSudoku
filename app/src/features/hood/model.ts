@@ -141,7 +141,8 @@ export interface DrawingProps<D = unknown> {
  * The honesty labels of spec 8. "toy": a value the lab computes with toy
  * parameters. "drawn": drawn, not computed (curve points, pairings, and every
  * stage of a live run). "simplified": constraints simpler than a real circuit's.
- * "estimate": a spec figure with its section. "placeholder": a size, time or
+ * "estimate": a spec figure with its section. "measured": a
+ * figure measured on the devnet build. "placeholder": a size, time or
  * compute figure that is not an estimate. "stub": the stub prover or verifier.
  * "fixed-seed": randomness from a fixed seed, which the page states.
  */
@@ -152,6 +153,7 @@ export type HonestyLabel =
   | { readonly kind: "stub" }
   | { readonly kind: "fixed-seed"; readonly seed: string }
   | { readonly kind: "estimate"; readonly source: string; readonly text: string }
+  | { readonly kind: "measured"; readonly text: string }
   | { readonly kind: "placeholder"; readonly text: string };
 
 /** A labelled value shown beside a drawing, such as "Constraints · 103". */

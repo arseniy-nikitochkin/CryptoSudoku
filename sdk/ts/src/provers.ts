@@ -42,6 +42,12 @@ export const PROOF_SCHEMES: readonly ProofScheme[] = [
     boxSides: [2, 3, 4],
     onePartySetup: true,
   },
+  {
+    id: 4,
+    name: "PLONK over BLS12-381, gnark",
+    boxSides: [2, 3],
+    onePartySetup: false,
+  },
 ];
 
 /** The scheme with this id, or null when the table has none. */

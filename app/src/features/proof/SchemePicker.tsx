@@ -5,7 +5,7 @@ import type { BoxSide } from "../../sudoku/index.ts";
 import { Badge, PROOF_SYSTEM_LABELS, toneClasses } from "../../ui/Badge.tsx";
 import { RadioChip } from "../../ui/CheckboxChip.tsx";
 import { IconAlert } from "../../ui/icons.tsx";
-import { ONE_PARTY_SETUP } from "../bounty/WarningList.tsx";
+import { ONE_PARTY_SETUP, UNAUDITED_VERIFIER } from "../bounty/WarningList.tsx";
 import { deliveryText, type FigureMark, figureRows } from "./figures.ts";
 
 const SYSTEMS: readonly ProofSystem[] = ["groth16", "plonk", "stark"];
@@ -43,6 +43,7 @@ const MARK_TONE: Record<FigureMark, string> = {
   measured: "text-success",
   estimate: "text-ink-muted",
   placeholder: "text-ink-faint",
+  none: "text-ink-faint",
 };
 
 /**
@@ -218,14 +219,16 @@ function SchemeOption({
           ))}
         </ul>
       ) : null}
-      {checked && scheme.onePartySetup ? (
+      {checked && scheme.built ? (
         // Beside the choice (spec 8 "A one-party setup"), so that it is read with it.
         <p
           className="flex items-start gap-2.5 px-1 text-ink-muted text-sm animate-enter"
-          data-warning="one-party-setup"
+          data-warning={scheme.onePartySetup ? "one-party-setup" : "unaudited-verifier"}
         >
           <IconAlert size={16} className="mt-0.5 shrink-0 text-warning" />
-          <span className="min-w-0">{ONE_PARTY_SETUP}</span>
+          <span className="min-w-0">
+            {scheme.onePartySetup ? ONE_PARTY_SETUP : UNAUDITED_VERIFIER}
+          </span>
         </p>
       ) : null}
     </li>

@@ -72,6 +72,14 @@ ark-ff = { version = "=0.6.0", default-features = false }
 ark-groth16 = { version = "=0.6.0", default-features = false }
 ark-serialize = { version = "=0.6.0", default-features = false }
 ark-snark = { version = "=0.6.0", default-features = false }
+# The reference PLONK verifier of the tests (spec 15.16) hashes with a SHA-256
+# that is not the program's own `solana-sha256-hasher`; the version already in
+# Cargo.lock.
+sha2 = "=0.10.9"
+
+# The program's PLONK verifier on the host with a hasher that records its calls,
+# so `plonk_hashes` can compare every hash with the reference's (spec 15.16).
+plonk-hash-recording = { path = "tests/hash-recording" }
 
 [[bench]]
 name = "compute"

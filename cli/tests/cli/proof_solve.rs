@@ -375,8 +375,8 @@ fn a_bounty_that_does_not_exist_is_refused() {
 }
 
 #[test]
-fn a_bounty_of_scheme_2_or_3_is_refused_with_the_places_that_can_prove_it() {
-    for (scheme, name) in [(2u16, "gnark"), (3, "Circom")] {
+fn a_bounty_of_scheme_2_3_or_4_is_refused_with_the_places_that_can_prove_it() {
+    for (scheme, name) in [(2u16, "gnark"), (3, "Circom"), (4, "PLONK")] {
         let s = {
             let fx = Fx::devnet();
             let asset = fx.default_asset(Kind::Sol);

@@ -17,6 +17,10 @@ function extensionName(extension: MintExtension): string {
 export const ONE_PARTY_SETUP =
   "The keys that proofs of this scheme are checked with were made by one person. Whoever made them could forge a proof and take the prizes, so this scheme is for devnet only, where tokens have no value.";
 
+/** The warning about a scheme whose only such weakness is the program's own verifier (spec 15.16). */
+export const UNAUDITED_VERIFIER =
+  "The program's check of proofs of this scheme was written for this project, and nobody outside it has audited it. A mistake in it could let someone take the prizes without solving, so this scheme is for devnet only, where tokens have no value.";
+
 function sentence(warning: AnyWarning): ReactNode {
   switch (warning.kind) {
     case "freeze-authority":
@@ -84,6 +88,8 @@ function sentence(warning: AnyWarning): ReactNode {
       );
     case "one-party-setup":
       return ONE_PARTY_SETUP;
+    case "unaudited-verifier":
+      return UNAUDITED_VERIFIER;
     case "solution-stored-locally":
       return (
         <>

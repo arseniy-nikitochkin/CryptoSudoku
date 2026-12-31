@@ -1721,6 +1721,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "hash-recorder"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "hash32"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2602,6 +2609,16 @@ name = "pkg-config"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
+
+[[package]]
+name = "plonk-hash-recording"
+version = "0.1.0"
+dependencies = [
+ "hash-recorder",
+ "pinocchio",
+ "solana-bls12-381-syscall",
+ "sudoku-core",
+]
 
 [[package]]
 name = "polyval"
@@ -4920,7 +4937,9 @@ dependencies = [
  "pinocchio-system",
  "pinocchio-token",
  "pinocchio-token-2022",
+ "plonk-hash-recording",
  "serde_json",
+ "sha2 0.10.9",
  "shank",
  "solana-account",
  "solana-address 2.8.0",
@@ -5367,6 +5386,7 @@ dependencies = [
  "pinocchio",
  "solana-bls12-381-syscall",
  "solana-define-syscall 5.4.0",
+ "solana-sha256-hasher",
  "sudoku-core",
 ]
 

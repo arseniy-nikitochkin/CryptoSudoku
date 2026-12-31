@@ -354,7 +354,12 @@ export type BountyWarning =
    * The bounty's scheme has keys from a setup run by one party, who could
    * forge a proof and take the prizes: devnet only (spec 8, 15.6).
    */
-  | { readonly kind: "one-party-setup"; readonly scheme: number };
+  | { readonly kind: "one-party-setup"; readonly scheme: number }
+  /**
+   * The bounty's scheme has no such setup, but nobody outside the project has
+   * audited its verifier: devnet only (spec 15.16).
+   */
+  | { readonly kind: "unaudited-verifier"; readonly scheme: number };
 
 /** What the creator can do now (spec 5.3 `close_bounty_*`, spec 8 "Creator mode"). */
 export type CreatorAction =

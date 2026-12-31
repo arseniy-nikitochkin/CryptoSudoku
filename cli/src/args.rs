@@ -102,8 +102,8 @@ pub struct Create {
     )]
     pub reveal_for: Option<String>,
     /// Make a proof-mode bounty that accepts proofs of this scheme: 1 is Groth16 over BLS12-381
-    /// (arkworks), 2 the same with gnark, 3 with Circom; only a browser or the TypeScript SDK
-    /// proves 2 and 3. All use test keys
+    /// (arkworks), 2 the same with gnark, 3 with Circom, 4 PLONK with gnark (4x4 and 9x9); only a
+    /// browser or the TypeScript SDK proves 2 to 4. All are for devnet only
     #[arg(long, value_name = "ID", requires = "expires_in")]
     pub scheme: Option<u16>,
     /// How long a proof-mode bounty takes proofs, at least 3630s (1h and 30s)

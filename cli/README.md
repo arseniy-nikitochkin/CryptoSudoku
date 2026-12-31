@@ -63,9 +63,12 @@ signs.
   not know, or one without the board size, is wrong usage (exit 2); whether the program accepts a
   known one is the program's answer.
 - Scheme 1 is Groth16 over BLS12-381 with arkworks; the CLI proves it, with the proving keys
-  compiled in. Schemes 2 and 3 are the same with gnark and with Circom, which only a browser or the
-  TypeScript SDK proves: `create` says so, and `solve` on such a bounty fails (exit 1). The keys of
-  all three come from a one-party test setup, so whoever ran it could forge proofs and take the prizes: devnet only.
+  compiled in. Schemes 2 and 3 are the same with gnark and with Circom, and scheme 4 is PLONK over
+  BLS12-381 with gnark, for 4x4 and 9x9 boards. Only a browser or the TypeScript SDK proves these
+  three: `create` says so, and `solve` on such a bounty fails (exit 1).
+- All four are for devnet only. The keys of schemes 1 to 3 come from a one-party test setup, so
+  whoever ran it could forge proofs and take the prizes. Those of scheme 4 come from Ethereum's
+  public ceremony, but its verifier is unaudited.
 - `solve` reads the bounty's mode. In proof mode it proves, submits and is paid in one command, and
   prints `outcome`, `signature`, `prize`, `scheme`, `proving_time`, `proof_size` and
   `winner_record`. It refuses before proving a bounty that has expired or is full, a wallet that

@@ -14,6 +14,8 @@ mod scene;
 mod create;
 #[path = "proof/landing.rs"]
 mod landing;
+#[path = "proof/plonk.rs"]
+mod plonk;
 #[path = "proof/provers.rs"]
 mod provers;
 #[path = "proof/reads.rs"]

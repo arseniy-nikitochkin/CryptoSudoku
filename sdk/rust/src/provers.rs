@@ -52,11 +52,17 @@ pub const PROOF_SCHEMES: &[ProofScheme] = &[
         box_sides: &[2, 3, 4],
         one_party_setup: true,
     },
+    ProofScheme {
+        id: 4,
+        name: "PLONK over BLS12-381, gnark",
+        box_sides: &[2, 3],
+        one_party_setup: false,
+    },
 ];
 
 /// The schemes this SDK has a prover for, behind a crate feature: scheme 1 with `ArkworksGroth16`.
 /// Any other scheme of the table can only be proved in a browser or with the TypeScript SDK (spec
-/// 15.2, "Rust SDK"; 15.14, 15.15).
+/// 15.2, "Rust SDK"; 15.14 to 15.16).
 const NATIVE_PROVERS: &[u16] = &[1];
 
 /// Whether this SDK has a prover for the scheme.

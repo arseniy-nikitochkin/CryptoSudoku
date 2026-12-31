@@ -107,7 +107,7 @@ export interface DevnetGatewayOptions {
   readonly scheduler?: Scheduler;
   readonly storage?: Storage | null;
   readonly programAddress?: Address;
-  /** The provers of proof mode. Default: arkworks, gnark and Circom, loaded on the first proof (`provers.ts`). */
+  /** The provers of proof mode. Default: one per scheme of the app, loaded on the first proof (`provers.ts`). */
   readonly provers?: readonly SolutionProver[];
 }
 

@@ -7,6 +7,7 @@
  * pairings; the verdict. The rounds follow gnark's PLONK (spec 15.16).
  */
 
+import { measuredFor, schemeByKey } from "../../../../chain/index.ts";
 import { formatInteger } from "../../../../lib/format.ts";
 import type { HonestyLabel, HoodContext, HoodStage, HoodTrack } from "../../model.ts";
 import { inlineDeliveryStage } from "../../shared/delivery.tsx";
@@ -173,11 +174,11 @@ const proof: HoodStage<PlonkData> = {
     { label: "Proof", value: "624 B" },
   ],
   notes: () => [
-    "By the design of spec 15.16: 624 bytes, with each point compressed to 48. Uncompressed it would be 1,056.",
+    "Every proof the program takes has 624 bytes, with each point compressed to 48 (spec 15.16). Uncompressed it would be 1,056.",
   ],
   honesty: () => [
     { kind: "drawn" },
-    { kind: "estimate", source: "spec 15.16", text: "624 bytes, by the design" },
+    { kind: "measured", text: "624 bytes, the size of every proof (spec 15.16)" },
   ],
   labMs: 6_200,
   Drawing: ProofDrawing,
@@ -186,7 +187,7 @@ const proof: HoodStage<PlonkData> = {
 const delivery: HoodStage<PlonkData> = {
   ...inlineDeliveryStage<PlonkData>(() => 624),
   notes: () => [
-    "By calculation the largest PLONK transaction, which also creates a token account and has a separate fee payer, takes 1,221 of the 1,232 bytes (spec 15.16).",
+    "The largest PLONK transaction, which also creates a token account and has a separate fee payer, takes 1,221 of the 1,232 bytes (spec 15.16).",
   ],
 };
 
@@ -230,27 +231,33 @@ const pairing: HoodStage<PlonkData> = {
   summary: summary.pairing,
   describe: describe.pairing,
   facts: (ctx) => {
-    const out = [
-      { label: "Pairings", value: "2, in one check" },
-      { label: "Compute, spec 15.16", value: "over 148,000 CU" },
-    ];
-    if (ctx.live?.computeUnits)
-      out.push({ label: "Stub's compute", value: `${formatInteger(ctx.live.computeUnits)} CU` });
+    const out = [{ label: "Pairings", value: "2, in one check" }];
+    const units = ctx.live?.computeUnits;
+    // Devnet: what the transaction used. Otherwise the figure measured for the whole
+    // instruction (docs/compute.md), of the run's board or of the lab's 4x4 one.
+    if (units && !ctx.live?.stub)
+      out.push({ label: "Compute used, whole transaction", value: `${formatInteger(units)} CU` });
+    else {
+      const measured = units ?? measuredFor(schemeByKey("plonk-gnark").figures.verifyCompute, 2);
+      if (measured)
+        out.push({
+          label: "Compute, measured on the devnet build",
+          value: `${formatInteger(measured)} CU`,
+        });
+    }
     return out;
   },
   notes: () => [
-    "The curve operations alone are estimated at about 148,000 compute units. The program's own arithmetic comes on top and is not measured (spec 15.16).",
-    "The verifier is not written yet. It would be the program's own and unaudited: devnet only (spec 15.16).",
+    "Checking and paying a PLONK proof costs the program about four times as much as a Groth16 proof (docs/compute.md). More than half of that is ordinary arithmetic on large numbers, which the program does itself (spec 15.16).",
+    "The verifier is the program's own and unaudited, so this scheme is for devnet only (spec 15.16).",
   ],
-  honesty: (ctx) => {
-    const out: HonestyLabel[] = [
-      { kind: "drawn" },
-      { kind: "estimate", source: "spec 15.16", text: "over 148,000 compute units" },
-    ];
-    if (ctx.live?.computeUnits)
-      out.push({ kind: "placeholder", text: "the stub verifier's compute" });
-    return out;
-  },
+  honesty: () => [
+    { kind: "drawn" },
+    {
+      kind: "measured",
+      text: "compute units of the program's whole instruction (docs/compute.md)",
+    },
+  ],
   labMs: 6_400,
   Drawing: PairingDrawing,
 };

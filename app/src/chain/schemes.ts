@@ -1,13 +1,12 @@
 /**
  * Proof schemes (spec 8 "Proof mode", 15.2, 15.5).
  *
- * The program's table has the built schemes, ids 1 to 3 (15.2). The schemes
- * of 15.5 that are not built have ids of the simulation's own, from 65,001,
- * which the program will not use; only the simulation offers them, each
- * marked as a preview.
+ * The program's table has the built schemes, ids 1 to 4 (15.2). A scheme
+ * that is not built has an id of the simulation's own, from 65,001, which the
+ * program will not use; only the simulation offers it, marked as a preview.
  *
  * Figures (spec 8 "Figures"): what is measured, marked as measured and on
- * what (15.12, 15.14, 15.15, `docs/compute.md`); otherwise the estimates of 15.4 and
+ * what (15.12, 15.14 to 15.16, `docs/compute.md`); otherwise the estimates of 15.4 and
  * 15.7, marked as estimates; where the spec gives none, the stub's
  * placeholder, marked as such. The stub provers' durations and proof sizes
  * drive the simulation's animation and are not figures of any scheme.
@@ -22,7 +21,7 @@ export type ProofSystem = "groth16" | "plonk" | "stark";
 export type ProofDelivery = "inline" | "chunked";
 
 /** Where an estimate comes from. */
-export type FigureSource = "spec 15.4" | "spec 15.5" | "spec 15.7" | "spec 15.16";
+export type FigureSource = "spec 15.4" | "spec 15.5" | "spec 15.7";
 
 /** The unit of a figure. */
 export type FigureUnit = "bytes" | "compute-units" | "transactions" | "seconds";
@@ -32,8 +31,8 @@ export interface MeasuredFigure {
   readonly known: true;
   readonly measured: true;
   readonly unit: FigureUnit;
-  /** In the unit; seconds are given in milliseconds. */
-  readonly value: number | Readonly<Record<BoxSide, number>>;
+  /** In the unit; seconds are given in milliseconds. By board size, only the sizes the scheme has. */
+  readonly value: number | Readonly<Partial<Record<BoxSide, number>>>;
   /** What was measured and on what, in plain words, with its source. */
   readonly where: string;
   readonly note: string | null;
@@ -88,7 +87,7 @@ export interface StubPlaceholders {
   readonly chunkBytes: number;
 }
 
-/** The scheme keys: the three built schemes, then one per scheme of 15.5 and 15.4 that is not built. */
+/** The scheme keys: the four built schemes, then the one of 15.4 that is not built. */
 export type SchemeKey =
   "groth16-arkworks" | "groth16-gnark" | "groth16-circom" | "plonk-gnark" | "stark-plonky3";
 
@@ -153,10 +152,10 @@ const measured = (
   note: string | null = null,
 ): MeasuredFigure => ({ known: true, measured: true, unit, value, where, note });
 
-/** The value of a figure for a board size: a measurement's, else null. */
+/** The value of a figure for a board size: a measurement's, else null, also for a size the scheme does not have. */
 export function measuredFor(figure: Figure, boxSide: BoxSide): number | null {
   if (!figure.measured) return null;
-  return typeof figure.value === "number" ? figure.value : figure.value[boxSide];
+  return typeof figure.value === "number" ? figure.value : (figure.value[boxSide] ?? null);
 }
 
 /**
@@ -173,7 +172,6 @@ export function verifyStepsFor(totalComputeUnits: number): number {
 /** Placeholder total of the STARK stub's verifier: the target of Mosaic's FRI-STARK verifier (spec 8, 15.7). */
 const STARK_VERIFY_COMPUTE = 9_400_000;
 
-const NO_BROWSER_TIME = unknown("seconds", "The spec gives no browser proving time for it.");
 /** Every board size: a preview is offered on all of them. */
 const ALL_SIZES: readonly BoxSide[] = [2, 3, 4];
 /** Three points of BLS12-381, compressed (15.4, 15.11). */
@@ -184,10 +182,21 @@ const GROTH16_PROOF_MEASURED = measured(
 );
 /** `submit_proof_sol` on the devnet build, by board size (docs/compute.md, 2026-12-31). */
 const SUBMIT_PROOF_SOL_UNITS: Readonly<Record<BoxSide, number>> = {
-  2: 90_169,
-  3: 100_415,
-  4: 131_027,
+  2: 90_191,
+  3: 100_437,
+  4: 131_050,
 };
+/** The same instruction with a proof of scheme 4, for the two board sizes it has. */
+const PLONK_SUBMIT_PROOF_SOL_UNITS = { 2: 382_487, 3: 409_138 } as const;
+
+/** What a proof of scheme 4 costs above one of the Groth16 schemes, by board size; 0 for a size it does not have. */
+export const PLONK_EXTRA_UNITS: Readonly<Record<BoxSide, number>> = {
+  2: PLONK_SUBMIT_PROOF_SOL_UNITS[2] - SUBMIT_PROOF_SOL_UNITS[2],
+  3: PLONK_SUBMIT_PROOF_SOL_UNITS[3] - SUBMIT_PROOF_SOL_UNITS[3],
+  4: 0,
+};
+/** What creating a bounty of scheme 4 costs above another: the program reads the scheme's key (docs/compute.md). */
+export const PLONK_CREATE_EXTRA_UNITS = 4_576;
 /** The program's own verifier over the runtime's BLS12-381 syscalls (15.4, 15.11). */
 const OWN_VERIFIER = "The program's own BLS12-381 verifier, over the runtime's syscalls, unaudited";
 const ONE_TX = range(1, 1, "transactions", "spec 15.4", false);
@@ -263,7 +272,7 @@ export const SCHEMES: readonly SchemeInfo[] = [
     figures: {
       proofSize: GROTH16_PROOF_MEASURED,
       verifyCompute: measured(
-        { 2: 90_170, 3: 100_416, 4: 131_029 },
+        { 2: 90_192, 3: 100_438, 4: 131_051 },
         "compute-units",
         "the whole submit_proof_sol instruction, measured with Mollusk on the devnet build (docs/compute.md)",
       ),
@@ -299,7 +308,7 @@ export const SCHEMES: readonly SchemeInfo[] = [
     figures: {
       proofSize: GROTH16_PROOF_MEASURED,
       verifyCompute: measured(
-        { 2: 90_170, 3: 100_416, 4: 131_030 },
+        { 2: 90_190, 3: 100_436, 4: 131_049 },
         "compute-units",
         "the whole submit_proof_sol instruction, measured with Mollusk on the devnet build (docs/compute.md)",
       ),
@@ -318,46 +327,37 @@ export const SCHEMES: readonly SchemeInfo[] = [
   },
   {
     key: "plonk-gnark",
-    id: SIMULATION_SCHEME_IDS_FROM + 1,
-    built: false,
+    id: 4,
+    built: true,
     label: "PLONK · gnark",
     system: "plonk",
     toolchain: "gnark 0.16.5",
     step: 2,
     delivery: "inline",
-    boxSides: ALL_SIZES,
+    boxSides: [2, 3],
     setup: "universal",
     onePartySetup: false,
     postQuantum: "no",
     devnetOnly: true,
-    browserProver: "gnark's CPU prover compiled to WebAssembly (not built)",
-    verifier: "Ours to write, over the runtime's BLS12-381 syscalls (15.16)",
+    browserProver: "gnark's CPU prover compiled to WebAssembly with Go",
+    verifier: `${OWN_VERIFIER}, with its own scalar arithmetic (15.16)`,
     figures: {
-      proofSize: range(
-        624,
+      proofSize: measured(
         624,
         "bytes",
-        "spec 15.16",
-        false,
-        "nine compressed points and six field elements, by the design; no prover is built",
+        "the size of every proof its prover makes: nine compressed points and six field elements (spec 15.16)",
       ),
-      verifyCompute: range(
-        148_000,
-        null,
+      verifyCompute: measured(
+        PLONK_SUBMIT_PROOF_SOL_UNITS,
         "compute-units",
-        "spec 15.16",
-        true,
-        "about 148,000 for the curve operations alone; the program's own field arithmetic comes on top and is not measured",
+        "the whole submit_proof_sol instruction, measured with Mollusk on the devnet build (docs/compute.md)",
       ),
-      transactions: range(
-        1,
-        1,
-        "transactions",
-        "spec 15.16",
-        false,
-        "one by calculation: at most 1,221 of a transaction's 1,232 bytes",
+      transactions: ONE_TX,
+      browserProvingTime: measured(
+        { 2: 1_300, 3: 6_600 },
+        "seconds",
+        "headless Chrome on one laptop, in one thread (spec 15.16)",
       ),
-      browserProvingTime: NO_BROWSER_TIME,
     },
     stub: {
       placeholder: true,
@@ -366,14 +366,14 @@ export const SCHEMES: readonly SchemeInfo[] = [
       witnessMs: 400,
       proveMs: 4_000,
       serialiseMs: 150,
-      verifyComputeUnits: 600_000,
+      verifyComputeUnits: 400_000,
       verifyTransactions: 1,
       chunkBytes: 0,
     },
     notes: [
-      "Not built: only the simulation offers it.",
-      "Planned for 4x4 and 9x9 boards: Ethereum's setup ceremony is too small for 16x16 (15.16). The preview offers every size.",
-      "It would be for devnet only: its verifier would be ours and unaudited (15.16).",
+      "Only a browser or the TypeScript SDK can prove it (15.16).",
+      "Its keys come from Ethereum's public setup ceremony, which is safe if one of its many contributors was honest. That ceremony is too small for 16x16 boards.",
+      "The verifier is ours and unaudited, so it is for devnet only (15.16).",
     ],
   },
   {
@@ -460,7 +460,7 @@ export function isPreviewScheme(id: number): boolean {
 }
 
 /** The schemes this app has a prover for on devnet (`devnet/provers.ts`). */
-export const DEVNET_PROVER_SCHEMES: readonly number[] = [1, 2, 3];
+export const DEVNET_PROVER_SCHEMES: readonly number[] = [1, 2, 3, 4];
 
 /**
  * Whether this app can prove for a scheme and board size: on the simulation

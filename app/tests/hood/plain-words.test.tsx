@@ -207,6 +207,7 @@ describe.each(SYSTEMS)("plain words in the $system lab", (entry) => {
         "fixed-seed": /^Fixed seed/,
         estimate: /^Spec \d+(\.\d+)*[:\s]/,
         placeholder: /^Placeholder/,
+        measured: /^Measured/,
       };
       let labels = 0;
       const kindsSeen = new Set<string>();

@@ -8,6 +8,7 @@
 
 #![allow(dead_code)]
 
+pub mod plonk;
 pub mod proof;
 pub mod token;
 

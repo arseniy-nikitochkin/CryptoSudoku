@@ -173,7 +173,7 @@ describe("create with { scheme, expiresAt }", () => {
 describe("a scheme the SDK or the program does not know", () => {
   it("an id that is not in the table is refused before anything is sent, with its own error", async () => {
     const s = await proofSetup();
-    for (const scheme of [0, 4, 99, 65_535, 65_536, -1, 1.5]) {
+    for (const scheme of [0, 5, 99, 65_002, 65_003, 65_535, 65_536, -1, 1.5]) {
       s.world.sent.length = 0;
       const e = await rejectsWith(
         s.creatorClient.sudokuBounty.createBounty({
@@ -191,12 +191,33 @@ describe("a scheme the SDK or the program does not know", () => {
     }
   });
 
-  it("the table has the three schemes of spec 15.2 and 15.15 for every board size, each from a one-party setup", () => {
-    expect(PROOF_SCHEMES.map((x) => x.id)).toEqual([1, 2, 3]);
-    for (const scheme of PROOF_SCHEMES) {
+  it("the table has the four schemes of spec 15.2: 1 to 3 for every board size from a one-party setup, 4 for 4x4 and 9x9 from a public ceremony", () => {
+    expect(PROOF_SCHEMES.map((x) => x.id)).toEqual([1, 2, 3, 4]);
+    for (const scheme of PROOF_SCHEMES.filter((x) => x.id <= 3)) {
       expect([...scheme.boxSides]).toEqual([2, 3, 4]);
       expect(scheme.onePartySetup).toBe(true);
     }
+    const plonk = PROOF_SCHEMES.find((x) => x.id === 4);
+    expect(plonk?.name).toBe("PLONK over BLS12-381, gnark");
+    expect([...(plonk?.boxSides ?? [])]).toEqual([2, 3]);
+    expect(plonk?.onePartySetup).toBe(false);
+  });
+
+  it("scheme 4 on a 16x16 board is refused as having no key for it (15.16), before anything is sent", async () => {
+    const s = await proofSetup();
+    const e = await rejectsWith(
+      s.creatorClient.sudokuBounty.createBounty({
+        board: board(4),
+        prize: s.asset.prize(s.prize),
+        winners: 1,
+        schedule: { scheme: 4, expiresIn: EXPIRES_IN },
+      }),
+      UnsupportedSchemeError,
+    );
+    expect(e.reason).toBe("board-size");
+    expect(e.scheme).toBe(4);
+    expect(e.boxSide).toBe(4);
+    expect(s.world.sent).toHaveLength(0);
   });
 
   it("a scheme without keys for the board size is refused as such, before anything is sent", async () => {
@@ -220,7 +241,7 @@ describe("a scheme the SDK or the program does not know", () => {
     } finally {
       (PROOF_SCHEMES as unknown as unknown[]).pop();
     }
-    expect(PROOF_SCHEMES).toHaveLength(3);
+    expect(PROOF_SCHEMES).toHaveLength(4);
   });
 });
 

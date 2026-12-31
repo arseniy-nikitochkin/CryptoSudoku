@@ -77,7 +77,7 @@ flowchart TD
   PROVE -.-> P["PLONK, step 2<br/>gnark, devnet only"]
   PROVE -.-> S["Hash-based STARK, step 3<br/>Plonky3 in hiding mode, believed post-quantum"]
   G -. "proof fits one transaction" .-> SUBMIT["submit_proof_*<br/>the proof"]
-  P -. "expected to fit one transaction,<br/>measured in M16" .-> SUBMIT
+  P -. "fits one transaction,<br/>11 bytes to spare" .-> SUBMIT
   S -. "proof too large for one transaction" .-> CHUNK["Upload in chunks to a temporary account<br/>bound to the signer, then verify<br/>over several transactions"]
 ```
 
@@ -255,7 +255,7 @@ Phase 2 was planned to start after M10. The developer started it on 2026-12-29, 
 
 The first scheme has all three board sizes from M13 on, from one circuit (13.15). For the later schemes, circuits for 9x9 and 16x16 follow once the 4x4 one passes.
 
-**Status of phase 2.** M11 was done on 2026-12-30; its measurements are in `prototypes/groth16-4x4/README.md`. M12 followed on the same day as a revision of the spec, and an independent review of it was worked in (16). The developer's gate on it is open. M13's code, tests and reviews are done: the program, the circuit for all three board sizes and the test keys, with reviews of the program, the circuit and the tests by a different model, their findings worked in. M14's code, tests and reviews are done too: both SDKs, the CLI, the app's proof mode and the README. So are M15's: its two toolchains are in the program, the TypeScript SDK and the app, and the Rust SDK and the CLI know them without a prover. The program on devnet was upgraded on 2026-12-31, and two proofs of the first scheme were verified and paid there (`docs/devnet.md`), so M16 can start. Open: proofs of schemes 2 and 3 on devnet, and the walkthrough of the app. M16 is designed (spec 15.16) and M17 is not started.
+**Status of phase 2.** M11 was done on 2026-12-30; its measurements are in `prototypes/groth16-4x4/README.md`. M12 followed on the same day as a revision of the spec, and an independent review of it was worked in (16). The developer's gate on it is open. M13's code, tests and reviews are done: the program, the circuit for all three board sizes and the test keys, with reviews of the program, the circuit and the tests by a different model, their findings worked in. M14's code, tests and reviews are done too: both SDKs, the CLI, the app's proof mode and the README. So are M15's: its two toolchains are in the program, the TypeScript SDK and the app, and the Rust SDK and the CLI know them without a prover. The program on devnet was upgraded on 2026-12-31, and two proofs of the first scheme were verified and paid there (`docs/devnet.md`), which let M16 start. M16's code and tests are written: the verifier, the keys, the browser prover, both SDKs, the CLI and the app. Open: proofs of schemes 2, 3 and 4 on devnet, for the fourth after another upgrade of the program, and the walkthrough of the app. M17 is not started.
 
 ## 4. Who writes and reviews what
 

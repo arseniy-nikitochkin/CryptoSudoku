@@ -7,7 +7,10 @@
 //! twice.
 
 pub mod close_winner_record;
+pub mod curve;
 pub mod groth16;
+pub mod plonk;
+pub mod scalar;
 pub mod schemes;
 pub mod submit_proof;
 
@@ -48,7 +51,7 @@ const CHUNK: usize = 31;
 /// Bytes of a scalar.
 pub const SCALAR_LEN: usize = 32;
 /// The inputs of a 16x16 board: two for the wallet and nine for the givens.
-const MAX_INPUTS: usize = 32usize.div_ceil(CHUNK) + MAX_CELLS.div_ceil(CHUNK);
+pub const MAX_INPUTS: usize = 32usize.div_ceil(CHUNK) + MAX_CELLS.div_ceil(CHUNK);
 
 /// The public inputs of Statement v1 (spec 15.3), as big-endian scalars.
 pub struct PublicInputs {
