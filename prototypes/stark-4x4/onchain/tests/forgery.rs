@@ -153,7 +153,7 @@ fn halve(layer: &[Challenge], beta: Challenge) -> Vec<Challenge> {
     layer.chunks(2).enumerate().map(pair).collect()
 }
 
-/// The constraints at a point, folded: spec 15.3 for a 4x4 board, in the prototype's order.
+/// The constraints at a point, folded: spec 15.17, in its order.
 fn constraints(cells: &[Challenge], alpha: Challenge) -> Challenge {
     let mut all = vec![];
     for (cell, given) in cells.iter().zip(GIVENS) {

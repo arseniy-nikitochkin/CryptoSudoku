@@ -33,7 +33,7 @@ Each item needs a test that makes it fail, asserting the specific error (9, "Cov
 - **Program ids.** The System, token and Associated Token Account program ids are checked before every cross-program call.
 - **Arithmetic.** All arithmetic is checked.
 - **Closing.** A closed account cannot be reused or claimed against again, and its lamports go to the right party.
-- **Mode.** Creation rejects an unknown `mode`, and a non-zero `scheme` with `mode` 0. `commit`, `reveal`, `claim_*` and the last case of `close_submission` require `mode == 0`. `submit_proof_*` requires `mode == 1`.
+- **Mode.** Creation rejects an unknown `mode`, and a non-zero `scheme` with `mode` 0. `commit`, `reveal`, `claim_*` and the last case of `close_submission` require `mode == 0`. `submit_proof_*` and `submit_uploaded_proof_*` require `mode == 1`.
 - **Asset.** The `*_sol` instructions require `asset == 0`. The `*_token` instructions require the token program to match `asset`.
 - **`unsafe`.** Each block has a written soundness argument, a length check before any cast, and a test at the length boundary.
 
@@ -84,9 +84,10 @@ Each item needs a test that makes it fail, asserting the specific error (9, "Cov
 
 ## 9. Proof mode (15)
 
-- **Circuit.** Every rule of 15.12 is a constraint, for every board size. A value the honest prover computes, such as an inverse, is constrained and never trusted. Every public input is in a constraint.
+- **Circuit.** Every rule of 15.12 is a constraint, for every board size. A value the honest prover computes, such as an inverse, is constrained and never trusted. Every public input is in a constraint. For the STARK the constraints are those of 15.17, and every public input is absorbed before the first challenge.
 - **Public inputs.** The program builds them from the signer and the Bounty, never from instruction data, by the encoding of 15.3.
-- **Verifier.** The steps and errors match 15.11, and 15.16 for PLONK, where each challenge also hashes exactly what 15.16 lists. The result of every syscall is checked. The proof has exactly one accepted length and encoding, and no point at infinity.
+- **Verifier.** The steps and errors match 15.11, and 15.16 for PLONK, where each challenge also hashes exactly what 15.16 lists, and 15.17 for the STARK, whose transcript absorbs exactly what is listed there. The result of every syscall is checked. The proof has exactly one accepted length and encoding, and no point at infinity. The STARK's proofs differ in length, but the queries of each allow exactly one: not one digest more or less.
+- **Proof upload.** Its address comes from the signer in every instruction that takes one. It grows by at most 10,240 bytes per instruction, with the rent paid before it grows. A write cannot leave the proof's bytes. Closing returns all lamports to the solver. The instruction that verifies an uploaded proof also pays.
 - **Keys.** Each compiled-in key is the one its scheme id and board size name. No key of any scheme is in a build without `devnet-test-keys`.
 - **One win per wallet.** The winner record is checked and written before the prize is paid, and cannot be closed while its bounty instance exists.
 - **No proof is identified by its bytes.**
