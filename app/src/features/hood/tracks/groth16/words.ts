@@ -131,7 +131,7 @@ export function witnessHints(ctx: Ctx, stopped: boolean): readonly HoodHint[] {
     },
     {
       id: "witness",
-      name: "Witness z",
+      name: "Witness",
       text: "Every number the proof is built from, in one list: the constant 1, the public inputs, the solution's cells and the values worked out from them.",
       links: ["one", "public", "cell", "computed"],
     },
@@ -295,7 +295,7 @@ export function polynomialsHints(ctx: Ctx): readonly HoodHint[] {
     {
       id: "note",
       name: "What is drawn",
-      text: `Only ${n} of the ${formatInteger(ctx.data.rows.length)} constraints, drawn over the real numbers. A real proof uses all of them, with the numbers of BLS12-381's scalar field.`,
+      text: `Only ${n} of the ${formatInteger(ctx.data.rows.length)} constraints, drawn with ordinary numbers. A real proof uses all of them, with the far larger numbers that BLS12-381 works in.`,
     },
   ];
 }
@@ -338,13 +338,13 @@ export function proofHints(): readonly HoodHint[] {
     },
     {
       id: "r",
-      name: "Blinding r",
+      name: "Random number r",
       text: "A fresh random number for this proof. It shifts A, so A alone tells nothing about the solution.",
       links: ["A", "C"],
     },
     {
       id: "s",
-      name: "Blinding s",
+      name: "Random number s",
       text: "A second fresh random number, which shifts B. With r, it makes two proofs of one solution look unrelated.",
       links: ["B", "C"],
     },
@@ -385,7 +385,7 @@ export function vkxHints(ctx: Ctx): readonly HoodHint[] {
     },
     {
       id: "key",
-      name: "IC vectors",
+      name: "The key's fixed points",
       text: "Fixed points of the verifying key, built into the program at setup: IC₀, and one for each public input.",
       links: ["ic0", "givens", "wallet-in"],
     },
@@ -465,7 +465,7 @@ export function pairingHints(ctx: Ctx, finished: boolean, fails: boolean): reado
     },
     {
       id: "product",
-      name: "Product in G_T",
+      name: "The product",
       text: !finished
         ? "The four pairings multiplied together, drawn as angles that add up. The check passes only if the needle returns to the top."
         : fails

@@ -129,7 +129,7 @@ const vkx: HoodStage<Groth16Data> = {
   facts: (ctx) => [
     { label: "Points checked", value: "A, B and C" },
     { label: "Public inputs", value: formatInteger(ctx.data.publicInputs.length) },
-    { label: "IC vectors", value: formatInteger(ctx.data.publicInputs.length + 1) },
+    { label: "Key's fixed points", value: formatInteger(ctx.data.publicInputs.length + 1) },
   ],
   notes: () => [PLAIN],
   honesty: (ctx) =>

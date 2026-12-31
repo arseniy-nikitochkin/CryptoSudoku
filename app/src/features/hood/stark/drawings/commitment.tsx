@@ -117,7 +117,8 @@ const LAYOUT: TreeLayout = { x0: X0 + 4, x1: X1 - 4, leafY: 190, gap: 20 };
 export function describeTraceCommitment(props: StarkDrawingProps): string {
   const pr = props.run?.prover;
   if (!pr) {
-    if (props.run) return "Not reached: the prover stopped at the trace, so nothing was committed.";
+    if (props.run)
+      return "Not reached: the browser stopped at the trace, so nothing was committed.";
     return "The extended trace's rows, each with a salt, are hashed in pairs up to one Merkle root, which is absorbed into the transcript. Drawn, not computed.";
   }
   const t = pr.traceCommitment;
@@ -181,8 +182,12 @@ export function TraceCommitmentDrawing(props: StarkDrawingProps) {
   const head = (
     <Eyebrow x={X0} y={30}>
       {narrow
-        ? `Merkle commitment · ${LDE_SIZE} leaves`
-        : `Merkle commitment · extended trace, ${LDE_SIZE} leaves`}
+        ? tree
+          ? `Merkle commitment · ${LDE_SIZE} leaves`
+          : "Merkle commitment"
+        : tree
+          ? `Merkle commitment · extended trace, ${LDE_SIZE} leaves`
+          : "Merkle commitment · extended trace"}
     </Eyebrow>
   );
   const treeNode = (

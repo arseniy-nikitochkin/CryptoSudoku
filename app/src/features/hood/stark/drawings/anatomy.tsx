@@ -59,7 +59,7 @@ export function anatomyFor(props: StarkDrawingProps): ProofAnatomy | ScaledProof
 const SHORT: Record<string, string> = {
   "trace-root": "Trace",
   "quotient-root": "Quotient",
-  "ood-values": "OOD",
+  "ood-values": "At ζ",
   "fri-0-root": "FRI 0",
   "fri-1-root": "FRI 1",
   "fri-2-root": "FRI 2",
@@ -76,7 +76,7 @@ export const PART_HINTS: readonly HoodHint[] = [
   {
     id: partHint("commitments"),
     name: "Trace and quotient commitments",
-    text: "The two Merkle roots. The verifier replays the transcript from them and checks every opened row against them.",
+    text: "The two Merkle roots. The program replays the transcript from them and checks every opened row against them.",
   },
   {
     id: partHint("evaluations"),
@@ -91,12 +91,12 @@ export const PART_HINTS: readonly HoodHint[] = [
   {
     id: partHint("final-polynomial"),
     name: "Final polynomial",
-    text: "The last FRI layer, sent whole so that the verifier can check it is a constant.",
+    text: "The last FRI layer, sent whole so that the program can check it is a constant.",
   },
   {
     id: partHint("nonce"),
     name: "Grinding nonce",
-    text: "The nonce whose hash meets the zero-bit target. The verifier checks it with one hash.",
+    text: "The nonce whose hash meets the zero-bit target. The program checks it with one hash.",
   },
   {
     id: partHint("query-openings"),
@@ -134,7 +134,7 @@ function anatomyHints(placeholder: boolean): HoodHint[] {
     {
       id: "kind-values",
       name: "Opened values",
-      text: "The opened rows and FRI pairs. From them the verifier recomputes the leaves' hashes, D(x) and the folds.",
+      text: "The opened rows and FRI pairs. From them the program recomputes the leaves' hashes, D(x) and the folds.",
     },
     {
       id: "kind-salts",
@@ -152,7 +152,7 @@ function anatomyHints(placeholder: boolean): HoodHint[] {
 
 export function describeAnatomy(props: StarkDrawingProps): string {
   const a = anatomyFor(props);
-  if (!a) return "Not reached: the prover made no proof.";
+  if (!a) return "Not reached: the browser made no proof.";
   const parts = a.parts.map((part) => `${part.label}, ${formatInteger(part.bytes)} B`).join("; ");
   if (a.placeholder)
     return `Placeholder proportions: the stub sends ${formatInteger(a.total)} random bytes. Drawn with the toy proof's parts scaled to that size: ${parts}. ${a.note}`;
@@ -459,7 +459,7 @@ export function AnatomyDrawing(props: StarkDrawingProps) {
       mode={mode}
       hints={anatomyHints(a.placeholder)}
       tag={a.placeholder ? "Placeholder proportions" : undefined}
-      reason="Not reached: the prover made no proof."
+      reason="Not reached: the browser made no proof."
       height={300 + dy}
       panels={[{ key: "proof", box: [16, 18, X0 + NARROW_W + 8, 290 + dy], node: body }]}
     >

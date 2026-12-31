@@ -168,8 +168,8 @@ const proof: HoodStage<PlonkData> = {
   summary: summary.proof,
   describe: describe.proof,
   facts: () => [
-    { label: "G1 points", value: "9 × 48 B" },
-    { label: "Field elements", value: "6 × 32 B" },
+    { label: "Curve points", value: "9 × 48 B" },
+    { label: "Evaluations", value: "6 × 32 B" },
     { label: "Proof", value: "624 B" },
   ],
   notes: () => [

@@ -40,7 +40,7 @@ const turnsOf = (d: number) => d / 256;
 export function describeOutOfDomain(props: StarkDrawingProps): string {
   const o = props.run?.prover?.outOfDomain;
   if (!o) {
-    if (props.run) return "Not reached: the prover stopped at the trace.";
+    if (props.run) return "Not reached: the browser stopped at the trace.";
     return "A point ζ is drawn from the transcript, outside the trace domain and the extension's coset, and the committed polynomials are evaluated there; the constraint equation must hold at ζ. Drawn, not computed.";
   }
   const c = o.check;
@@ -60,37 +60,37 @@ function outOfDomainHints(
   return [
     {
       id: "h",
-      name: "Trace domain H",
+      name: "Trace points",
       text: "The points the trace rows sit on. There the rules make C zero.",
     },
     {
       id: "coset",
-      name: "Extension coset",
+      name: "Extended points",
       text: "The points the curves were committed on. The queries will open values here.",
     },
     {
       id: "zeta",
       name: "Point ζ",
-      text: "A random point drawn after both commitments. It lies outside H and the coset, so ζ¹⁶ − 1 is not zero and no query can land on it.",
+      text: "A random point drawn after both commitments. It is neither a trace point nor an extended point, so ζ¹⁶ − 1 is not zero and no query can land on it.",
       links: ["tx-zeta", "shifts"],
     },
     {
       id: "shifts",
       name: "Shifts of ζ",
-      text: "ζ moved one or more rows on, ζ times powers of ω. The rules also read later rows, so those values are opened too.",
+      text: "ζ moved one or more rows on, ζ times powers of ω. The rules also read later rows, so those values are read too.",
       links: ["zeta"],
     },
     ...(o
       ? [
           {
             id: "trace-values",
-            name: "Trace openings",
+            name: "Trace values",
             text: "The trace columns' curves read at ζ and its shifts. They are what the rules need to work out C(ζ).",
             links: ["check"],
           },
           {
             id: "quotient-values",
-            name: "Quotient openings",
+            name: "Quotient values",
             text: "Each part of Q read at ζ. Added as Q₀ + ζ¹⁶·Q₁ + ζ³²·Q₂ they give Q(ζ).",
             links: ["check"],
           },
@@ -98,8 +98,8 @@ function outOfDomainHints(
             id: "check",
             name: "Check at ζ",
             text: o.check.holds
-              ? `C(ζ) from the trace openings equals Q(ζ)·(ζ¹⁶ − 1) from the quotient's: ${o.check.composition} on both sides, with toy parameters.`
-              : "C(ζ) from the trace openings differs from Q(ζ)·(ζ¹⁶ − 1) from the quotient's, with toy parameters.",
+              ? `C(ζ) from the trace values equals Q(ζ)·(ζ¹⁶ − 1) from the quotient's: ${o.check.composition} on both sides, with toy parameters.`
+              : "C(ζ) from the trace values differs from Q(ζ)·(ζ¹⁶ − 1) from the quotient's, with toy parameters.",
             links: ["trace-values", "quotient-values"],
           },
         ]
@@ -148,7 +148,7 @@ export function OutOfDomainDrawing(props: StarkDrawingProps) {
         className="fill-ink-muted"
         opacity={span(p, 0, 0.08)}
       >
-        ζ comes from the transcript; every committed polynomial is read there
+        ζ comes from the transcript; every committed curve is read there
       </Para>
     </g>
   );
@@ -190,21 +190,21 @@ export function OutOfDomainDrawing(props: StarkDrawingProps) {
         <Part
           hint="h"
           shown={span(ring, 0.5, 1) > 0}
-          hit={{ x: CX - 40, y: CY - 13, width: 60, height: 14 }}
+          hit={{ x: CX - 40, y: CY - 13, width: 66, height: 14 }}
         >
           <circle cx={CX - 34} cy={CY - 6} r={2.8} className="fill-ink" />
           <Label x={CX - 27} y={CY - 2.5} size={9.5} className="fill-ink-muted">
-            H, 16
+            {o ? "Trace, 16" : "Trace"}
           </Label>
         </Part>
         <Part
           hint="coset"
           shown={span(ring, 0.5, 1) > 0}
-          hit={{ x: CX - 40, y: CY + 3, width: 70, height: 14 }}
+          hit={{ x: CX - 40, y: CY + 3, width: 90, height: 14 }}
         >
           <circle cx={CX - 34} cy={CY + 10} r={1.7} className={STARK.fill} />
           <Label x={CX - 27} y={CY + 13.5} size={9.5} className="fill-ink-muted">
-            Coset, 64
+            {o ? "Extended, 64" : "Extended"}
           </Label>
         </Part>
       </g>
@@ -259,7 +259,7 @@ export function OutOfDomainDrawing(props: StarkDrawingProps) {
           className="fill-ink-faint"
           opacity={span(p, 0.5, 0.6)}
         >
-          ζ and its shifts: in neither domain
+          ζ and its shifts: none of these points
         </Label>
       </Part>
     </g>
@@ -341,7 +341,7 @@ const TRACE_X = 230;
 const QUOTIENT_X = 358;
 const TOP = 84;
 const HOLDS = "At ζ the constraints hold:";
-const NOTES = ["C(ζ): from the 8 trace values", "and the public columns"];
+const NOTES = ["C(ζ): from the 8 trace values", "and the columns built from the givens"];
 const QUOTIENT_SUM = "Q(ζ) = Q₀(ζ) + ζ¹⁶·Q₁(ζ) + ζ³²·Q₂(ζ)";
 
 interface ValuesLayout {
@@ -449,7 +449,7 @@ function OpenedValues({
           className="fill-ink-faint"
           opacity={span(read, 0, 0.1)}
         >
-          Trace, opened
+          Trace values
         </Label>
         {trace.map((v, k) => (
           <ValueRow
@@ -480,7 +480,7 @@ function OpenedValues({
           className="fill-ink-faint"
           opacity={span(read, 0.6, 0.7)}
         >
-          Quotient chunks
+          Quotient parts
         </Label>
         {quotient.map((v, k) => (
           <ValueRow

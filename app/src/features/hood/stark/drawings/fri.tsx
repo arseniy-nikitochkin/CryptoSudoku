@@ -47,7 +47,7 @@ const schematic = (n: number, seed: number) =>
 export function describeFri(props: StarkDrawingProps): string {
   const fri = props.run?.prover?.fri;
   if (!fri) {
-    if (props.run) return "Not reached: the prover stopped at the trace.";
+    if (props.run) return "Not reached: the browser stopped at the trace.";
     return "FRI folds the combined polynomial's values in half round after round, each round committed and folded with a challenge from the transcript, until a constant is left. Drawn, not computed.";
   }
   const rounds = fri.rounds
@@ -70,7 +70,7 @@ function friHints(computed: boolean, ribbon: readonly RibbonItem[]): HoodHint[] 
       name: `Round ${k}`,
       text:
         k === 0
-          ? "D's values on the coset. This is FRI's first layer, folded into the next round with β₀."
+          ? "D's values at the extended points. This is FRI's first layer, folded into the next round with β₀."
           : `The fold of round ${k - 1}: half as many values, from a curve of half the degree.`,
       links: [`root-${k}`, `beta-${k}`, nextLayer(k)],
     },
@@ -134,7 +134,9 @@ export function FriDrawing(props: StarkDrawingProps) {
   const head = (
     <g>
       <Eyebrow x={X0} y={30}>
-        {`FRI · fold ${[0, 1, 2, 3, 4].map((k) => LDE_SIZE >> k).join(" → ")}`}
+        {fri
+          ? `FRI · fold ${[0, 1, 2, 3, 4].map((k) => LDE_SIZE >> k).join(" → ")}`
+          : "FRI · folding, round by round"}
       </Eyebrow>
       <Part hint="rule" shown={span(p, 0, 0.06) > 0}>
         <Label x={X0} y={46} size={9} className="fill-ink-muted" mono opacity={span(p, 0, 0.06)}>
@@ -173,7 +175,7 @@ export function FriDrawing(props: StarkDrawingProps) {
           >
             {round
               ? `Round ${k} · ${n} values · degree ${round.degree} < ${round.degreeBound}`
-              : `Round ${k} · ${n} values`}
+              : `Round ${k}`}
           </Label>
           <path
             d={`M${X0} ${base}H${n2(X0 + n * PITCH)}`}
@@ -276,7 +278,7 @@ export function FriDrawing(props: StarkDrawingProps) {
         className="fill-ink-muted"
         opacity={span(finalT, 0, 0.3)}
       >
-        {`Final layer · ${FINAL_LAYER_SIZE} values`}
+        {fri ? `Final layer · ${FINAL_LAYER_SIZE} values` : "Final layer"}
       </Label>
       {final.map((v, j) => (
         <Chip

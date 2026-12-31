@@ -148,7 +148,7 @@ export function WitnessDrawing({ ctx, frame }: G) {
   const tick = 430 / total;
   const legendSize = useTextSize(10.5);
   const eyebrowSize = useTextSize(9.5);
-  const gridEyebrow = `Witness z · ${d.witness.length} values`;
+  const gridEyebrow = `Witness · ${d.witness.length} numbers`;
   const wires = cellSlots.map((w, k) => {
     const i = w.cell ?? 0;
     const from: Pt = [
@@ -315,8 +315,8 @@ export function WitnessDrawing({ ctx, frame }: G) {
         {stopped && brokenRow ? null : (
           <Label x={25} y={290} size={10.5} className="fill-ink-faint" opacity={span(p, 0.5, 0.6)}>
             {narrow
-              ? `Each value checked · ${done} of ${total}`
-              : `Each computed value checked against its constraint · ${done} of ${total}`}
+              ? `Constraints checked · ${done} of ${total}`
+              : `Constraints checked as the numbers are worked out · ${done} of ${total}`}
           </Label>
         )}
       </Part>
@@ -766,7 +766,7 @@ export function PolynomialsDrawing({ ctx, frame }: G) {
           opacity={ht}
           mono
         >
-          {`= h·Z, deg h = ${q.H.length - 1}`}
+          = h·Z exactly
         </Label>
       </Part>
       <Part hint="zeros" shown={span(p, 0.6, 0.7) > 0}>
@@ -792,10 +792,10 @@ export function PolynomialsDrawing({ ctx, frame }: G) {
       >
         <g opacity={n2(span(p, 0.5, 0.6))}>
           <Label x={16} y={297 - noteLine} size={10} className="fill-ink-faint">
-            Drawn over the real numbers, height compressed.
+            Drawn with ordinary numbers, squeezed in height.
           </Label>
           <Label x={16} y={297} size={10} className="fill-ink-faint">
-            A prover uses every constraint, over BLS12-381's scalar field.
+            A real proof uses every constraint, with far larger numbers.
           </Label>
         </g>
       </Part>
@@ -902,7 +902,7 @@ export function ProofDrawing({ ctx, frame }: G) {
   const G = curvePoint(G1_BOX, 4, gy);
   const eyebrowSize = useTextSize(9.5);
   const g1Eyebrow = "G1 · y² = x³ + 4";
-  const g2Eyebrow = narrow ? "G2" : "G2 · over a field extension";
+  const g2Eyebrow = narrow ? "G2" : "G2 · pairs of numbers";
   const g1Path = curvePath(G1_BOX, 4);
   const g2Path = curvePath(G2_BOX, 1.4, 0.12);
   return (
@@ -981,7 +981,7 @@ export function ProofDrawing({ ctx, frame }: G) {
         </Part>
         <Part tags={["r", "s"]}>
           <Label x={G1_BOX.x0 + 258} y={210} size={10} className="fill-ink-faint" minor>
-            Blinding, fresh for every proof
+            Random, new for every proof
           </Label>
         </Part>
       </g>
@@ -1097,7 +1097,7 @@ export function ProofDrawing({ ctx, frame }: G) {
 // ---------------------------------------------------------------- vk_x
 
 const PLANE = { x0: 150, x1: 456, y0: 36, y1: 262 };
-const EYEBROW = "Verifying key: IC vectors";
+const EYEBROW = "Verifying key: fixed points";
 const FORMULA = "vk_x = IC₀ + Σ xᵢ · ICᵢ";
 /** The proof's points: A and C in G1, B in G2, each checked on chain before any pairing (spec 8, 15.4). */
 const POINT_ROWS = [
@@ -1742,7 +1742,7 @@ export function PairingDrawing({ ctx, frame }: G) {
             {finished ? (fails ? "≠ 1" : "= 1") : p >= 0.9 ? "…" : ""}
           </Label>
           <Label x={pcx - 58} y={pcy - 4} size={10} anchor="end" className="fill-ink-faint">
-            The product in G_T,
+            All four multiplied,
           </Label>
           <Label x={pcx - 58} y={pcy + 10} size={10} anchor="end" className="fill-ink-faint">
             drawn as angles that add

@@ -44,7 +44,7 @@ export function describeQuotient(props: StarkDrawingProps): string {
   const q = props.run?.prover?.quotient;
   if (!q) {
     if (props.run)
-      return "Not reached: the prover stopped at the trace, so there is no composition or quotient.";
+      return "Not reached: the browser stopped at the trace, so there is no composition or quotient.";
     return "The constraints are combined with powers of a challenge into one composition polynomial, zero on the trace domain; divided by the trace domain's vanishing polynomial, it gives the quotient, which is split into chunks and committed. Drawn, not computed.";
   }
   return `With α = ${q.alpha} from the transcript, the ${q.coefficients.length} constraints combine into C(x) = Σ αʲ · selectorⱼ(x) · ruleⱼ(x), of degree ${q.composition.degree}. Every constraint holds, so C is zero at all ${TRACE_LENGTH} points of H, and C divided by ${q.vanishing.formula} leaves remainder zero: the quotient Q has degree ${q.quotient.degree}. Q is split into ${q.chunks.length} chunks of degrees ${q.chunks.map((c) => c.degree).join(", ")}, so that Q(x) = Q₀(x) + x¹⁶·Q₁(x) + x³²·Q₂(x). The 64 rows of chunk values, salted, are committed under the root ${q.tree.root}, which is absorbed into the transcript.`;
@@ -61,32 +61,32 @@ function quotientHints(computed: boolean, ribbon: readonly RibbonItem[]): HoodHi
     },
     {
       id: "zeros",
-      name: "Zeros on H",
+      name: "Zeros at the trace points",
       text: "Where every rule holds, C is zero at each trace point. That is what lets it divide evenly by x¹⁶ − 1.",
       links: ["vanishing"],
     },
     {
       id: "c-values",
-      name: "C on the coset",
-      text: "C's values at the extension's points, off H. Nothing makes them zero there.",
+      name: "C at the extended points",
+      text: "C's values at the extended points, away from the trace points. Nothing makes them zero there.",
       links: ["composition"],
     },
     {
       id: "c-coefficients",
-      name: "C's coefficients",
+      name: "C's degree",
       text: "C has a high degree because the rules multiply columns together. The division brings it down.",
       links: ["composition"],
     },
     {
       id: "vanishing",
-      name: "Vanishing polynomial",
-      text: "x¹⁶ − 1 is zero at exactly the points of H. C divides by it with no remainder only if C is zero there too.",
+      name: "The divisor x¹⁶ − 1",
+      text: "x¹⁶ − 1 is zero at exactly the trace points. C divides by it with no remainder only if C is zero there too.",
       links: ["zeros", "quotient"],
     },
     {
       id: "quotient",
       name: "Quotient Q",
-      text: "C divided by x¹⁶ − 1. It is a polynomial only for a valid trace, and FRI later tests its degree.",
+      text: "C divided by x¹⁶ − 1. It is a polynomial only for a valid trace, and a later stage, FRI, tests its degree.",
       links: ["vanishing", "chunks"],
     },
     ...(computed
@@ -100,14 +100,14 @@ function quotientHints(computed: boolean, ribbon: readonly RibbonItem[]): HoodHi
       : []),
     {
       id: "chunks",
-      name: "Quotient chunks",
+      name: "Quotient parts",
       text: "Q cut into shorter parts, so that each can be committed like a trace column.",
       links: ["quotient", "quotient-root"],
     },
     {
       id: "quotient-root",
       name: "Quotient root",
-      text: "A Merkle root over the parts' values on the coset, salted like the trace. It is committed before ζ is drawn.",
+      text: "A Merkle root over the parts' values at the extended points, salted like the trace. It is committed before ζ is drawn.",
       links: ["chunks", "tx-quotient-root"],
     },
     ...transcriptHints(ribbon, {
@@ -199,7 +199,7 @@ export function QuotientDrawing(props: StarkDrawingProps) {
     <g>
       <Part hint="zeros" shown={span(a, 0.85, 1) > 0}>
         <Label x={X0} y={AXIS_Y + 16} size={9.5} className={STARK.fill} opacity={span(a, 0.85, 1)}>
-          {`C = 0 at all ${TRACE_LENGTH} points of H`}
+          {q ? `C = 0 at all ${TRACE_LENGTH} trace points` : "C = 0 at every trace point"}
         </Label>
       </Part>
       <Part hint="c-values" shown={span(a, 0.85, 1) > 0}>
@@ -211,7 +211,7 @@ export function QuotientDrawing(props: StarkDrawingProps) {
           className="fill-ink-faint"
           opacity={span(a, 0.85, 1)}
         >
-          Bars: C on the 64 coset points
+          {q ? "Bars: C at the 64 extended points" : "Bars: C at the extended points"}
         </Label>
       </Part>
     </g>
@@ -373,7 +373,7 @@ export function QuotientDrawing(props: StarkDrawingProps) {
             className={values ? STARK.fill : "fill-line-strong"}
           />
           <Label x={X0 + 108} y={216} size={9.5} className="fill-ink-muted">
-            64 salted rows (Q₀, Q₁, Q₂)(x)
+            {q ? "64 salted rows (Q₀, Q₁, Q₂)(x)" : "Salted rows (Q₀, Q₁, Q₂)(x)"}
           </Label>
           <Chip
             x={X0 + 106}

@@ -83,7 +83,7 @@ function Flight({ a, b, t, className }: { a: Pt; b: Pt; t: number; className: st
 
 /** What each row of the transcript absorbs and which challenges it then draws. */
 const ROWS: readonly { absorbs: string; short: string; draws: readonly ChallengeName[] }[] = [
-  { absorbs: "vk, public inputs", short: "vk, inputs", draws: [] },
+  { absorbs: "key, public inputs", short: "key, inputs", draws: [] },
   { absorbs: "[a] [b] [c]", short: "[a] [b] [c]", draws: ["gamma", "beta"] },
   { absorbs: "[z]", short: "[z]", draws: ["alpha"] },
   { absorbs: "[t_lo] [t_mid] [t_hi]", short: "[t] × 3", draws: ["zeta"] },
@@ -118,7 +118,7 @@ const ROW_HINTS: readonly { name: string; text: string }[] = [
   },
   {
     name: "Opening proofs in",
-    text: "[W_ζ] and [W_ζω] are hashed in last. The browser draws nothing more, and the verifier draws u from the whole transcript.",
+    text: "[W_ζ] and [W_ζω] are hashed in last. The browser draws nothing more, and the program draws u from the whole transcript.",
   },
 ];
 
@@ -298,7 +298,7 @@ function TranscriptColumn({
                   className="fill-ink-faint"
                   opacity={shown}
                 >
-                  u: drawn by the verifier
+                  u: drawn by the program
                 </Label>
               ) : null}
             </Part>
@@ -419,7 +419,7 @@ function TranscriptStrip({
             opacity={absorb}
             mono
           >
-            {`Absorbs ${row.short}`}
+            {`Hashes in ${row.short}`}
           </Label>
         </Part>
       ) : null}
@@ -710,7 +710,7 @@ function WireGrid({
             opacity={lit}
             mono
           >
-            {`${cycle.name} on ${cycle.positions.length} wires`}
+            {`${cycle.name} shared by ${cycle.positions.length} wires`}
           </Label>
         </Part>
       ) : null}
@@ -744,7 +744,7 @@ function gatesHints(ctx: Ctx): HoodHint[] {
     {
       id: "pi",
       name: "Public input term",
-      text: "Used only in a public input row. It pins a wire to a given or to the wallet, which the verifier supplies.",
+      text: "Used only in a public input row. It pins a wire to a given or to the wallet, which the program supplies.",
     },
     {
       id: "check",
@@ -1086,7 +1086,7 @@ function round1Hints(): HoodHint[] {
     {
       id: "tau",
       name: "τ, the setup's secret",
-      text: "A secret number from the one-time setup. Nobody knows it, yet anyone can commit to a polynomial's value there.",
+      text: "A secret number from the one-time setup, a public ceremony run so that nobody learns it. The ceremony's output lets anyone commit to a polynomial's value at τ without knowing τ.",
     },
     {
       id: "blinding",
@@ -1438,7 +1438,7 @@ export function Round2Drawing({ ctx, frame }: P) {
 
 const TERMS = [
   { name: "Gate checks", amp: 9, env: 0.8 },
-  { name: "α · permutation", amp: 7, env: 1.6 },
+  { name: "α · z's steps", amp: 7, env: 1.6 },
   { name: "α² · z starts at 1", amp: 5, env: 2.4 },
 ] as const;
 const WAVE_X0 = 132;
@@ -1465,7 +1465,7 @@ function round3Hints(): HoodHint[] {
     },
     {
       id: "term-perm",
-      name: "α · permutation",
+      name: "α · z's steps",
       text: "The rule for z's steps from round 2, as a polynomial, weighted by α. It is zero on each row when z steps correctly.",
       links: ["tx-2"],
     },
@@ -1477,7 +1477,7 @@ function round3Hints(): HoodHint[] {
     },
     {
       id: "sum",
-      name: "Sum, zero on H",
+      name: "Sum, zero on all rows",
       text: "The three checks added up. The sum is zero on every row, the dots, so Z_H divides it evenly.",
       links: [...TERM_HINTS],
     },
@@ -1557,7 +1557,7 @@ export function Round3Drawing({ ctx, frame }: P) {
   const main = (
     <g>
       <Eyebrow x={16} y={18}>
-        Quotient by the vanishing polynomial
+        The quotient: dividing by Z_H
       </Eyebrow>
       {TERMS.map((t, k) => {
         const y = termY(k);
@@ -1616,7 +1616,7 @@ export function Round3Drawing({ ctx, frame }: P) {
               />
             ))}
             <Label x={16} y={sumY - 2} size={10.5} className="fill-ink">
-              Sum: zero on H
+              Sum: 0 on all rows
             </Label>
           </g>
         </Part>
@@ -1647,7 +1647,7 @@ export function Round3Drawing({ ctx, frame }: P) {
             opacity={strip}
             mono
           >
-            {apart > 0 ? "3 parts, degree < n + 2 each" : `t: ${q.length} coefficients`}
+            {apart > 0 ? "Cut into 3 parts" : `t: ${q.length} numbers long`}
           </Label>
         </Part>
       ) : null}
@@ -1775,7 +1775,7 @@ function round4Hints(): HoodHint[] {
     {
       id: "eval-wires",
       name: "a(ζ), b(ζ), c(ζ)",
-      text: "The three wire polynomials read at ζ. With them the verifier checks the gate equation at that one point.",
+      text: "The three wire polynomials read at ζ. With them the program checks the gate equation at that one point.",
       links: ["zeta"],
     },
     {
@@ -1787,7 +1787,7 @@ function round4Hints(): HoodHint[] {
     {
       id: "eval-z",
       name: "z(ζω)",
-      text: "The running product read one row further on, at ζ·ω. It lets the verifier check z's step from one row to the next.",
+      text: "The running product read one row further on, at ζ·ω. It lets the program check z's step from one row to the next.",
       links: ["zeta"],
     },
     {
@@ -2154,13 +2154,13 @@ function proofHints(): HoodHint[] {
   return [
     {
       id: "points",
-      name: "Nine commitments in G1",
+      name: "Nine commitments",
       text: "[a], [b], [c], [z], the three parts of t and the two opening proofs. Each is a curve point (drawn, not computed).",
     },
     {
       id: "evals",
       name: "Six evaluations",
-      text: "The values claimed at ζ and ζω. The verifier checks them against the commitments.",
+      text: "The values claimed at ζ and ζω. The program checks them against the commitments.",
     },
     {
       id: "uncompressed",
@@ -2219,7 +2219,7 @@ export function ProofDrawing({ ctx, frame }: P) {
     <g>
       <Part hint="points">
         <Eyebrow x={24} y={20}>
-          9 points in G1
+          9 curve points
         </Eyebrow>
       </Part>
       {POINT_CHIPS.map((label, i) => {
@@ -2247,7 +2247,7 @@ export function ProofDrawing({ ctx, frame }: P) {
     <g>
       <Part hint="evals">
         <Eyebrow x={256} y={20}>
-          6 field elements
+          6 evaluations
         </Eyebrow>
       </Part>
       {EVAL_CHIPS.map((c, i) => {
@@ -2277,7 +2277,7 @@ export function ProofDrawing({ ctx, frame }: P) {
     <g>
       <Part hint="uncompressed" shown={layout > 0}>
         <Eyebrow x={x0} y={150} opacity={layout}>
-          Uncompressed
+          Bytes, uncompressed
         </Eyebrow>
       </Part>
       <g opacity={n2(layout)}>
@@ -2488,7 +2488,7 @@ function transcriptReplayHints(ctx: Ctx): HoodHint[] {
         }
       : {
           id: "match",
-          name: "Same as the prover's",
+          name: "Same as the browser's",
           text: "Same proof, same public inputs, same hash. So the program gets the browser's challenges with no message back.",
           links: ["re-bg", "re-alpha", "re-zeta", "re-v", "re-u"],
         },
@@ -2679,7 +2679,7 @@ export function TranscriptDrawing({ ctx, frame }: P) {
       })}
       <Part hint={copied ? "re-u" : "match"} shown={rowT(5) > 0}>
         <Label x={214} y={196} size={10} className="fill-ink-faint" opacity={rowT(5)}>
-          {copied ? "Each hash feeds the next: all differ" : "The same as the prover's"}
+          {copied ? "Each hash feeds the next: all differ" : "The same as the browser's"}
         </Label>
       </Part>
     </g>
@@ -2985,7 +2985,7 @@ export function CombineDrawing({ ctx, frame }: P) {
   return (
     <HoodSvg title="Commitments combined" desc={describe.combine(ctx)} hints={combineHints(ctx)}>
       <Eyebrow x={24} y={20}>
-        {narrow ? "Linear combination" : "Linear combination of commitments"}
+        {narrow ? "Scaled and added" : "The commitments, scaled and added"}
       </Eyebrow>
       {Array.from({ length: 7 }, (_, r) =>
         Array.from({ length: 16 }, (_, c) => (
@@ -3210,18 +3210,18 @@ function pairingHints(ctx: Ctx): HoodHint[] {
     {
       id: "left",
       name: "Left pairing",
-      text: "Both opening proofs, merged with u, paired with a public point from the setup, in G2 (drawn, not computed).",
+      text: "Both opening proofs, merged with u, paired with [x]₂, a public curve point from the setup that carries τ (drawn, not computed).",
     },
     {
       id: "right",
       name: "Right pairing",
       text: copied
         ? "Its point is built with the replayed challenges, so it is not the point the proof needs (drawn, not computed)."
-        : "The openings moved to their points, ζ and ζω, plus F − E, paired with G2's generator (drawn, not computed).",
+        : "The openings moved to their points, ζ and ζω, plus F − E, paired with [1]₂, a fixed curve point (drawn, not computed).",
     },
     {
       id: "g1-side",
-      name: "The G1 side",
+      name: "The paired point",
       text: "The point being paired, added up from its parts like arrows (drawn, not computed).",
     },
     {
@@ -3257,7 +3257,7 @@ export function PairingDrawing({ ctx, frame }: P) {
       x: 16,
       lines: ["e(W_ζ + u·W_ζω, [x]₂)"],
       vectors: ["W_ζ", "u·W_ζω"],
-      g2: "[x]₂: the setup's τ, in G2",
+      g2: "[x]₂: the setup's τ, as a curve point",
       angle: base,
     },
     {
@@ -3265,7 +3265,7 @@ export function PairingDrawing({ ctx, frame }: P) {
       x: 250,
       lines: ["e(ζ·W_ζ + u·ζω·W_ζω", "  + F − E, [1]₂)"],
       vectors: ["ζ·W_ζ", "u·ζω·W_ζω", "F", "−E"],
-      g2: "[1]₂: G2's generator",
+      g2: "[1]₂: a fixed curve point",
       angle: right,
     },
   ] as const;

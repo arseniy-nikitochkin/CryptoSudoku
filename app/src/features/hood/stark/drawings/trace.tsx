@@ -597,7 +597,7 @@ function computedTrace(
             {`T = ∏(γ−k) = ${t.permutation.target}`}
           </Label>
           <Para x={X0} y={TOP + 146} width={COL.row - 18 - X0 - 6} size={9.5} lineHeight={1.25}>
-            z multiplies (γ − v) along each unit and ends at T only if the unit holds 1..4
+            z multiplies (γ−v) over a row, column or box. It ends at T only for 1, 2, 3, 4
           </Para>
         </Part>
       </g>
@@ -902,7 +902,7 @@ function schematicTrace(
 
   const lines = wrapText(
     failed
-      ? "The prover stops at the first constraint the solution breaks: no valid proof can exist."
+      ? "The browser stops at the first constraint the solution breaks: no valid proof can exist."
       : "The stub builds no trace: the rows and marks are drawn, not computed.",
     sizes.foot,
     (narrow ? 342 : X1) - X0,
