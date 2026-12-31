@@ -302,8 +302,8 @@ fn a_bounty_that_is_not_in_proof_mode_or_has_no_such_scheme_refuses_the_proof() 
             fx.bounty.mode = mode;
             fails(&fx, &proof, T, UNSUPPORTED_MODE);
         }
-        // Ids 1 to 3 are the schemes of the devnet build; 0 names none.
-        for lacking in [0u16, 4, 5, u16::MAX] {
+        // Ids 1 to 4 are the schemes of the devnet build; 0 names none.
+        for lacking in [0u16, 5, 6, u16::MAX] {
             let mut fx = fx(scheme, 2);
             fx.bounty.scheme = lacking;
             fails(&fx, &proof, T, UNSUPPORTED_SCHEME);

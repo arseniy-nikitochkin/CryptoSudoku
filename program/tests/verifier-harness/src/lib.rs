@@ -5,7 +5,10 @@
 //! chooses. Keys do not fit in a transaction, so the key is read from an account.
 //!
 //! Accounts: the key (read only): the bytes of a verifying key without the
-//! marker, in the layout of spec 15.11.
+//! marker, in the layout of spec 15.11 (Groth16) or 15.16 (PLONK). With a second
+//! account, the verifier is the PLONK one of spec 15.16, and that account's
+//! data are the key's `log_size` and the number of public inputs the key is for,
+//! each a `u32`, little-endian.
 //!
 //! Instruction data: the number of public inputs as a `u16`, that many
 //! big-endian scalars of 32 bytes, then the proof, all the bytes that remain.
@@ -30,12 +33,9 @@ pub fn process_instruction(
     accounts: &mut [AccountView],
     data: &[u8],
 ) -> ProgramResult {
-    use admission::proof::{
-        groth16::{verify, VerifyingKey},
-        SCALAR_LEN,
-    };
+    use admission::proof::{groth16, plonk, SCALAR_LEN};
 
-    let [key_account, ..] = accounts else {
+    let [key_account, extra @ ..] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
     let (count, rest) = data
@@ -54,6 +54,16 @@ pub fn process_instruction(
     // account's data, read once, with no owner to check.
     #[allow(clippy::disallowed_methods)]
     let key_data = key_account.try_borrow()?;
-    let key = VerifyingKey::parse(&key_data)?;
-    verify(&key, scalars, proof)
+    if let [size_account, ..] = extra {
+        #[allow(clippy::disallowed_methods)]
+        let size_data = size_account.try_borrow()?;
+        let ([log_size, inputs], []) = size_data.as_chunks::<4>() else {
+            return Err(ProgramError::InvalidAccountData);
+        };
+        let (log_size, inputs) = (u32::from_le_bytes(*log_size), u32::from_le_bytes(*inputs));
+        let key = plonk::VerifyingKey::parse(&key_data, log_size, inputs as usize)?;
+        return plonk::verify(&key, scalars, proof);
+    }
+    let key = groth16::VerifyingKey::parse(&key_data)?;
+    groth16::verify(&key, scalars, proof)
 }

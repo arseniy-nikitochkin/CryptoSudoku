@@ -10,7 +10,7 @@ A Solana program in which anyone can post a sudoku with a prize pool, and the fi
 
 ## Status
 
-Phase 1 (commit-reveal) is built: the program, both SDKs, the CLI and the web app. Section 3.1 of `docs/plan.md` holds the status of each milestone, including what is still open. Phase 2 (zero-knowledge proof schemes, spec 15) is in the program: proof mode with three schemes, Groth16 made with arkworks, gnark and Circom, in the build for devnet only. The SDKs, the CLI and the web app support it, and so does the program deployed on devnet, where the first scheme has paid its first proofs (`docs/devnet.md`).
+Phase 1 (commit-reveal) is built: the program, both SDKs, the CLI and the web app. Section 3.1 of `docs/plan.md` holds the status of each milestone, including what is still open. Phase 2 (zero-knowledge proof schemes, spec 15) is in the program: proof mode with four schemes, Groth16 made with arkworks, gnark and Circom and PLONK made with gnark, in the build for devnet only. The SDKs, the CLI and the web app support it, and so does the program deployed on devnet, for the three Groth16 schemes until its next upgrade; the first scheme has paid its first proofs there (`docs/devnet.md`).
 
 The program is deployed on devnet at `Eby5azNebEU1Cpx5vuDmHf54T81soAH5yQL3MMRod18a`. The web app runs at https://sudoku.chainworks.workers.dev and acts on devnet only.
 
@@ -117,9 +117,17 @@ The provers that make proofs in a browser and in Node are built from Rust and Go
 ```sh
 pnpm build:prover arkworks   # Rust
 pnpm build:prover gnark      # Go
+pnpm build:prover gnark-plonk
 ```
 
 The first adds the `wasm32-unknown-unknown` target to the Rust toolchain and installs `wasm-bindgen-cli` into `target/tools/` on the first run (it compiles, a few minutes). Building the SDKs and the app needs none of this. The keys the provers read are in `circuits/*/keys/` and stay as they are: bounties already made depend on them (spec 15.2).
+
+The keys of the PLONK scheme are derived from the published output of Ethereum's KZG ceremony, so anyone can repeat the derivation and compare. This checks the downloaded file against its SHA-256 and the committed keys against what it derives, and writes nothing in the repository:
+
+```sh
+curl -L -o /tmp/transcript.json https://media.githubusercontent.com/media/ethereum/kzg-ceremony/main/transcript.json
+cd circuits/gnark && go run ./cmd/plonk-keys -check /tmp/transcript.json
+```
 
 ## Run the program on a local validator
 
@@ -138,7 +146,7 @@ solana airdrop 20 --keypair ~/keys/me.json --url localhost
 solana program show Eby5azNebEU1Cpx5vuDmHf54T81soAH5yQL3MMRod18a --keypair ~/keys/me.json --url localhost
 ```
 
-`program show` prints the program id, `Authority: 11111111111111111111111111111111` (not upgradeable) and the data length 70696. Restart with `--reset` after every rebuild of the program: a validator only loads the program when it creates its ledger.
+`program show` prints the program id, `Authority: 11111111111111111111111111111111` (not upgradeable) and the data length 121864. Restart with `--reset` after every rebuild of the program: a validator only loads the program when it creates its ledger.
 
 Build the CLI and run one whole bounty. The key plays creator and solver. Pass `--url localhost` to every command: the default is devnet.
 
@@ -329,13 +337,13 @@ program/              Pinocchio program
   src/settlement/     pool custody, payout, refund and close; create_bounty_*, close_bounty_*
   src/admission/      how winners are chosen
     commit_reveal/    commit, reveal, claim_*, close_submission
-    proof/            submit_proof_*, close_winner_record, the Groth16 verifier and its keys
+    proof/            submit_proof_*, close_winner_record, the Groth16 and PLONK verifiers and their keys
   src/token.rs        mint and token-account checks, Token-2022 extension allowlist
   tests/              Mollusk instruction tests, LiteSVM flow and attack tests
 crates/sudoku-core/   no_std board and solution checks, with property tests and shared vectors
 circuits/arkworks/    circuit, native prover, keys and test-key setup of the first proof scheme
 circuits/arkworks-wasm/  the same prover for browsers and Node, built by `pnpm build:prover`
-circuits/gnark/       circuit, prover, keys and test-key setup of the second proof scheme, in Go
+circuits/gnark/       circuit, prover, keys and test-key setup of the second proof scheme, in Go; plonk/ and keys/plonk/ of the fourth
 circuits/circom/      circuit and keys of the third proof scheme, in Circom
 circuits/vectors/     test vectors shared by the program, the circuits and the SDKs
 prototypes/           the measured prototype of phase 2 (plan M11), used by nothing else

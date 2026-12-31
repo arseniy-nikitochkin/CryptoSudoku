@@ -49,13 +49,13 @@ const SCHEDULE: Array<[string, string]> = [
 ];
 
 /**
- * Verification cost on Solana: Groth16's measured, the whole submit_proof_sol
- * instruction from 4x4 to 16x16 (docs/compute.md); PLONK is not built and not measured (spec 15.16),
- * and the STARK is an estimate (spec 15.7).
+ * Verification cost on Solana: Groth16's and PLONK's measured, the whole
+ * submit_proof_sol instruction from the smallest board to the largest each has (docs/compute.md);
+ * the STARK is an estimate (spec 15.7).
  */
 const PROOF_SYSTEMS: Array<[ProofSystem, string]> = [
   ["groth16", "90k–131k CU"],
-  ["plonk", "not measured"],
+  ["plonk", "382k–409k CU"],
   ["stark", "several transactions"],
 ];
 
@@ -157,8 +157,8 @@ function Landing() {
           />
         </div>
         <p className="text-ink-faint text-xs">
-          Groth16's cost is measured, for the program's whole proof instruction. PLONK is planned
-          and not measured, and STARK's is an estimate.
+          Groth16's and PLONK's costs are measured, for the program's whole proof instruction.
+          STARK's is an estimate.
         </p>
       </section>
 

@@ -129,6 +129,68 @@ fn schemes_2_and_3_are_created_and_the_create_says_this_cli_cannot_prove_them() 
 }
 
 #[test]
+fn scheme_4_is_created_and_the_create_says_its_verifier_is_unaudited_and_for_devnet_only() {
+    let fx = Fx::devnet();
+    let asset = fx.default_asset(Kind::Sol);
+    let made = fx.create_proof(&asset, 1, 4);
+    let data = fx.bounty_data(&made.bounty);
+    assert_eq!((data[9], u16::from_le_bytes([data[10], data[11]])), (1, 4));
+    let shown = made.out.must_field("scheme");
+    assert!(
+        shown.starts_with("4 (PLONK over BLS12-381, gnark"),
+        "{shown}"
+    );
+    // Spec 15.16 "What clients say": not the warning about one party, but that the verifier is
+    // unaudited and that the scheme is for devnet only.
+    let said = made.out.transcript();
+    assert!(shown.contains("unaudited"), "{shown}");
+    assert!(
+        said.to_lowercase().contains("devnet only") || shown.to_lowercase().contains("devnet only"),
+        "{said}"
+    );
+    assert!(!shown.contains("one-party"), "{shown}");
+    assert!(!said.contains("one-party"), "{said}");
+    assert!(
+        made.out.says(
+            "This CLI has no prover for scheme 4: solvers prove it in a browser or with the TypeScript SDK."
+        ),
+        "{said}"
+    );
+}
+
+#[test]
+fn scheme_4_on_a_16x16_board_is_wrong_usage_before_the_chain_is_read() {
+    let fx = Fx::devnet();
+    let creator = fx.creator.file();
+    let board = ".".repeat(256);
+    let out = fx.cmd(
+        "create",
+        &[
+            "--keypair",
+            &creator,
+            "--board",
+            &board,
+            "--winners",
+            "1",
+            "--prize",
+            "0.005",
+            "--scheme",
+            "4",
+            "--expires-in",
+            "2h",
+        ],
+    );
+    out.code(2);
+    assert!(out.says("scheme 4"), "{}", out.transcript());
+    assert!(
+        out.says("no key for a board of box side 4"),
+        "{}",
+        out.transcript()
+    );
+    assert_eq!(fx.chain().sends(), 0);
+}
+
+#[test]
 fn a_proof_mode_create_on_a_big_board_and_with_a_given_id() {
     let fx = Fx::devnet();
     let asset = fx.default_asset(Kind::Sol);
@@ -274,7 +336,7 @@ fn a_scheme_that_is_no_number_of_two_bytes_is_wrong_usage() {
 #[test]
 fn a_scheme_the_cli_does_not_know_is_wrong_usage_before_the_chain_is_read() {
     let fx = Fx::devnet();
-    for scheme in ["0", "4", "5", "255", "65535"] {
+    for scheme in ["0", "5", "6", "255", "65002", "65003", "65535"] {
         usage(
             &fx,
             &["--scheme", scheme, "--expires-in", "2h"],

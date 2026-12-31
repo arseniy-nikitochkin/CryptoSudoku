@@ -474,3 +474,14 @@ pub fn proof_in(tx: &Transaction) -> Vec<u8> {
     assert!(matches!(ix.data.first(), Some(9 | 10)), "a submit_proof_*");
     ix.data[1..].to_vec()
 }
+
+impl Scene {
+    /// Rewrites the scheme of a bounty that exists, as the program stored it, and nothing else.
+    /// The bounty keeps its address, so the winner record's bump and the token account's stay the
+    /// same, which makes two limits of one bounty comparable.
+    pub fn set_scheme(&self, bounty: &Address, scheme: u16) {
+        let mut account = self.w.account(bounty).expect("the bounty exists");
+        account.data[10..12].copy_from_slice(&scheme.to_le_bytes());
+        self.w.put(bounty, account);
+    }
+}

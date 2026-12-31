@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { PROVING_KEYS } from "../../provers/arkworks/keys.ts";
 import { FILES } from "../../provers/gnark/keys.ts";
+import { FILES as PLONK_FILES } from "../../provers/gnark-plonk/keys.ts";
 
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const read = (url: URL) => new Uint8Array(readFileSync(fileURLToPath(url)));
@@ -75,6 +76,50 @@ describe("the gnark proving keys and constraint systems", () => {
   });
 });
 
+describe("the PLONK proving keys and constraint systems (spec 15.16)", () => {
+  // Spec 15.16 "Prover": 148 KB and 836 KB of key, 5 KB and 38 KB of constraint system.
+  const sizes = {
+    2: { key: [147_000, 149_000], system: [4_500, 5_500] },
+    3: { key: [835_000, 837_000], system: [37_500, 38_500] },
+  } as const;
+  for (const side of [2, 3] as const) {
+    const name = `${side * side}x${side * side}`;
+    for (const [part, extension] of [
+      ["key", "pk"],
+      ["system", "scs"],
+    ] as const) {
+      it(`${name} ${part}: the file exists where the loader looks, has the size of the spec and the SHA-256 the prover carries`, () => {
+        const pinned = PLONK_FILES[side][part];
+        const url = pinned.url();
+        expect(url.protocol).toBe("file:");
+        expect(basename(url.pathname)).toBe(`${name}.${extension}`);
+        expect(url.pathname).toContain("/circuits/gnark/keys/plonk/");
+        const bytes = read(url);
+        const [low, high] = sizes[side][part];
+        expect(bytes.length).toBeGreaterThan(low);
+        expect(bytes.length).toBeLessThan(high);
+        expect(sha256(bytes)).toBe(pinned.sha256);
+        expect(pinned.sha256).toMatch(/^[0-9a-f]{64}$/);
+      });
+    }
+  }
+
+  it("the scheme has files for 4x4 and 9x9 only, and its four files hash to four values that no Groth16 file shares", () => {
+    expect(Object.keys(PLONK_FILES).sort()).toEqual(["2", "3"]);
+    const plonk = ([2, 3] as const).flatMap((s) => [
+      PLONK_FILES[s].key.sha256,
+      PLONK_FILES[s].system.sha256,
+    ]);
+    expect(new Set(plonk).size).toBe(4);
+    const others = SIDES.flatMap((s) => [
+      FILES[s].key.sha256,
+      FILES[s].system.sha256,
+      PROVING_KEYS[s].sha256,
+    ]);
+    for (const hash of plonk) expect(others).not.toContain(hash);
+  });
+});
+
 describe("the generated files", () => {
   const providers = join(fileURLToPath(new URL("../../provers", import.meta.url)));
   const folders = readdirSync(providers).filter((name) => {
@@ -86,13 +131,13 @@ describe("the generated files", () => {
   });
 
   it("there is a generated folder for each prover", () => {
-    expect(folders.sort()).toEqual(["arkworks", "gnark"]);
+    expect(folders.sort()).toEqual(["arkworks", "gnark", "gnark-plonk"]);
   });
 
   /** Paths of a home directory, as a build on a developer's machine leaves them. */
   const HOME_PATH = /\/Users\/[^\s/"'\\\0]+|\/home\/[^\s/"'\\\0]+|C:\\Users\\[^\s\\"']+/g;
 
-  for (const folder of ["arkworks", "gnark"]) {
+  for (const folder of ["arkworks", "gnark", "gnark-plonk"]) {
     it(`${folder}: no file under generated/ contains a home-directory path`, () => {
       const directory = join(providers, folder, "generated");
       const files = readdirSync(directory, { recursive: true, withFileTypes: true }).filter((e) =>

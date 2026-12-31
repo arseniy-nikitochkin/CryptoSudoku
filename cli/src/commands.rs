@@ -499,7 +499,10 @@ fn scheme_text(id: u16) -> String {
             "{id} ({}; keys from a one-party test setup, not safe for real funds)",
             scheme.name
         ),
-        Some(scheme) => format!("{id} ({})", scheme.name),
+        Some(scheme) => format!(
+            "{id} ({}; unaudited verifier, devnet only, not safe for real funds)",
+            scheme.name
+        ),
         None => format!("{id} (not a scheme this CLI knows)"),
     }
 }

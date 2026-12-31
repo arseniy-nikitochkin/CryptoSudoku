@@ -63,11 +63,11 @@ describe("ProveWithMenu", () => {
     );
     expect(marks.length).toBeGreaterThan(0);
     for (const m of marks) expect(["measured", "estimate", "placeholder"]).toContain(m);
-    // Spec 15.4: 192 bytes; 15.12: 0.09 s for 4x4; docs/compute.md: 90,169 units.
+    // Spec 15.4: 192 bytes; 15.12: 0.09 s for 4x4; docs/compute.md: 90,191 units.
     const text = document.body.textContent ?? "";
     expect(text).toContain("192 B");
     expect(text).toContain("90 ms");
-    expect(text).toContain("90,169 CU");
+    expect(text).toContain("90,191 CU");
     expect(document.querySelector("[data-figure-sources]")?.textContent).toMatch(/Measured/);
   });
 
@@ -100,7 +100,7 @@ describe("ProveWithMenu", () => {
   );
 
   it("the preview scheme shows no such warning, nor does a scheme that cannot be solved here", () => {
-    render(<ProveWithMenu scheme={65_002} boxSide={2} network="simulation" />);
+    render(<ProveWithMenu scheme={65_003} boxSide={2} network="simulation" />);
     expect(document.querySelector('[data-warning="one-party-setup"]')).toBeNull();
     cleanup();
     render(<ProveWithMenu scheme={777} boxSide={2} network="devnet" />);
@@ -108,14 +108,70 @@ describe("ProveWithMenu", () => {
   });
 
   it("a preview scheme is marked as one on the simulation", () => {
-    render(<ProveWithMenu scheme={65_002} boxSide={2} network="simulation" />);
+    render(<ProveWithMenu scheme={65_003} boxSide={2} network="simulation" />);
     expect(document.body.textContent).toMatch(/preview/);
+  });
+
+  it.each([
+    [2, "1.3 s"],
+    [3, "6.6 s"],
+  ] as const)(
+    "PLONK (scheme 4) on devnet at box side %i: 624 B, measured, and the browser time of 15.16 (1.3 s and 6.6 s), with no one-party warning",
+    (boxSide, time) => {
+      render(<ProveWithMenu scheme={4} boxSide={boxSide} network="devnet" />);
+      const text = document.body.textContent ?? "";
+      expect(text).toContain("PLONK");
+      expect(text).toContain("624 B");
+      expect(text).toContain(time);
+      expect(text).not.toMatch(/preview/);
+      expect(document.querySelector('[data-warning="one-party-setup"]')).toBeNull();
+      expect(document.querySelector("input[type=radio]")).not.toBeNull();
+      expect(document.querySelector("[data-scheme-unsupported]")).toBeNull();
+    },
+  );
+
+  it("PLONK's menu carries the unaudited-verifier warning, and none of the other schemes' menus does (15.16)", () => {
+    render(<ProveWithMenu scheme={4} boxSide={2} network="devnet" />);
+    const w = document.querySelectorAll('[data-warning="unaudited-verifier"]');
+    expect(w).toHaveLength(1);
+    expect(w[0]?.textContent).toMatch(/audited/i);
+    expect(w[0]?.textContent).toMatch(/devnet only/i);
+    expect(document.querySelector('[data-warning="one-party-setup"]')).toBeNull();
+    for (const [id, network] of [
+      [1, "devnet"],
+      [2, "devnet"],
+      [3, "simulation"],
+      [65_003, "simulation"],
+      [4, "simulation"],
+    ] as const) {
+      cleanup();
+      render(<ProveWithMenu scheme={id} boxSide={2} network={network} />);
+      expect(
+        document.querySelectorAll('[data-warning="unaudited-verifier"]').length,
+        `${id} ${network}`,
+      ).toBe(id === 4 ? 1 : 0);
+    }
+  });
+
+  it("PLONK on a 16x16 board is shown by its id as one that cannot be solved here, on both networks", () => {
+    for (const network of ["devnet", "simulation"] as const) {
+      render(<ProveWithMenu scheme={4} boxSide={4} network={network} />);
+      const note = document.querySelector('[data-scheme-unsupported="4"]');
+      expect(note, network).not.toBeNull();
+      expect(note?.textContent).toMatch(/cannot be solved here/);
+      expect(document.querySelector("input[type=radio]")).toBeNull();
+      expect(document.querySelector('[data-warning="unaudited-verifier"]')).toBeNull();
+      cleanup();
+    }
   });
 
   it.each([
     ["an unknown id", 777, "devnet"],
     ["the unused 65001", 65_001, "simulation"],
-    ["a preview on devnet", 65_002, "devnet"],
+    ["a preview on devnet", 65_003, "devnet"],
+    ["the retired preview 65002 on devnet", 65_002, "devnet"],
+    ["the retired preview 65002 on the simulation", 65_002, "simulation"],
+    ["the unknown id 5", 5, "devnet"],
     ["scheme 0", 0, "simulation"],
   ] as const)(
     "%s is shown by its id, and the menu says it cannot be solved here",

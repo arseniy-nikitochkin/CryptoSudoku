@@ -66,20 +66,49 @@ fn the_default_build_has_neither_the_marker_nor_any_point_of_a_test_key() {
                 key_name(box_side)
             );
             for (i, point) in points(dir, box_side).iter().enumerate() {
+                // The standard generators are in every build: the PLONK verifier
+                // (spec 15.16) takes them from the program, so their x
+                // coordinate is there. The whole point is checked all the same:
+                // a key that has the generator's negation, or any other point,
+                // must not be in the default build as a whole.
+                let generator_x = is_standard_generator(point);
                 assert!(
-                    !contains(&elf, point),
+                    !contains(&elf, point) || is_exactly_a_generator(point),
                     "scheme {scheme}: point {i} of the {} key is in the default build",
                     key_name(box_side)
                 );
                 // The first coordinate alone, in case a point were stored split.
                 assert!(
-                    !contains(&elf, &point[..48]),
+                    generator_x || !contains(&elf, &point[..48]),
                     "scheme {scheme}: the x coordinate of point {i} of the {} key is in the default build",
                     key_name(box_side)
                 );
             }
         }
     }
+}
+
+/// Whether the point, 96 bytes in G1 or 192 in G2, is exactly the generator.
+fn is_exactly_a_generator(point: &[u8]) -> bool {
+    use ark_ec::AffineRepr;
+    match point.len() {
+        96 => point == common::plonk::g1_raw(&ark_bls12_381::G1Affine::generator()),
+        192 => point == common::plonk::g2_raw(&ark_bls12_381::G2Affine::generator()),
+        other => panic!("a point of {other} bytes"),
+    }
+}
+
+/// Whether the point, 96 bytes in G1 or 192 in G2, is the generator or its
+/// negation: the same `x`, the other `y`.
+fn is_standard_generator(point: &[u8]) -> bool {
+    use ark_ec::AffineRepr;
+    let generator: Vec<u8> = match point.len() {
+        96 => common::plonk::g1_raw(&ark_bls12_381::G1Affine::generator()).to_vec(),
+        192 => common::plonk::g2_raw(&ark_bls12_381::G2Affine::generator()).to_vec(),
+        other => panic!("a point of {other} bytes"),
+    };
+    let half = point.len() / 2;
+    point[..half] == generator[..half]
 }
 
 #[test]

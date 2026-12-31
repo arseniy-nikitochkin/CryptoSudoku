@@ -24,6 +24,8 @@ Export paths:
 - `@sudoku-bounty/sdk/provers/arkworks`: `arkworksGroth16()`, the prover of scheme 1. An app that
   does not import it does not ship it.
 - `@sudoku-bounty/sdk/provers/gnark`: `gnarkGroth16()`, the prover of scheme 2, in the same way.
+- `@sudoku-bounty/sdk/provers/gnark-plonk`: `gnarkPlonk()`, the prover of scheme 4, for 4x4 and 9x9
+  boards.
 - `@sudoku-bounty/sdk/provers/shared`: what a prover in a package of its own is built from (worker,
   pinned files). The prover of scheme 3, `circomGroth16()`, is such a package,
   [`@sudoku-bounty/prover-circom`](../ts-prover-circom), because snarkjs is under the GPL.
@@ -108,7 +110,9 @@ if (result.mode === "proof") {
   The expiry is stored as `revealDeadline`; `commitDeadline` is 0.
 - `PROOF_SCHEMES` is the table of the schemes this SDK knows: id, name, board sizes, and whether the
   keys come from a one-party setup. Schemes 1, 2 and 3 are Groth16 over BLS12-381 with arkworks,
-  gnark and Circom, for box sides 2, 3 and 4, each with keys from a one-party setup. A scheme not in the table, or not for the board size,
+  gnark and Circom, for box sides 2, 3 and 4, each with keys from a one-party setup. Scheme 4 is
+  PLONK over BLS12-381 with gnark, for box sides 2 and 3, with keys from Ethereum's public ceremony;
+  its verification costs about four times the compute of the others. A scheme not in the table, or not for the board size,
   fails with `UnsupportedSchemeError` before anything is sent. Whether the deployed program accepts
   it is the program's answer: `UnsupportedScheme`.
 - `provers` in `sudokuBounty({ provers })` or `createSudokuBountyClient({ provers })` registers the
@@ -234,6 +238,7 @@ Node.
 - Stored solutions live in one browser or one directory. Losing them loses the prize.
 - `listBounties` and `listWinnerRecords` rely on `getProgramAccounts`.
 - Schemes 1, 2 and 3 use keys from one-party setups: whoever made them could forge a proof and take the prizes. They are for devnet only.
+- Scheme 4 has no such setup, but its verifier is unaudited. It is for devnet only too.
 - In proof mode, one solution gives one person with N wallets all N prizes within seconds.
 - In proof mode, anyone who can crowd the Bounty account until the expiry keeps proofs from landing, and the creator gains from it.
 - Bounty accounts stay open, with their rent, until every winner is paid.

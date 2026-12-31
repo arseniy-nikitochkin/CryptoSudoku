@@ -44,7 +44,7 @@ import {
   WINNER_RECORD_SIZE,
   ZERO_ADDRESS,
 } from "../program.ts";
-import { schemeById } from "../schemes.ts";
+import { PLONK_CREATE_EXTRA_UNITS, PLONK_EXTRA_UNITS, schemeById } from "../schemes.ts";
 import { canStillWin, insertWinner, isWinner, winnersFinal } from "../status.ts";
 import { type AssetCode, type BountyAccount, isAllowedMintExtension } from "../types.ts";
 import {
@@ -390,7 +390,7 @@ export interface CreateBountyArgs {
 /**
  * Whether the simulation has a verifier for `scheme` at this board size, as
  * the program has a key (15.10): not 0, not an unknown id, and a size the
- * scheme has. The simulation also has the previews of ids from 65,001.
+ * scheme has. The simulation also has the preview, whose id is above 65,001.
  */
 export function proofSchemeValid(scheme: number, boxSide: number): boolean {
   const info = scheme === 0 ? null : schemeById(scheme);
@@ -436,7 +436,7 @@ export function createBountyIx(a: CreateBountyArgs): SimIx {
     name,
     accounts,
     dataBytes: instructionDataSize(name, a.cells.length),
-    computeUnits: measured(name, a.boxSide),
+    computeUnits: measured(name, a.boxSide) + (a.scheme === 4 ? PLONK_CREATE_EXTRA_UNITS : 0),
     provisional: false,
     execute(ctx) {
       const c = new Checker(name, ctx);
@@ -1034,7 +1034,10 @@ export interface SubmitProofArgs {
 /** Compute units of `submit_proof_*`: measured for a built scheme, the stub's placeholder for a preview. */
 function submitProofUnits(name: InstructionName, scheme: number, boxSide: number): number {
   const info = schemeById(scheme);
-  if (info?.built) return measured(name, boxSide);
+  if (info?.built) {
+    const units = measured(name, boxSide);
+    return info.system === "plonk" ? units + PLONK_EXTRA_UNITS[boxSide as BoxSide] : units;
+  }
   return (info?.stub.verifyComputeUnits ?? 0) + PLACEHOLDER_COMPUTE_UNITS.submitProofOverhead;
 }
 

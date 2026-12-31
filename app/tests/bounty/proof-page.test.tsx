@@ -153,11 +153,60 @@ describe("the one-party setup warning on the bounty's page (spec 8)", () => {
   });
 
   it("a preview scheme's page does not carry it, since its keys are not from a one-party setup", async () => {
-    await open({ scheme: 65_002 });
+    await open({ scheme: 65_003 });
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: /Prove and submit/ })).not.toBeNull(),
     );
     expect(document.body.textContent).not.toMatch(/forge a proof/);
+  });
+
+  it("scheme 4 (PLONK): its keys are not from one party, so the page carries no such warning", async () => {
+    await open({ scheme: 4 });
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: /Prove and submit/ })).not.toBeNull(),
+    );
+    expect(document.body.textContent).not.toMatch(/forge a proof|Whoever made them/);
+  });
+
+  it('scheme 4 (PLONK): the page says in its place that the verifier is unaudited and that the scheme is for devnet only (15.16 "What clients say")', async () => {
+    await open({ scheme: 4 });
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: /Prove and submit/ })).not.toBeNull(),
+    );
+    const text = document.body.textContent ?? "";
+    expect(text).toMatch(/nobody outside it has audited|unaudited/i);
+    expect(text).toMatch(/devnet only/i);
+    expect(document.querySelectorAll('[data-warning="unaudited-verifier"]').length).toBeGreaterThan(
+      0,
+    );
+  });
+
+  it.each([1, 2, 3, 65_003])(
+    "scheme %i: the page carries no unaudited-verifier warning, which is PLONK's alone",
+    async (scheme) => {
+      await open({ scheme });
+      await waitFor(() =>
+        expect(screen.queryByRole("button", { name: /Prove and submit/ })).not.toBeNull(),
+      );
+      expect(document.querySelector('[data-warning="unaudited-verifier"]')).toBeNull();
+    },
+  );
+
+  it("a commit-reveal bounty carries no unaudited-verifier warning", async () => {
+    await open({ mode: "commit-reveal" });
+    await waitFor(() => expect(document.body.textContent).toMatch(/Commit/));
+    expect(document.querySelector('[data-warning="unaudited-verifier"]')).toBeNull();
+  });
+
+  it("the retired preview id 65002 is no scheme: its page says it cannot be solved here", async () => {
+    // The gateway refuses to create one, so a bounty that names it is made by changing a valid one.
+    await open({
+      mutate: (bounty) => {
+        bounty.scheme = 65_002;
+      },
+    });
+    await waitFor(() => expect(document.querySelector("[data-scheme-unsupported]")).not.toBeNull());
+    expect(screen.queryByRole("button", { name: /Prove and submit/ })).toBeNull();
   });
 });
 

@@ -41,6 +41,12 @@ import {
   walletOf,
 } from "./plonk-reference.ts";
 
+/**
+ * `docs/compute.md`, scheme 4 (PLONK, gnark): the whole `submit_proof_sol`
+ * the app shows for 4x4 (also in `tests/chain/scheme-figures.test.ts`).
+ */
+const DOCS_PLONK_SUBMIT_UNITS = { 2: 382_487, 3: 409_138 } as const;
+
 // A loaded machine is slow to mount the whole app: the time is not what is tested.
 vi.setConfig({ testTimeout: 180_000 });
 
@@ -509,28 +515,33 @@ describe("what the lab says about its values", () => {
     expect(column()).toMatch(/BLS12-381's scalar field/);
   });
 
-  it("the pairing check's compute is the spec's estimate of 15.16, over the curve operations alone, and the verifier is said not to be written", async () => {
+  it("the pairing check's compute is the figure measured for the whole instruction (docs/compute.md), named as measured, with no estimate and no claim that the verifier is unwritten", async () => {
     await openPlonk();
     await pause();
     const pairing = await labelsAt("pairing");
-    expect(pairing.kinds).toContain("estimate");
-    expect(pairing.texts).toContain("Spec 15.16: over 148,000 compute units");
-    expect(column()).toMatch(/over 148,000 CU/);
-    expect(column()).toMatch(
-      /curve operations alone are estimated at about 148,000 compute units. The program's own arithmetic comes on top and is not measured/,
-    );
-    expect(column()).toMatch(/not written yet/);
+    expect(pairing.kinds).not.toContain("estimate");
+    expect(pairing.kinds).toContain("measured");
+    expect(pairing.texts.some((t) => t.startsWith("Measured:"))).toBe(true);
+    expect(pairing.texts.some((t) => /148,000/.test(t))).toBe(false);
+    expect(column()).toContain("Compute, measured on the devnet build");
+    expect(column()).toContain(`${DOCS_PLONK_SUBMIT_UNITS[2].toLocaleString("en-US")} CU`);
+    expect(column()).not.toMatch(/over 148,000 CU|not written yet|is not measured/);
     expect(column()).not.toMatch(/968,000|mosaic-plonk|400,000/);
+    // Spec 15.16 "What clients say": the verifier is unaudited, so the scheme is for devnet only.
+    expect(column()).toMatch(/unaudited/i);
+    expect(column()).toMatch(/devnet only/i);
     await jump("delivery");
     expect(column()).toMatch(/1,221 of the 1,232 bytes \(spec 15\.16\)/);
   });
 
-  it("the proof's size is a spec estimate with its section, and the delivery's layout is a placeholder marked as such", async () => {
+  it("the proof's size is 624 bytes, every proof the program takes (15.16), and the delivery's layout is a placeholder marked as such", async () => {
     await openPlonk();
     await pause();
     const proof = await labelsAt("proof");
-    expect(proof.kinds).toContain("estimate");
-    expect(proof.texts).toContain("Spec 15.16: 624 bytes, by the design");
+    expect(column()).toMatch(/624 B/);
+    expect(column()).toMatch(/624 bytes/);
+    expect(proof.kinds).not.toContain("placeholder");
+    expect(proof.kinds).toContain("measured");
     const delivery = await labelsAt("delivery");
     expect(delivery.kinds).toContain("placeholder");
     expect(delivery.texts.find((t) => t.startsWith("Placeholder:"))).toContain("layout");

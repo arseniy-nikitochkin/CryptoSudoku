@@ -29,6 +29,10 @@ const LOADERS: Readonly<Record<number, Load>> = {
     import.meta.env.SSR
       ? Promise.reject(new Error("Proofs are made in the browser."))
       : import("@sudoku-bounty/prover-circom").then((m) => m.circomGroth16()),
+  4: () =>
+    import.meta.env.SSR
+      ? Promise.reject(new Error("Proofs are made in the browser."))
+      : import("@sudoku-bounty/sdk/provers/gnark-plonk").then((m) => m.gnarkPlonk()),
 };
 
 /** A prover whose module loads on the first `prove`; a failed load is tried again by the next. */

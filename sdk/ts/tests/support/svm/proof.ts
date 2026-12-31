@@ -18,6 +18,7 @@ import {
 } from "@sudoku-bounty/client";
 import { arkworksGroth16 } from "../../../provers/arkworks/index.ts";
 import { gnarkGroth16 } from "../../../provers/gnark/index.ts";
+import { gnarkPlonk } from "../../../provers/gnark-plonk/index.ts";
 import {
   createMemorySolutionStore,
   type ProgressReport,
@@ -66,9 +67,11 @@ export function realProver(scheme: number): SolutionProver {
         ? arkworksGroth16({ worker: false })
         : scheme === 2
           ? gnarkGroth16({ worker: false })
-          : (() => {
-              throw new Error(`no real prover for scheme ${scheme}`);
-            })();
+          : scheme === 4
+            ? gnarkPlonk({ worker: false })
+            : (() => {
+                throw new Error(`no real prover for scheme ${scheme}`);
+              })();
     realProvers.set(scheme, found);
   }
   return found;

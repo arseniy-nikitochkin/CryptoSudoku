@@ -1,14 +1,9 @@
 /** The proving keys and constraint systems of scheme 2 (spec 15.14). */
 
 import type { BoxSide } from "../../src/board.ts";
-import type { PinnedFile } from "../shared/files.ts";
+import type { GoFiles } from "../shared/go.ts";
 
-export interface GnarkFiles {
-  readonly key: PinnedFile;
-  readonly system: PinnedFile;
-}
-
-export const FILES: Readonly<Record<BoxSide, GnarkFiles>> = {
+export const FILES: Readonly<Record<BoxSide, GoFiles>> = {
   2: {
     key: {
       url: () => new URL("../../../../circuits/gnark/keys/4x4.pk", import.meta.url),

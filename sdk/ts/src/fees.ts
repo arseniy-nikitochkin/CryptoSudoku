@@ -53,7 +53,9 @@ export type TokenVariant =
  * `PREFUNDED_RECORD_UNITS`, as it does for a commit's Submission. The winner
  * record's address is searched like a Submission's. `closeWinnerRecord` is the
  * dearer of its two rows (699, a Bounty of another instance at the address).
- * The cost does not depend on the winners list.
+ * The cost does not depend on the winners list. The rows are those of the
+ * Groth16 schemes (1, 2 and 3), which differ by at most 3 units; scheme 4
+ * (PLONK) adds `PLONK_EXTRA_UNITS`.
  *
  * Not measured: a mint whose extension data is large (a long `TokenMetadata`),
  * and account extensions beyond `ImmutableOwner`. A transaction that runs out
@@ -85,7 +87,7 @@ export const MEASURED_UNITS = {
   closeBountyToken: { 2: 5_200, 3: 5_200, 4: 5_200 },
   closeSubmission: { 2: 990, 3: 990, 4: 990 },
   submitProofSol: { 2: 90_200, 3: 100_500, 4: 131_100 },
-  submitProofToken: { 2: 91_800, 3: 102_000, 4: 132_700 },
+  submitProofToken: { 2: 91_800, 3: 102_100, 4: 132_700 },
   closeWinnerRecord: { 2: 700, 3: 700, 4: 700 },
 } as const satisfies Record<string, Record<BoxSide, number>>;
 
@@ -120,6 +122,22 @@ export const PREFUNDED_VAULT_UNITS = 1_340;
 /** Units `submit_proof_*` adds when lamports were sent to the winner record's address below the rent (measured 2,275). */
 export const PREFUNDED_RECORD_UNITS = 2_300;
 
+/** The scheme id of PLONK (spec 15.2). */
+const PLONK_SCHEME = 4;
+
+/**
+ * Units the verifier of scheme 4 costs above that of the Groth16 schemes, by box side. It varies
+ * with the proof: the table's difference, plus the 2,300 (4x4) and 1,900 (9x9) that the dearest
+ * proof measured is above it, rounded up. The scheme has no key for 16x16.
+ */
+export const PLONK_EXTRA_UNITS: Readonly<Record<2 | 3, number>> = { 2: 295_000, 3: 311_000 };
+
+/**
+ * Units a create with scheme 4 costs above one with another scheme (measured 4,576): the program
+ * reads the scheme's key, whose numbers it converts.
+ */
+export const PLONK_CREATE_EXTRA_UNITS = 4_700;
+
 /** Units one candidate bump costs in the program's own address search (measured 352 to 362). */
 export const PROGRAM_SEARCH_TRY_UNITS = 365;
 
@@ -146,6 +164,12 @@ export const COMPUTE_BUDGET_UNITS = 300;
 /** The protocol's ceiling on a transaction's compute units. */
 export const MAX_COMPUTE_UNIT_LIMIT = 1_400_000;
 
+/** The instructions that create a bounty. */
+export type CreateInstruction = "createBountySol" | "createBountyToken";
+
+/** The instructions that verify a proof. */
+export type ProofInstruction = "submitProofSol" | "submitProofToken";
+
 /** What a transaction does, for sizing its compute limit. */
 export interface ComputeWork {
   /**
@@ -153,13 +177,21 @@ export interface ComputeWork {
    * for a token instruction, the token program and mint it runs against.
    * A token instruction without `token` is sized as SPL Token.
    */
-  readonly instructions: readonly {
-    readonly name: MeasuredInstruction;
+  readonly instructions: readonly ({
     readonly boxSide: BoxSide;
     readonly token?: TokenVariant;
     /** For a create: the number of cells the board gives. Default every cell. */
     readonly givens?: number;
-  }[];
+  } & (
+    | {
+        readonly name: Exclude<MeasuredInstruction, ProofInstruction | CreateInstruction>;
+        readonly scheme?: undefined;
+      }
+    /** The scheme id of a proof-mode bounty; without one it is a commit-reveal create. */
+    | { readonly name: CreateInstruction; readonly scheme?: number }
+    /** The bounty's scheme id is required: PLONK costs several times what Groth16 does. */
+    | { readonly name: ProofInstruction; readonly scheme: number }
+  ))[];
   /**
    * The bump of each address the program itself searches in these instructions
    * (the Bounty, the Submission, the winner record, the vault on a token
@@ -183,6 +215,7 @@ export function measuredUnits(
   boxSide: BoxSide,
   token: TokenVariant = "spl-token",
   givens: number = boxSide ** 4,
+  scheme?: number,
 ): number {
   let units: number = MEASURED_UNITS[name][boxSide];
   if (
@@ -197,8 +230,12 @@ export function measuredUnits(
   if (name === "createBountySol" || name === "createBountyToken") {
     units += GIVEN_CELL_UNITS * givens + PREFUNDED_BOUNTY_UNITS;
     if (name === "createBountyToken") units += PREFUNDED_VAULT_UNITS;
+    if (scheme === PLONK_SCHEME) units += PLONK_CREATE_EXTRA_UNITS;
   }
-  if (name === "submitProofSol" || name === "submitProofToken") units += PREFUNDED_RECORD_UNITS;
+  if (name === "submitProofSol" || name === "submitProofToken") {
+    units += PREFUNDED_RECORD_UNITS;
+    if (scheme === PLONK_SCHEME && boxSide !== 4) units += PLONK_EXTRA_UNITS[boxSide];
+  }
   return units;
 }
 
@@ -212,8 +249,8 @@ export function measuredUnits(
  */
 export function computeUnitLimit(work: ComputeWork): number {
   let units = COMPUTE_BUDGET_UNITS;
-  for (const { name, boxSide, token, givens } of work.instructions) {
-    units += measuredUnits(name, boxSide, token, givens);
+  for (const { name, boxSide, token, givens, scheme } of work.instructions) {
+    units += measuredUnits(name, boxSide, token, givens, scheme);
   }
   for (const bump of work.searchBumps) {
     units += Math.max(0, FIRST_BUMP - bump) * PROGRAM_SEARCH_TRY_UNITS;

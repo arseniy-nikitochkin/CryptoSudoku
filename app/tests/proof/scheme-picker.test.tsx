@@ -67,20 +67,25 @@ describe("SchemePicker", () => {
     expect(document.querySelectorAll('input[type="checkbox"], [role="checkbox"]')).toHaveLength(0);
   });
 
-  it("on devnet offers the three built schemes, ids 1 to 3, and no preview", () => {
+  it("on devnet offers the four built schemes, ids 1 to 4, and no preview", () => {
     render(<Picker network="devnet" />);
-    expect(keysShown()).toEqual(["groth16-arkworks", "groth16-gnark", "groth16-circom"]);
-    expect(radios().map((r) => Number(r.value))).toEqual([1, 2, 3]);
+    expect(keysShown()).toEqual([
+      "groth16-arkworks",
+      "groth16-gnark",
+      "groth16-circom",
+      "plonk-gnark",
+    ]);
+    expect(radios().map((r) => Number(r.value))).toEqual([1, 2, 3, 4]);
     expect(document.body.textContent).not.toMatch(/preview/i);
   });
 
-  it("on the simulation marks exactly the two schemes that are not built as previews", () => {
+  it("on the simulation marks exactly the one scheme that is not built, the STARK, as a preview", () => {
     render(<Picker />);
     const previews = [...document.querySelectorAll("[data-scheme]")]
       .filter((li) => /preview/i.test(li.textContent ?? ""))
       .map((li) => li.getAttribute("data-scheme"));
-    expect(previews).toEqual(["plonk-gnark", "stark-plonky3"]);
-    expect(radios().map((r) => Number(r.value))).toEqual([1, 2, 3, 65_002, 65_003]);
+    expect(previews).toEqual(["stark-plonky3"]);
+    expect(radios().map((r) => Number(r.value))).toEqual([1, 2, 3, 4, 65_003]);
   });
 
   it("with nothing chosen, none is checked and a line asks for a choice", () => {
@@ -110,7 +115,7 @@ describe("SchemePicker", () => {
     expect(radios().filter((r) => r.checked)).toEqual([box("groth16-arkworks")]);
     expect(note("none-chosen")).toBeNull();
     fireEvent.click(box("plonk-gnark"));
-    expect(selected()).toBe("65002");
+    expect(selected()).toBe("4");
     expect(radios().filter((r) => r.checked)).toEqual([box("plonk-gnark")]);
     fireEvent.click(box("stark-plonky3"));
     expect(selected()).toBe("65003");
@@ -118,7 +123,7 @@ describe("SchemePicker", () => {
     fireEvent.click(box("groth16-gnark"));
     expect(selected()).toBe("2");
     expect(radios().filter((r) => r.checked)).toEqual([box("groth16-gnark")]);
-    expect(seen).toEqual([1, 65_002, 65_003, 2]);
+    expect(seen).toEqual([1, 4, 65_003, 2]);
   });
 
   it("an initial choice is shown checked, with its notes", () => {
@@ -161,32 +166,52 @@ describe("SchemePicker", () => {
     expect(box("groth16-gnark").getAttribute("aria-disabled")).toBeNull();
   });
 
-  it("every built scheme can be chosen on every board size, on both networks", () => {
+  it("every built scheme can be chosen on the board sizes it has keys for, on both networks, and PLONK not on 16x16", () => {
     for (const network of ["simulation", "devnet"] as const) {
       for (const boxSide of [2, 3, 4] as const) {
         for (const id of [1, 2, 3]) expect(canSolveHere(network, id, boxSide)).toBe(true);
       }
+      expect(canSolveHere(network, 4, 2)).toBe(true);
+      expect(canSolveHere(network, 4, 3)).toBe(true);
+      expect(canSolveHere(network, 4, 4)).toBe(false);
     }
-    // Previews have a stub prover on the simulation alone.
+    // The preview has a stub prover on the simulation alone; 65002 is no scheme any more.
     for (const boxSide of [2, 3, 4] as const) {
-      expect(canSolveHere("simulation", 65_002, boxSide)).toBe(true);
       expect(canSolveHere("simulation", 65_003, boxSide)).toBe(true);
-      expect(canSolveHere("devnet", 65_002, boxSide)).toBe(false);
       expect(canSolveHere("devnet", 65_003, boxSide)).toBe(false);
-      expect(canSolveHere("devnet", 65_001, boxSide)).toBe(false);
-      expect(canSolveHere("simulation", 65_001, boxSide)).toBe(false);
-      expect(canSolveHere("devnet", 0, boxSide)).toBe(false);
+      for (const network of ["simulation", "devnet"] as const) {
+        expect(canSolveHere(network, 65_002, boxSide)).toBe(false);
+        expect(canSolveHere(network, 65_001, boxSide)).toBe(false);
+        expect(canSolveHere(network, 0, boxSide)).toBe(false);
+        expect(canSolveHere(network, 5, boxSide)).toBe(false);
+      }
+    }
+  });
+
+  it("on a 16x16 board PLONK is disabled and never chosen, and the three Groth16 schemes are not", () => {
+    for (const network of ["simulation", "devnet"] as const) {
+      const seen: number[] = [];
+      render(<Picker network={network} boxSide={4} onChange={(id) => seen.push(id)} />);
+      const plonk = box("plonk-gnark");
+      expect(plonk.disabled || plonk.getAttribute("aria-disabled")).toBeTruthy();
+      fireEvent.click(plonk);
+      expect(seen).toEqual([]);
+      expect(plonk.checked).toBe(false);
+      for (const key of ["groth16-arkworks", "groth16-gnark", "groth16-circom"]) {
+        expect(box(key).disabled || box(key).getAttribute("aria-disabled")).toBeFalsy();
+      }
+      cleanup();
     }
   });
 });
 
 describe("the table behind the picker", () => {
-  it("names the built schemes 1 to 3 and the previews 65002 and 65003, and never 65001", () => {
+  it("names the built schemes 1 to 4 and the preview 65003, and never 65001 or 65002", () => {
     expect(SCHEMES.map((x) => [x.id, x.built])).toEqual([
       [1, true],
       [2, true],
       [3, true],
-      [65_002, false],
+      [4, true],
       [65_003, false],
     ]);
   });
@@ -209,9 +234,43 @@ describe("the one-party setup warning beside the choice (spec 8)", () => {
     },
   );
 
-  it("is not shown for the preview schemes, whose keys the table does not say come from one party", () => {
+  it("is not shown for PLONK or the preview, whose keys do not come from one party", () => {
     render(<Picker />);
+    for (const key of ["plonk-gnark", "stark-plonky3"]) {
+      fireEvent.click(box(key));
+      expect(document.querySelector('[data-warning="one-party-setup"]'), key).toBeNull();
+    }
+  });
+
+  it("the unaudited-verifier warning is beside PLONK's choice alone: never with the one-party warning, never for 1 to 3 or the preview", () => {
+    render(<Picker network="devnet" />);
+    for (const key of ["groth16-arkworks", "groth16-gnark", "groth16-circom"]) {
+      fireEvent.click(box(key));
+      expect(document.querySelector('[data-warning="unaudited-verifier"]'), key).toBeNull();
+      expect(document.querySelectorAll('[data-warning="one-party-setup"]'), key).toHaveLength(1);
+    }
     fireEvent.click(box("plonk-gnark"));
+    const w = document.querySelectorAll('[data-warning="unaudited-verifier"]');
+    expect(w).toHaveLength(1);
+    expect(w[0]?.closest("[data-scheme]")?.getAttribute("data-scheme")).toBe("plonk-gnark");
+    expect(w[0]?.textContent).toMatch(/audited/i);
+    expect(w[0]?.textContent).toMatch(/devnet only/i);
     expect(document.querySelector('[data-warning="one-party-setup"]')).toBeNull();
+    cleanup();
+    render(<Picker />);
+    fireEvent.click(box("stark-plonky3"));
+    expect(document.querySelector('[data-warning="unaudited-verifier"]')).toBeNull();
+    expect(document.querySelector('[data-warning="one-party-setup"]')).toBeNull();
+  });
+
+  it("choosing PLONK says in its place that the verifier is unaudited and that it is for devnet only (15.16)", () => {
+    render(<Picker network="devnet" />);
+    const item = () => document.querySelector('[data-scheme="plonk-gnark"]') as HTMLElement;
+    expect(item().textContent).toMatch(/devnet only/i);
+    fireEvent.click(box("plonk-gnark"));
+    expect(item().textContent).toMatch(/unaudited/i);
+    expect(item().textContent).toMatch(/devnet only/i);
+    expect(item().textContent).not.toMatch(/one party|one-party|whoever made the keys/i);
+    expect(item().textContent).toMatch(/ceremony/i);
   });
 });

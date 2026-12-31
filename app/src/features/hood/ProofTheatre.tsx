@@ -99,6 +99,8 @@ export function honestyText(label: HonestyLabel): string {
       return `Fixed seed: ${label.seed}. The random-looking bytes come from it, so every visit shows the same values.`;
     case "estimate":
       return `${label.source.replace(/^spec/, "Spec")}: ${label.text}`;
+    case "measured":
+      return `Measured: ${label.text}`;
     case "placeholder":
       return `Placeholder: ${label.text}`;
   }

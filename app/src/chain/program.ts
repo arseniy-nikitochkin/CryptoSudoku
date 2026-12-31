@@ -1841,7 +1841,7 @@ export const MEASURED_COMPUTE_UNITS: Readonly<
   close_bounty_sol: { 2: 640, 3: 640, 4: 640 },
   close_bounty_token: { 2: 5_189, 3: 5_189, 4: 5_189 },
   close_submission: { 2: 416, 3: 416, 4: 416 },
-  submit_proof_sol: { 2: 90_169, 3: 100_415, 4: 131_027 },
-  submit_proof_token: { 2: 91_744, 3: 101_990, 4: 132_602 },
+  submit_proof_sol: { 2: 90_191, 3: 100_437, 4: 131_050 },
+  submit_proof_token: { 2: 91_766, 3: 102_012, 4: 132_625 },
   close_winner_record: { 2: 431, 3: 431, 4: 431 },
 };

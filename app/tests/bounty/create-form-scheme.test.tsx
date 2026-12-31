@@ -158,7 +158,7 @@ describe("the form in proof mode", () => {
     await waitFor(() => expect(hold.navigate).toHaveBeenCalledTimes(1), { timeout: 8_000 });
     expect(inputs).toHaveLength(1);
     expect(inputs[0]?.mode).toBe("proof");
-    expect(inputs[0]?.scheme).toBe(65_002);
+    expect(inputs[0]?.scheme).toBe(4);
     expect("schemes" in (inputs[0] ?? {})).toBe(false);
   });
 

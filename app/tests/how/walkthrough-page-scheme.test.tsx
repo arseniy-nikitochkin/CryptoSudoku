@@ -61,7 +61,7 @@ describe("the walkthrough's scheme choice", () => {
       "plonk-gnark",
     ]);
     expect(document.querySelector("fieldset[data-selected]")?.getAttribute("data-selected")).toBe(
-      "65002",
+      "4",
     );
   });
 

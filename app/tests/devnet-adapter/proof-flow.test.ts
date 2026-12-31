@@ -2,8 +2,8 @@
 /**
  * Proof mode on the devnet gateway (spec 8 "Proof mode", 7.5, 15.2, 15.10, 15.14, 15.15), through the
  * TypeScript SDK with the real provers, in the calling thread, against the devnet build of the real
- * program on LiteSVM (`target/deploy-devnet`, the one with the keys of schemes 1 to 3) and the real
- * token programs: create, prove and be paid for schemes 1, 2 and 3 on a 4x4 board, the winners from
+ * program on LiteSVM (`target/deploy-devnet`, the one with the keys of schemes 1 to 4) and the real
+ * token programs: create, prove and be paid for schemes 1 to 4 on a 4x4 board, the winners from
  * their records, the refusals before proving, a cancelled proof that sends nothing, an outcome that
  * is unknown, the recovery of the records' rent, and a token prize. A build without the schemes
  * (`target/deploy`) is the program that "does not have the scheme".
@@ -14,6 +14,7 @@ import { circomGroth16 } from "@sudoku-bounty/prover-circom";
 import type { SolutionProver } from "@sudoku-bounty/sdk";
 import { arkworksGroth16 } from "@sudoku-bounty/sdk/provers/arkworks";
 import { gnarkGroth16 } from "@sudoku-bounty/sdk/provers/gnark";
+import { gnarkPlonk } from "@sudoku-bounty/sdk/provers/gnark-plonk";
 import { describe, expect, it } from "vitest";
 import { isChainError } from "../../src/chain/errors.ts";
 import { describeError } from "../../src/features/bounty/errors.ts";
@@ -23,6 +24,7 @@ import {
   BOUNTY_SIZE,
   createInput,
   feesPaid,
+  givens,
   PROGRAM_ID,
   rejection,
   setupAdapterEnv,
@@ -41,13 +43,14 @@ const PROVERS: Record<number, () => SolutionProver> = {
   1: () => arkworksGroth16({ worker: false }),
   2: () => gnarkGroth16({ worker: false }),
   3: () => circomGroth16({ worker: false }),
+  4: () => gnarkPlonk({ worker: false }),
 };
 
 async function arrange(
   over: { provers?: readonly SolutionProver[]; build?: "plain" | "devnet"; asset?: AssetKind } = {},
 ) {
   const w = await adapterWorld({ build: over.build ?? "devnet" });
-  const provers = over.provers ?? [1, 2, 3].map((id) => (PROVERS[id] as () => SolutionProver)());
+  const provers = over.provers ?? [1, 2, 3, 4].map((id) => (PROVERS[id] as () => SolutionProver)());
   const gw = w.gateway({ provers });
   const t = trace(gw);
   const creator = await w.actor("creator");
@@ -69,7 +72,7 @@ async function arrange(
   return { w, gw, t, creator, asset, prize, create };
 }
 
-describe.each([1, 2, 3] as const)(
+describe.each([1, 2, 3, 4] as const)(
   "scheme %i: create, prove and be paid, on a 4x4 board",
   (scheme) => {
     it("creates the bounty in proof mode with its scheme, proves with the real prover and is paid in one transaction", async () => {
@@ -92,7 +95,7 @@ describe.each([1, 2, 3] as const)(
       );
       expect(result).toMatchObject({
         scheme,
-        proofBytes: 192,
+        proofBytes: scheme === 4 ? 624 : 192,
         prize,
         transactions: 1,
         alreadyWon: false,
@@ -100,6 +103,14 @@ describe.each([1, 2, 3] as const)(
         simulated: false,
       });
       expect(result.computeUnits).toBeGreaterThan(MIN_UNITS);
+      // Spec 15.16: PLONK's verifier alone costs about 378,000 units for 4x4, and the instruction
+      // stays within half of the transaction's 1.4 million.
+      if (scheme === 4) {
+        expect(result.computeUnits).toBeGreaterThan(370_000);
+        expect(result.computeUnits).toBeLessThanOrEqual(700_000);
+      } else {
+        expect(result.computeUnits).toBeLessThan(150_000);
+      }
       expect(result.provingMs).toBeGreaterThan(0);
       const fee = (feesPaid(t).get(solver.address) ?? 0n) - fees0;
       // Paid at once: the prize, less the fee and the record's rent deposit.
@@ -446,7 +457,7 @@ describe("a proof cancelled while it is made, and an outcome that is not known",
 });
 
 describe("a scheme the SDK does not know is refused before anything is sent (7.5)", () => {
-  it.each([0, 4, 9, 65_001, 65_002, 65_003])(
+  it.each([0, 5, 9, 65_001, 65_002, 65_003])(
     "creating with scheme %i sends nothing and is refused as UnsupportedScheme",
     async (scheme) => {
       const { w, create } = await arrange();
@@ -461,6 +472,21 @@ describe("a scheme the SDK does not know is refused before anything is sent (7.5
       w.dispose();
     },
   );
+});
+
+describe("scheme 4 has no key for 16x16 (15.16)", () => {
+  it("creating with scheme 4 on a 16x16 board sends nothing and is refused as UnsupportedScheme", async () => {
+    const { w, create } = await arrange();
+    const sent = w.base.sent.length;
+    const error = await rejection(create({ scheme: 4, boxSide: 4, givens: givens(4) }));
+    expect(isChainError(error) && error.detail).toMatchObject({
+      kind: "precheck",
+      error: "UnsupportedScheme",
+    });
+    expect(w.base.sent.length).toBe(sent);
+    expect(w.bountiesOnChain()).toEqual([]);
+    w.dispose();
+  });
 });
 
 describe("a program that does not have the scheme", () => {

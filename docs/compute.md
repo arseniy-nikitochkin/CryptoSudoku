@@ -286,12 +286,14 @@ Every row of the token claims and closes moved by 11 to 17 units down, every
 ## Proof mode (spec 15)
 
 Measured 2026-12-31 with the same Mollusk bencher. `submit_proof_*` and the mode 1 rows run on
-`target/deploy-devnet/sudoku_bounty.so`, the build with `devnet-test-keys` (sha256 `c199dc38...`,
+`target/deploy-devnet/sudoku_bounty.so`, the build with `devnet-test-keys` (sha256 `5e63255b...`,
 `cargo build-sbf --manifest-path program/Cargo.toml --tools-version v1.57 --features devnet-test-keys
 --sbf-out-dir target/deploy-devnet`), the only build that has a key. The default build refuses
 every `submit_proof_*` with `UnsupportedScheme` before it reaches the proof. The proofs are
 real: made by the prover of `circuits/arkworks` under the keys of spec 15.6, and the bench asserts
-that every row succeeds. The solver's winner record address is at bump 255 in the rows unless
+that every row succeeds. This build is the one with the PLONK verifier (scheme 4, below). Its
+Groth16 rows are 22 units above those of the build of 2026-12-30 (the curve operations moved to a
+module of their own); the three tables of this section that carry them are the new figures. The solver's winner record address is at bump 255 in the rows unless
 a row says otherwise. Reproduce with `cargo bench -p sudoku-bounty --bench compute` (second pass:
 `target/benches/proof/compute_units.md`).
 
@@ -302,16 +304,16 @@ bounty of 32 with 31 won. The winner record is created in the instruction.
 
 | Instruction | 4x4 | 9x9 | 16x16 |
 | --- | ---: | ---: | ---: |
-| submit_proof_sol | 90,169 | 100,415 | 131,027 |
-| submit_proof_token, SPL Token | 91,744 | 101,990 | 132,602 |
-| submit_proof_token, Token-2022 | 93,678 | 103,924 | 134,536 |
-| submit_proof_token, Token-2022 with all extensions | 96,219 | 106,465 | 137,077 |
+| submit_proof_sol | 90,191 | 100,437 | 131,050 |
+| submit_proof_token, SPL Token | 91,766 | 102,012 | 132,625 |
+| submit_proof_token, Token-2022 | 93,700 | 103,946 | 134,559 |
+| submit_proof_token, Token-2022 with all extensions | 96,241 | 106,487 | 137,100 |
 
 The cost is the verifier: the instruction without it is about 3,000 units on SOL, and the
 number of public inputs (3, 5 and 11 for the three boards) sets the rest. Measured alone, in the
 test program of `program/tests/verifier-harness` (the same source file, called with a ready key,
 inputs and proof), the verifier costs 87,207 units for 4x4, 97,019 for 9x9 and 126,455 for
-16x16. The worst case of the instruction, 137,077, is under the 200,000 default limit by 63,000.
+16x16. The worst case of the instruction, 137,100, is under the 200,000 default limit by 63,000.
 A transaction that carries the compute-budget pair adds 300.
 
 The rows above use proofs of scheme 1. The three schemes share the verifier and the number of
@@ -323,33 +325,89 @@ solver of the vector and on the bounty's address, is at bump 255 like every othe
 
 | submit_proof_sol | 4x4 | 9x9 | 16x16 |
 | --- | ---: | ---: | ---: |
-| scheme 1 (arkworks) | 90,169 | 100,415 | 131,027 |
-| scheme 2 (gnark) | 90,170 | 100,416 | 131,029 |
-| scheme 3 (Circom) | 90,170 | 100,416 | 131,030 |
+| scheme 1 (arkworks) | 90,191 | 100,437 | 131,050 |
+| scheme 2 (gnark) | 90,192 | 100,438 | 131,051 |
+| scheme 3 (Circom) | 90,190 | 100,436 | 131,049 |
+| scheme 4 (PLONK, gnark) | 382,487 | 409,138 | none |
 
-The largest difference between the schemes is 3 units, at 16x16, between schemes 1 and 3. At
-4x4 and 9x9 it is 1 unit.
+Schemes 1 to 3 differ by 2 units at most. Scheme 4 is the subject of the next section.
 
 | Case (submit_proof_sol, 4x4) | Units |
 | --- | ---: |
-| first winner, nothing at the record address | 90,169 |
-| last of 32 slots | 90,169 |
-| lamports already at the record address, covering the rent | 91,280 |
-| lamports already at the record address, below the rent | 92,444 |
+| first winner, nothing at the record address | 90,191 |
+| last of 32 slots | 90,191 |
+| lamports already at the record address, covering the rent | 91,302 |
+| lamports already at the record address, below the rent | 92,466 |
+
+### The PLONK scheme (scheme 4)
+
+The same instructions with the committed proofs of `circuits/vectors/proofs-scheme-4.json` (624
+bytes, spec 15.16), on the same build, by the same bench (rows "..., scheme 4"). The winner record
+is at bump 255, found by a counting search as for schemes 2 and 3. There is no 16x16 row: the
+scheme has no key for that board.
+
+| Instruction | 4x4 | 9x9 |
+| --- | ---: | ---: |
+| submit_proof_sol | 382,487 | 409,138 |
+| submit_proof_token, SPL Token | 384,062 | 410,713 |
+| submit_proof_token, Token-2022 | 385,996 | 412,647 |
+| submit_proof_token, Token-2022 with all extensions | 388,537 | 415,188 |
+
+The instruction is 4.2 and 4.1 times the cost of Groth16's, above the default limit of
+200,000 units by about 182,000 and 209,000, and under the 1,400,000 of a transaction by about a million.
+The cost varies with the proof, because of the inversions of the field arithmetic: in the harness
+the three 4x4 proofs cost 376,182, 376,859 and 379,521 and the three 9x9 proofs 405,565, 405,738 and
+407,440. The rows of the table are for the `valid` proof of each size, which is not the cheapest: it is the dearest
+of the three 4x4 proofs (379,521), and the middle one of the 9x9 (405,738). The dearest instruction measured is
+therefore Token-2022 with all extensions on the 4x4 `valid` proof, 388,537, and, for 9x9, the `valid_b` proof
+with the same extensions, about 416,890 (the harness's 407,440 plus the 9,450 the instruction adds around the
+verifier for that row). Six proofs are all that were measured.
+The SDK sets the limit per scheme (spec 15.16). The verifier alone, in `program/tests/verifier-harness`
+with the real syscalls and a ready key, costs 379,521 units for the 4x4 `valid` proof and 405,738 for the 9x9 one
+(`cargo test -p sudoku-bounty --test plonk_verifier -- --nocapture`, "compute units" lines), within 1 percent of
+the 378,000 and 405,000 that the first steps of 15.16 give. The difference between the instruction and the
+verifier for the same proof is 2,966 on SOL 4x4 (382,487 against 379,521) and 3,400 on SOL 9x9 (409,138 against
+405,738): the instruction around the verifier (about 3,000 on Groth16) and the harness's own reading of key and
+inputs, not split further.
+
+A proof refused early costs what has run by then. Measured in the same harness for the 4x4 key:
+
+| Refused at | Units |
+| --- | ---: |
+| step 2, any wrong length | 4,725 |
+| step 3, a point at infinity: the flags are read before any decompression | 4,751 |
+| step 3, the first point does not decompress | 7,080 |
+| step 4, a value not below the prime, `l` first to `zw` last, after nine decompressions | 24,766 to 32,303 |
+| step 5, `zeta` equal to a point of the public inputs | under half of a valid proof (tested) |
+| step 5, a public input not below the prime | 141,631 (4x4), under half of a valid proof (tested) |
+| step 9, a proof that does not hold | the cost of a valid proof, 376,000 to 380,000 |
 
 ### create_bounty with mode 1
 
-The same instruction as in the first table, with `mode = 1`, `scheme = 1` and
-`commit_deadline = 0`. The Bounty address, and the vault for token bounties, are at bump 255.
+The same instruction as in the first table, with `mode = 1` and `commit_deadline = 0`. The Bounty address,
+and the vault for token bounties, are at bump 255. Schemes 1 to 3 cost the same; scheme 4 adds the
+reading of its key.
 
 | Instruction | 4x4 | 9x9 | 16x16 |
 | --- | ---: | ---: | ---: |
-| create_bounty_sol, mode 1 | 4,999 | 11,174 | 27,479 |
-| create_bounty_token, mode 1, SPL Token | 20,490 | - | 42,970 |
-| create_bounty_token, mode 1, Token-2022 | 25,288 | - | 47,768 |
-| create_bounty_token, mode 1, Token-2022 with all extensions | 31,069 | - | 53,549 |
+| create_bounty_sol, mode 1 | 5,027 | 11,204 | 27,510 |
+| create_bounty_token, mode 1, SPL Token | 20,518 | - | 43,001 |
+| create_bounty_token, mode 1, Token-2022 | 25,316 | - | 47,799 |
+| create_bounty_token, mode 1, Token-2022 with all extensions | 31,097 | - | 53,580 |
 
-Mode 1 costs what mode 0 does on the default build of the same day ("Phase 1 rows" below). The 9x9 token rows were not run.
+Scheme 4 (PLONK), which has no 16x16 key (measured 2026-12-31 by the same bench, rows "..., scheme 4"):
+
+| Instruction | 4x4 | 9x9 |
+| --- | ---: | ---: |
+| create_bounty_sol, mode 1, scheme 4 | 9,603 | 15,778 |
+| create_bounty_token, mode 1, scheme 4, SPL Token | 25,094 | 31,269 |
+| create_bounty_token, mode 1, scheme 4, Token-2022 | 29,892 | 36,067 |
+| create_bounty_token, mode 1, scheme 4, Token-2022 with all extensions | 35,673 | 41,848 |
+
+A create of scheme 4 costs 4,574 to 4,576 units more than one of scheme 1 on the same board and
+asset, because the program reads the scheme's key and converts its numbers. The SDKs add 4,700. The
+rows of scheme 1 are 28 to 31 units above those of the earlier build (4,999, 11,174 and 27,479 for
+SOL); the build with the PLONK verifier is larger. The 9x9 token rows of scheme 1 were not run.
 
 ### close_winner_record and close_bounty with mode 1
 
@@ -376,12 +434,16 @@ Legacy transactions with the compute-budget pair, as in "Serialized transaction 
 | submit_proof_sol | 6 | 519 | 713 |
 | submit_proof_token + create solver ATA (SPL Token, Token-2022, Token-2022 with all extensions) | 11 | 693 | 539 |
 | the same with a separate fee payer | 12 | 789 | 443 |
+| submit_proof_sol, PLONK (624 bytes) | 6 | 951 | 281 |
+| submit_proof_token + create solver ATA, PLONK | 11 | 1,125 | 107 |
+| the same with a separate fee payer | 12 | 1,221 | 11 |
 | close_winner_record | 5 | 289 | 943 |
 | create_bounty_sol, 16x16, mode 1 | 5 | 587 | 645 |
 | create_bounty_token, 16x16, mode 1 (all three kinds) | 10 | 752 | 480 |
 
 A transaction with the proof, the solver's token account creation and the compute-budget pair fits
-with 443 bytes to spare. A key does not travel in a transaction: it is compiled into the program.
+with 443 bytes to spare. With a PLONK proof, 432 bytes longer, the largest transaction leaves 11:
+a proof 12 bytes longer would not fit (`tx_size`, "the largest PLONK transactions"). A key does not travel in a transaction: it is compiled into the program.
 
 ### Phase 1 rows on the build of this report
 

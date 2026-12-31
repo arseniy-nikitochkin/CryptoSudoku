@@ -168,7 +168,7 @@ fn create_with_scheme_0_fails_with_unsupported_scheme() {
 
 #[test]
 fn create_with_an_unknown_scheme_fails_with_unsupported_scheme() {
-    for scheme in [4u16, 5, 0x0100, 0x8000, u16::MAX] {
+    for scheme in [5u16, 6, 0x0100, 0x8000, u16::MAX] {
         create_proof_fails(
             &CreateArgs {
                 scheme,
@@ -689,7 +689,7 @@ fn submit_proof_sol_when_every_slot_is_taken_fails() {
 
 #[test]
 fn submit_proof_sol_for_a_scheme_this_build_lacks_fails() {
-    for scheme in [0u16, 4, 0x0100, u16::MAX] {
+    for scheme in [0u16, 5, 0x0100, u16::MAX] {
         let (fx, case) = edited(|b| b.scheme = scheme);
         sol_fails(&fx, &case, T, UNSUPPORTED_SCHEME);
     }
@@ -1211,7 +1211,7 @@ fn submit_proof_token_after_the_expiry_when_refunded_or_full_fails() {
 #[test]
 fn submit_proof_token_for_a_scheme_this_build_lacks_fails() {
     let mut fx = tok(MintKind::Spl);
-    fx.tok.bounty.scheme = 4;
+    fx.tok.bounty.scheme = 5;
     tok_fails(
         &fx.submit_case(&fx.proof(), 2 * TOKEN_PRIZE),
         UNSUPPORTED_SCHEME,

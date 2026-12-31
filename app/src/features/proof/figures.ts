@@ -32,7 +32,7 @@ function unitText(value: number, unit: FigureUnit): string {
   }
 }
 
-/** A spec estimate in words: "192 B to 384 B", "under 1 KB", "over 148,000 CU". */
+/** A spec estimate in words: "192 B to 384 B", "under 1 KB", "over 1 KB". */
 function estimateText(figure: Extract<Figure, { measured: false; known: true }>): string {
   const about = figure.approximate ? "about " : "";
   const { min, max, unit } = figure;
@@ -83,8 +83,8 @@ export function msText(ms: number): string {
   return `${(ms / 1_000).toFixed(1)} s`;
 }
 
-/** How a figure is marked (spec 8 "Figures"). */
-export type FigureMark = "measured" | "estimate" | "placeholder";
+/** How a figure is marked (spec 8 "Figures"); "none" when the scheme does not have the board size. */
+export type FigureMark = "measured" | "estimate" | "placeholder" | "none";
 
 /** One figure of a scheme for one board size, with its mark. */
 export interface FigureRow {
@@ -107,10 +107,19 @@ function row(
 ): FigureRow {
   if (figure.measured) {
     const value = measuredFor(figure, boxSide);
+    if (value === null)
+      return {
+        key,
+        label,
+        value: "none",
+        mark: "none",
+        markText: "Not for this size",
+        source: "The scheme has no key for this board size.",
+      };
     return {
       key,
       label,
-      value: value === null ? "" : unitText(value, figure.unit),
+      value: unitText(value, figure.unit),
       mark: "measured",
       markText: "Measured",
       source:

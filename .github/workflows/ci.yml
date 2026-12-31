@@ -123,13 +123,15 @@ jobs:
 
       # The browser entry point builds only for browsers.
       - name: Vet the prover for browsers
-        run: GOOS=js GOARCH=wasm go vet ./cmd/wasm
+        run: GOOS=js GOARCH=wasm go vet ./cmd/wasm ./cmd/wasm-plonk
 
       # Nobody can review a compiled module, so it is built again and compared.
       - name: Check that the committed browser module is this source
         run: |
           GOOS=js GOARCH=wasm go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$RUNNER_TEMP/prover.wasm" ./cmd/wasm
           cmp "$RUNNER_TEMP/prover.wasm" ../../sdk/ts/provers/gnark/generated/prover.wasm
+          GOOS=js GOARCH=wasm go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$RUNNER_TEMP/plonk.wasm" ./cmd/wasm-plonk
+          cmp "$RUNNER_TEMP/plonk.wasm" ../../sdk/ts/provers/gnark-plonk/generated/prover.wasm
           cmp "$(go env GOROOT)/lib/wasm/wasm_exec.js" ../../sdk/ts/provers/gnark/generated/wasm_exec.js
 
       - name: Test

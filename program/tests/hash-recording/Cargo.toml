@@ -1,0 +1,19 @@
+[package]
+name = "plonk-hash-recording"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+description = "Test only: the program's PLONK verifier, from the same source files, with a hasher that records every call (spec 15.16)"
+
+[dependencies]
+pinocchio = { workspace = true, features = ["cpi"] }
+# The verifier's `use solana_sha256_hasher::hashv` finds the recorder.
+solana-sha256-hasher = { package = "hash-recorder", path = "recorder" }
+sudoku-core.workspace = true
+solana-bls12-381-syscall = "=0.1.1"
+
+[lints.clippy]
+all = "warn"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))', 'cfg(target_feature, values("static-syscalls"))'] }

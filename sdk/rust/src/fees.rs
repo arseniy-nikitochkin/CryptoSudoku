@@ -20,7 +20,8 @@
 //!   and close row, because anyone can put tokens into the vault after the read.
 //! - `submit_proof_*` is the proof-mode table, a new winner record at bump 255. Lamports sent to
 //!   the record's address below the rent add 2,275 units, so the limit always adds
-//!   [`PREFUNDED_RECORD_UNITS`]. `close_winner_record` is the dearer of its two rows, a Bounty of
+//!   [`PREFUNDED_RECORD_UNITS`]. The rows are those of the Groth16 schemes (1, 2 and 3), which
+//!   differ by at most 3 units; scheme 4 (PLONK) adds [`PLONK_EXTRA`]. `close_winner_record` is the dearer of its two rows, a Bounty of
 //!   another instance at the address. A proof-mode create costs a unit less than a commit-reveal
 //!   one, and a proof-mode close what a commit-reveal close does (684 for SOL, one above the row
 //!   used here), so both use the commit-reveal rows.
@@ -89,10 +90,12 @@ impl TokenVariant {
 pub(crate) enum Part {
     CreateSol {
         box_side: u8,
+        scheme: Option<u16>,
         givens: usize,
     },
     CreateToken {
         box_side: u8,
+        scheme: Option<u16>,
         givens: usize,
         token: TokenVariant,
     },
@@ -107,9 +110,11 @@ pub(crate) enum Part {
     CloseSubmission,
     SubmitProofSol {
         box_side: u8,
+        scheme: Option<u16>,
     },
     SubmitProofToken {
         box_side: u8,
+        scheme: Option<u16>,
         token: TokenVariant,
     },
     CloseWinnerRecord,
@@ -155,12 +160,21 @@ const CLAIM_TOKEN: [u64; 3] = [3_183, 5_120, 7_661];
 const CLOSE_SOL: u64 = 683;
 const CLOSE_TOKEN: [u64; 3] = [5_019, 10_362, 15_444];
 const CLOSE_SUBMISSION: u64 = 1_027;
-const SUBMIT_PROOF_SOL: [u64; 3] = [90_169, 100_415, 131_027];
+const SUBMIT_PROOF_SOL: [u64; 3] = [90_191, 100_437, 131_050];
 const SUBMIT_PROOF_TOKEN: [[u64; 3]; 3] = [
-    [91_744, 101_990, 132_602],
-    [93_678, 103_924, 134_536],
-    [96_219, 106_465, 137_077],
+    [91_766, 102_012, 132_625],
+    [93_700, 103_946, 134_559],
+    [96_241, 106_487, 137_100],
 ];
+/// The scheme id of PLONK (spec 15.2).
+const PLONK_SCHEME: u16 = 4;
+/// Units a create with scheme 4 costs above one with another scheme (measured 4,576): the program
+/// reads the scheme's key, whose numbers it converts.
+const PLONK_CREATE_EXTRA: u64 = 4_700;
+/// Units the verifier of scheme 4 costs above that of the Groth16 schemes. It varies with the
+/// proof: the table's difference, plus the 2,300 (4x4) and 1,900 (9x9) that the dearest proof
+/// measured is above it, rounded up. The scheme has no key for 16x16.
+const PLONK_EXTRA: [u64; 3] = [295_000, 311_000, 0];
 const CLOSE_WINNER_RECORD: u64 = 699;
 /// One idempotent creation of an associated token account, new, at bump 255.
 const TOKEN_ACCOUNT_CREATE: [u64; 3] = [13_525, 16_353, 19_436];
@@ -168,16 +182,19 @@ const TOKEN_ACCOUNT_CREATE: [u64; 3] = [13_525, 16_353, 19_436];
 impl Part {
     fn units(self) -> u64 {
         match self {
-            Self::CreateSol { box_side, givens } => {
-                CREATE_SOL[size(box_side)] + create_extra(givens) + PREFUNDED_BOUNTY_UNITS
-            }
+            Self::CreateSol {
+                box_side,
+                scheme,
+                givens,
+            } => CREATE_SOL[size(box_side)] + create_extra(givens, scheme) + PREFUNDED_BOUNTY_UNITS,
             Self::CreateToken {
                 box_side,
+                scheme,
                 givens,
                 token,
             } => {
                 CREATE_TOKEN[token.index()][size(box_side)]
-                    + create_extra(givens)
+                    + create_extra(givens, scheme)
                     + PREFUNDED_BOUNTY_UNITS
                     + PREFUNDED_TOKEN_ACCOUNT_UNITS
             }
@@ -191,19 +208,42 @@ impl Part {
             Self::CloseSol => CLOSE_SOL,
             Self::CloseToken(token) => CLOSE_TOKEN[token.index()],
             Self::CloseSubmission => CLOSE_SUBMISSION,
-            Self::SubmitProofSol { box_side } => {
-                SUBMIT_PROOF_SOL[size(box_side)] + PREFUNDED_RECORD_UNITS
+            Self::SubmitProofSol { box_side, scheme } => {
+                SUBMIT_PROOF_SOL[size(box_side)]
+                    + scheme_extra(scheme, box_side)
+                    + PREFUNDED_RECORD_UNITS
             }
-            Self::SubmitProofToken { box_side, token } => {
-                SUBMIT_PROOF_TOKEN[token.index()][size(box_side)] + PREFUNDED_RECORD_UNITS
+            Self::SubmitProofToken {
+                box_side,
+                scheme,
+                token,
+            } => {
+                SUBMIT_PROOF_TOKEN[token.index()][size(box_side)]
+                    + scheme_extra(scheme, box_side)
+                    + PREFUNDED_RECORD_UNITS
             }
             Self::CloseWinnerRecord => CLOSE_WINNER_RECORD,
         }
     }
 }
 
-fn create_extra(givens: usize) -> u64 {
-    GIVEN_CELL_UNITS.saturating_mul(u64::try_from(givens).unwrap_or(0))
+/// What the bounty's scheme adds to the Groth16 rows.
+fn scheme_extra(scheme: Option<u16>, box_side: u8) -> u64 {
+    if scheme == Some(PLONK_SCHEME) {
+        PLONK_EXTRA[size(box_side)]
+    } else {
+        0
+    }
+}
+
+/// What a create costs for its given cells and its scheme.
+fn create_extra(givens: usize, scheme: Option<u16>) -> u64 {
+    let cells = GIVEN_CELL_UNITS.saturating_mul(u64::try_from(givens).unwrap_or(0));
+    if scheme == Some(PLONK_SCHEME) {
+        cells + PLONK_CREATE_EXTRA
+    } else {
+        cells
+    }
 }
 
 /// The compute limit of a transaction: the measured cost of its instructions, the candidates of

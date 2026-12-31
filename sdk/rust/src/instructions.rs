@@ -138,7 +138,11 @@ pub(crate) fn build_create(
             reveal_deadline: deadlines.reveal_deadline,
             cells,
         });
-        let mut work = work(vec![Part::CreateSol { box_side, givens }]);
+        let mut work = work(vec![Part::CreateSol {
+            box_side,
+            scheme: input.schedule.scheme(),
+            givens,
+        }]);
         work.search_bumps = vec![bounty_bump];
         return Ok(CreatePlan {
             prepared: Prepared {
@@ -222,6 +226,7 @@ pub(crate) fn build_create(
     });
     let mut work = work(vec![Part::CreateToken {
         box_side,
+        scheme: input.schedule.scheme(),
         givens,
         token: mint_variant(kind, read.parsed.extensions.len()),
     }]);
@@ -444,7 +449,10 @@ pub(crate) fn build_submit_proof(
         .instruction(SubmitProofSolInstructionArgs {
             proof: proof.to_vec(),
         });
-        let mut work = work(vec![Part::SubmitProofSol { box_side }]);
+        let mut work = work(vec![Part::SubmitProofSol {
+            box_side,
+            scheme: bounty.scheme,
+        }]);
         work.search_bumps = vec![record_bump];
         return Ok(Prepared {
             instructions: vec![instruction],
@@ -454,6 +462,7 @@ pub(crate) fn build_submit_proof(
     let mut instructions = Vec::new();
     let mut work = work(vec![Part::SubmitProofToken {
         box_side,
+        scheme: bounty.scheme,
         token: payout.variant,
     }]);
     // The program searches the record's address. The solver signs, so it does not search the

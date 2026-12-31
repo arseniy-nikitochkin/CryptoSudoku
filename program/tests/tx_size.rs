@@ -297,3 +297,107 @@ fn creating_a_16x16_proof_bounty_fits_in_1232_bytes() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// The PLONK scheme (spec 15.16): the proof is 624 bytes, 432 more than a Groth16
+// proof of 192, and the largest transaction leaves 11 bytes with a separate fee
+// payer
+// ---------------------------------------------------------------------------
+
+fn plonk_submit_token_tx(kind: MintKind, separate_fee_payer: bool) -> usize {
+    use common::proof::*;
+    let fx = ProofTokFx::new(kind, 32);
+    let t = &fx.tok;
+    let dest = ata(&t.solver, &t.token_program, &t.mint);
+    let ixs = with_budget(vec![
+        ata_create_ix(&t.solver, &t.solver, &t.mint, &t.token_program),
+        submit_token_ix(
+            &t.solver,
+            &t.bounty.address(),
+            &fx.record_address(),
+            &t.mint,
+            &t.vault,
+            &dest,
+            &t.token_program,
+            &[7u8; 624],
+        ),
+    ]);
+    let payer = if separate_fee_payer {
+        unique()
+    } else {
+        t.solver
+    };
+    let label = if separate_fee_payer {
+        ", separate fee payer"
+    } else {
+        ""
+    };
+    report(
+        &format!("submit_proof_token + create ATA, PLONK, {kind:?}{label}"),
+        &ixs,
+        &payer,
+    )
+}
+
+#[test]
+fn the_largest_plonk_transactions_are_the_sizes_of_the_spec_and_fit_in_1232_bytes() {
+    use common::proof::*;
+    for kind in ACCEPTED {
+        let own = plonk_submit_token_tx(kind, false);
+        let separate = plonk_submit_token_tx(kind, true);
+        // Spec 15.16 and 5.8: 1,125 bytes, and 1,221 with a separate fee payer,
+        // which leaves 11 of the 1,232.
+        assert_eq!(own, 1_125, "{kind:?}");
+        assert_eq!(separate, 1_221, "{kind:?}");
+        assert_eq!(LIMIT - separate, 11, "{kind:?}");
+        // 432 more than with a Groth16 proof of 192 bytes.
+        assert_eq!(own, submit_token_tx(kind, false) + 432, "{kind:?}");
+        assert_eq!(separate, submit_token_tx(kind, true) + 432, "{kind:?}");
+    }
+    let fx = ProofFx::new(32);
+    let ix = submit_sol_ix(
+        &fx.solver,
+        &fx.bounty.address(),
+        &fx.record_address(),
+        &[7u8; 624],
+    );
+    let size = report(
+        "submit_proof_sol, PLONK",
+        &with_budget(vec![ix]),
+        &fx.solver,
+    );
+    assert!(
+        size < 1_125,
+        "the SOL transaction is smaller than the token one"
+    );
+}
+
+#[test]
+fn a_plonk_proof_twelve_bytes_longer_than_the_spec_allows_no_longer_fits_with_a_separate_payer() {
+    // The largest transaction leaves 11 bytes: a proof 12 bytes longer would not
+    // fit, which is why the verifier takes exactly 624 and the inverse is not
+    // sent (spec 15.16).
+    use common::proof::*;
+    let fx = ProofTokFx::new(MintKind::Spl, 32);
+    let t = &fx.tok;
+    let dest = ata(&t.solver, &t.token_program, &t.mint);
+    let build = |len: usize| {
+        let ixs = with_budget(vec![
+            ata_create_ix(&t.solver, &t.solver, &t.mint, &t.token_program),
+            submit_token_ix(
+                &t.solver,
+                &t.bounty.address(),
+                &fx.record_address(),
+                &t.mint,
+                &t.vault,
+                &dest,
+                &t.token_program,
+                &vec![7u8; len],
+            ),
+        ]);
+        size_of(&ixs, &unique()).0
+    };
+    assert_eq!(LIMIT - build(624), 11);
+    assert!(build(635) <= LIMIT);
+    assert!(build(636) > LIMIT, "12 bytes more no longer fit");
+}

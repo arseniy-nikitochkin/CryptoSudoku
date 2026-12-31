@@ -31,6 +31,7 @@ function fake(name: string, scheme: number) {
 vi.mock("@sudoku-bounty/sdk/provers/arkworks", () => ({ arkworksGroth16: fake("arkworks", 1) }));
 vi.mock("@sudoku-bounty/sdk/provers/gnark", () => ({ gnarkGroth16: fake("gnark", 2) }));
 vi.mock("@sudoku-bounty/prover-circom", () => ({ circomGroth16: fake("circom", 3) }));
+vi.mock("@sudoku-bounty/sdk/provers/gnark-plonk", () => ({ gnarkPlonk: fake("gnark-plonk", 4) }));
 
 const { devnetProvers } = await import("../../src/chain/devnet/provers.ts");
 // What loading the module itself imported: an eager import of a prover shows here.
@@ -50,18 +51,22 @@ beforeEach(() => {
 });
 
 describe("the provers the devnet gateway registers", () => {
-  it("are one for each of the schemes 1, 2 and 3, and importing none of the prover modules to be built", () => {
+  it("are one for each of the schemes 1 to 4, and importing none of the prover modules to be built", () => {
     expect(importedByTheModule).toEqual([]);
     const provers = devnetProvers();
-    expect(provers.map((p) => p.scheme)).toEqual([1, 2, 3]);
+    expect(provers.map((p) => p.scheme)).toEqual([1, 2, 3, 4]);
     expect(loaded.imported).toEqual([]);
     expect(loaded.made).toEqual([]);
   });
 
   it("know the board sizes of the SDK's table without loading anything", () => {
     const provers = devnetProvers();
-    for (const p of provers)
-      for (const side of [2, 3, 4] as const) expect(p.supports(side)).toBe(true);
+    for (const p of provers) {
+      // Spec 15.16: PLONK has keys for 4x4 and 9x9 only.
+      const sides = p.scheme === 4 ? ([2, 3] as const) : ([2, 3, 4] as const);
+      for (const side of sides) expect(p.supports(side), `${p.scheme} ${side}`).toBe(true);
+    }
+    expect(provers.find((p) => p.scheme === 4)?.supports(4)).toBe(false);
     expect(loaded.imported).toEqual([]);
     expect(loaded.made).toEqual([]);
   });
@@ -75,6 +80,16 @@ describe("the provers the devnet gateway registers", () => {
     expect(bytes?.length).toBe(192);
     expect(loaded.made).toEqual(["gnark"]);
     expect(loaded.proved).toEqual(["gnark"]);
+  });
+
+  it("import only the PLONK prover at the first proof of scheme 4, which makes 624 bytes of what it is given", async () => {
+    const provers = devnetProvers();
+    const plonk = provers.find((p) => p.scheme === 4);
+    expect(plonk).toBeDefined();
+    expect(loaded.made).toEqual([]);
+    await plonk?.prove(INPUT);
+    expect(loaded.made).toEqual(["gnark-plonk"]);
+    expect(loaded.proved).toEqual(["gnark-plonk"]);
   });
 
   it("keep the prover for the next proof of the same scheme: it is made once", async () => {

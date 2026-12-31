@@ -613,9 +613,9 @@ fn size_label(size: u8) -> String {
     format!("{n}x{n}")
 }
 
-/// The solver and the proof of the committed vector of `scheme` (2 or 3) for `box_side`: the proof
-/// is for one wallet, so the wallet is fixed by it.
-fn scheme_vector(scheme: u16, box_side: u8) -> (Address, [u8; PROOF_LEN]) {
+/// The solver and the proof of the committed vector of `scheme` (2, 3 or 4) for `box_side`: the
+/// proof is for one wallet, so the wallet is fixed by it. A PLONK proof has 624 bytes.
+fn scheme_vector(scheme: u16, box_side: u8) -> (Address, Vec<u8>) {
     let path = format!(
         "{}/../circuits/vectors/proofs-scheme-{scheme}.json",
         env!("CARGO_MANIFEST_DIR")
@@ -637,9 +637,12 @@ fn scheme_vector(scheme: u16, box_side: u8) -> (Address, [u8; PROOF_LEN]) {
     let wallet: [u8; 32] = unhex(v["wallet"].as_str().expect("wallet"))
         .try_into()
         .expect("32 bytes");
-    let proof: [u8; PROOF_LEN] = unhex(v["proof"].as_str().expect("proof"))
-        .try_into()
-        .expect("a proof of the program's length");
+    let proof = unhex(v["proof"].as_str().expect("proof"));
+    assert_eq!(
+        proof.len(),
+        if scheme == 4 { 624 } else { PROOF_LEN },
+        "a proof of the scheme's length"
+    );
     (Address::from(wallet), proof)
 }
 
@@ -701,6 +704,22 @@ fn submit_sol_row(size: u8, record: Option<u64>, max_winners: u8, paid: u8) -> C
     case
 }
 
+/// `submit_proof_token` of `scheme` with a committed proof, the record's address at bump 255.
+fn submit_token_scheme_row(kind: MintKind, scheme: u16, size: u8) -> Case {
+    let (solver, proof) = scheme_vector(scheme, size);
+    let mut fx = loop {
+        let fx = ProofTokFx::new(kind, 2);
+        if winner_pda(&fx.tok.bounty.address(), &solver).1 == 255 {
+            break fx;
+        }
+    };
+    fx.tok.solver = solver;
+    fx.tok.bounty = fx.tok.bounty.clone().with_box(size);
+    fx.tok.bounty.scheme = scheme;
+    fx.tok.bounty.reveal_deadline = RD;
+    real(fx.submit_case(&proof, 2 * TOKEN_PRIZE))
+}
+
 fn submit_token_row(kind: MintKind, size: u8) -> Case {
     let mut fx = ProofTokFx::new(kind, 2);
     fx.tok.bounty = fx.tok.bounty.clone().with_box(size);
@@ -743,6 +762,15 @@ fn proof_rows(rows: &mut Vec<Row>) {
             );
         }
     }
+    // PLONK (spec 15.16): 4x4 and 9x9 only, with proofs of 624 bytes.
+    for size in [2u8, 3] {
+        add_proof(
+            rows,
+            "submit_proof_sol",
+            format!("submit_proof_sol {}, scheme 4", size_label(size)),
+            submit_scheme_row(4, size),
+        );
+    }
     add_proof(
         rows,
         "submit_proof_sol",
@@ -772,6 +800,20 @@ fn proof_rows(rows: &mut Vec<Row>) {
                     size_label(size)
                 ),
                 submit_token_row(kind, size),
+            );
+        }
+    }
+    for kind in ACCEPTED {
+        for size in [2u8, 3] {
+            add_proof(
+                rows,
+                "submit_proof_token",
+                format!(
+                    "submit_proof_token {} {}, scheme 4",
+                    kind_name(kind),
+                    size_label(size)
+                ),
+                submit_token_scheme_row(kind, 4, size),
             );
         }
     }
@@ -809,6 +851,48 @@ fn proof_rows(rows: &mut Vec<Row>) {
                 "create_bounty_token",
                 format!(
                     "create_bounty_token mode 1 {} {}",
+                    kind_name(kind),
+                    size_label(size)
+                ),
+                real(fx.create_case(&args).0),
+            );
+        }
+    }
+    // Creation with mode 1 and scheme 4: the program reads the PLONK key (spec 15.16).
+    for size in [2u8, 3] {
+        let creator = creator_with(1, 255);
+        let args = CreateArgs {
+            box_side: size,
+            cells: givens(size),
+            max_winners: 2,
+            reveal_deadline: T + 100_000,
+            scheme: 4,
+            ..CreateArgs::proof(1)
+        };
+        add_proof(
+            rows,
+            "create_bounty_sol",
+            format!("create_bounty_sol mode 1 {}, scheme 4", size_label(size)),
+            create_case(&creator, &args),
+        );
+    }
+    for kind in ACCEPTED {
+        for size in [2u8, 3] {
+            let fx = tfx(kind, 255, 255);
+            let args = CreateArgs {
+                mode: 1,
+                scheme: 4,
+                commit_deadline: 0,
+                box_side: size,
+                cells: givens(size),
+                reveal_deadline: T + 100_000,
+                ..fx.create_args(2)
+            };
+            add_proof(
+                rows,
+                "create_bounty_token",
+                format!(
+                    "create_bounty_token mode 1 {} {}, scheme 4",
                     kind_name(kind),
                     size_label(size)
                 ),
