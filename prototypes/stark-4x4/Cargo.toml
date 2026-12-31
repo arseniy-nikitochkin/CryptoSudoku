@@ -1,0 +1,42 @@
+[workspace]
+members = [".", "onchain"]
+resolver = "2"
+
+[package]
+name = "stark-4x4"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Prototype of milestone M17: a 4x4 sudoku STARK with Plonky3 in its hiding mode"
+
+[dependencies]
+p3-air = "=0.8.0"
+p3-challenger = "=0.8.0"
+p3-commit = "=0.8.0"
+p3-dft = "=0.8.0"
+p3-field = "=0.8.0"
+p3-fri = "=0.8.0"
+p3-koala-bear = "=0.8.0"
+p3-matrix = "=0.8.0"
+p3-merkle-tree = "=0.8.0"
+p3-symmetric = "=0.8.0"
+p3-uni-stark = "=0.8.0"
+postcard = { version = "=1.2.0", default-features = false, features = ["alloc"] }
+# Compiled out: its global state is writable data, which a Solana program cannot have.
+tracing = { version = "=0.1.45", default-features = false, features = ["max_level_off", "release_max_level_off"] }
+rand = { version = "=0.10.1", default-features = false, features = ["std_rng"] }
+
+
+[target.'cfg(not(target_os = "solana"))'.dependencies]
+sha2 = { version = "=0.11.0", default-features = false }
+
+[target.'cfg(target_os = "solana")'.dependencies]
+# The syscalls' declarations.
+solana-define-syscall = "=5.4.0"
+
+[profile.release]
+overflow-checks = false
+lto = "thin"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }
