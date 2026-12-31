@@ -4,7 +4,7 @@
  * adding its output to the Fiat–Shamir transcript; the proof's commitments
  * and evaluations; inline delivery; on-chain, the transcript replayed with
  * the public inputs, the commitments combined and one check of two
- * pairings; the verdict. The rounds follow snarkjs's PLONK (spec 15.4).
+ * pairings; the verdict. The rounds follow gnark's PLONK (spec 15.16).
  */
 
 import { formatInteger } from "../../../../lib/format.ts";
@@ -35,7 +35,7 @@ function round(ctx: Ctx): readonly HonestyLabel[] {
 }
 
 const TRANSCRIPT_NOTE =
-  "The lab hashes with SHA-256 over small toy numbers. In a real proof snarkjs uses Keccak-256 over BN254's scalar field.";
+  "The lab hashes a shortened transcript over small toy numbers. A real gnark proof hashes with SHA-256 too, over the far larger numbers of BLS12-381's scalar field, and binds more values (spec 15.16).";
 
 function labNotes(ctx: Ctx, notes: readonly string[]): readonly string[] {
   return ctx.mode === "lab" ? notes : [];
@@ -84,7 +84,7 @@ const round1: HoodStage<PlonkData> = {
     // Non-breaking spaces keep each challenge on one line when the pair wraps.
     {
       label: "Draws",
-      value: `β\u00a0=\u00a0${ctx.data.prover.beta}, γ\u00a0=\u00a0${ctx.data.prover.gamma}`,
+      value: `γ\u00a0=\u00a0${ctx.data.prover.gamma}, β\u00a0=\u00a0${ctx.data.prover.beta}`,
     },
   ],
   notes: (ctx) => labNotes(ctx, [TRANSCRIPT_NOTE]),
@@ -168,25 +168,25 @@ const proof: HoodStage<PlonkData> = {
   summary: summary.proof,
   describe: describe.proof,
   facts: () => [
-    { label: "Curve points", value: "9 × 64 or 32 B" },
+    { label: "Curve points", value: "9 × 48 B" },
     { label: "Evaluations", value: "6 × 32 B" },
-    { label: "Proof, snarkjs layout", value: "768 or 480 B" },
+    { label: "Proof", value: "624 B" },
   ],
   notes: () => [
-    "In the snarkjs layout: 768 bytes with uncompressed points, 480 compressed. Spec 15.4 estimates under 1 KB.",
+    "By the design of spec 15.16: 624 bytes, with each point compressed to 48. Uncompressed it would be 1,056.",
   ],
   honesty: () => [
     { kind: "drawn" },
-    { kind: "estimate", source: "spec 15.4", text: "under 1 KB, from the proof's layout" },
+    { kind: "estimate", source: "spec 15.16", text: "624 bytes, by the design" },
   ],
   labMs: 6_200,
   Drawing: ProofDrawing,
 };
 
 const delivery: HoodStage<PlonkData> = {
-  ...inlineDeliveryStage<PlonkData>(() => 768),
+  ...inlineDeliveryStage<PlonkData>(() => 624),
   notes: () => [
-    "For PLONK, whether the proof fits one transaction next to the token accounts is not checked (spec 15.8).",
+    "By calculation the largest PLONK transaction, which also creates a token account and has a separate fee payer, takes 1,221 of the 1,232 bytes (spec 15.16).",
   ],
 };
 
@@ -198,7 +198,7 @@ const transcript: HoodStage<PlonkData> = {
   describe: describe.transcript,
   facts: (ctx) => [
     { label: "Public inputs", value: formatInteger(ctx.data.publicInputs.length) },
-    { label: "Challenges", value: "β, γ, α, ζ, v, u" },
+    { label: "Challenges", value: "γ, β, α, ζ, v, u" },
     { label: "Public inputs at the point", value: `PI(ζ) = ${ctx.data.atZeta.verifier.pi}` },
   ],
   notes: (ctx) => labNotes(ctx, [TRANSCRIPT_NOTE]),
@@ -232,20 +232,20 @@ const pairing: HoodStage<PlonkData> = {
   facts: (ctx) => {
     const out = [
       { label: "Pairings", value: "2, in one check" },
-      { label: "Compute, spec 15.4", value: "about 968,000 CU" },
+      { label: "Compute, spec 15.16", value: "over 148,000 CU" },
     ];
     if (ctx.live?.computeUnits)
       out.push({ label: "Stub's compute", value: `${formatInteger(ctx.live.computeUnits)} CU` });
     return out;
   },
   notes: () => [
-    "Verification leaves about 400,000 compute units for the rest of the transaction; that the proof fits one transaction is assumed, not checked (spec 15.8).",
-    "The verifier would be mosaic-plonk, unaudited: devnet only (spec 15.4).",
+    "The curve operations alone are estimated at about 148,000 compute units. The program's own arithmetic comes on top and is not measured (spec 15.16).",
+    "The verifier is not written yet. It would be the program's own and unaudited: devnet only (spec 15.16).",
   ],
   honesty: (ctx) => {
     const out: HonestyLabel[] = [
       { kind: "drawn" },
-      { kind: "estimate", source: "spec 15.4", text: "about 968,000 compute units" },
+      { kind: "estimate", source: "spec 15.16", text: "over 148,000 compute units" },
     ];
     if (ctx.live?.computeUnits)
       out.push({ kind: "placeholder", text: "the stub verifier's compute" });

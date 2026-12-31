@@ -1,0 +1,39 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>4x4 prover</title>
+<script type="module">
+  import init, { Prover } from "./groth16_4x4_web.js";
+
+  async function measure() {
+    const { givens, solution, wallet, runs } = await (await fetch("case.json")).json();
+    const started = performance.now();
+    await init();
+    const module = performance.now();
+    const key = new Uint8Array(await (await fetch("proving.key")).arrayBuffer());
+    const prover = new Prover(key);
+    const ready = performance.now();
+    const times = [];
+    let proof;
+    for (let run = 0; run < runs; run += 1) {
+      const start = performance.now();
+      proof = prover.prove(
+        new Uint8Array(givens),
+        new Uint8Array(solution),
+        new Uint8Array(wallet),
+        crypto.getRandomValues(new Uint8Array(32)),
+      );
+      times.push(performance.now() - start);
+    }
+    let refused = false;
+    try {
+      const wrong = new Uint8Array(16).fill(1);
+      prover.prove(new Uint8Array(givens), wrong, new Uint8Array(wallet), new Uint8Array(32));
+    } catch {
+      refused = true;
+    }
+    return { proof: [...proof], load: module - started, key: ready - module, times, refused };
+  }
+
+  const result = await measure().catch((error) => ({ error: String(error) }));
+  await fetch("result", { method: "POST", body: JSON.stringify(result) });
+</script>

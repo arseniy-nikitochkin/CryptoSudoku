@@ -433,9 +433,12 @@ describe("the copied-proof variation's drawn words", () => {
     expect(drawingText()?.desc).toMatch(/Transcripts split:/);
   });
 
-  it("the PLONK transcript stage says that u hashes only the two openings, where the valid run says the same as the browser's", async () => {
+  // Spec 15.16: each challenge is hashed from the one before it, and the last (lambda) from everything
+  // before it, so a proof made for other public inputs changes every challenge, u included.
+  it("the PLONK transcript stage says that each hash feeds the next, so that all differ in a copied proof, and says nothing of u hashing only the openings", async () => {
     await chooseCopied("plonk", "transcript");
-    expect(svgText()).toContain("u hashes only the two openings");
+    expect(svgText()).toContain("Each hash feeds the next: all differ");
+    expect(svgText()).not.toContain("u hashes only the two openings");
     expect(svgText()).not.toContain("The same as the browser's");
   });
 });

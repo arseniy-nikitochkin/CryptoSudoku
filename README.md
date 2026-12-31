@@ -10,7 +10,7 @@ A Solana program in which anyone can post a sudoku with a prize pool, and the fi
 
 ## Status
 
-Phase 1 (commit-reveal) is built: the program, both SDKs, the CLI and the web app. Section 3.1 of `docs/plan.md` holds the status of each milestone, including what is still open. Phase 2 (zero-knowledge proof schemes, spec 15) starts after M10 and has no code yet.
+Phase 1 (commit-reveal) is built: the program, both SDKs, the CLI and the web app. Section 3.1 of `docs/plan.md` holds the status of each milestone, including what is still open. Phase 2 (zero-knowledge proof schemes, spec 15) is in the program: proof mode with three schemes, Groth16 made with arkworks, gnark and Circom, in the build for devnet only. The SDKs, the CLI and the web app support it; the program deployed on devnet does not have it yet (plan section 3.2).
 
 The program is deployed on devnet at `Eby5azNebEU1Cpx5vuDmHf54T81soAH5yQL3MMRod18a`. The web app runs at https://sudoku.chainworks.workers.dev and acts on devnet only.
 
@@ -34,6 +34,8 @@ The program is deployed on devnet at `Eby5azNebEU1Cpx5vuDmHf54T81soAH5yQL3MMRod1
 | platform-tools | v1.57 (default of `cargo build-sbf` 4.5.0 bundled with Agave 4.4.2; SBF Rust 1.95.0) |
 | Node.js | 24 or newer |
 | pnpm | 10.12.1, named in `packageManager` of `package.json`. Not every Node version includes Corepack: where `corepack --version` works, `corepack enable` makes `pnpm` the pinned version; otherwise run `npm install --global pnpm@10.12.1` |
+| Go | 1.27.4, named in `circuits/gnark/go.mod`. Only for the circuit of the second proof scheme and its browser prover; everything else builds without it |
+| Circom | 2.2.3. Only to make new keys for the third proof scheme or to compile its circuit again; everything else builds and is tested without it |
 
 Intel Macs must stay on Agave 4.4.2 and platform-tools v1.57: newer releases publish no Intel Mac builds.
 
@@ -53,12 +55,14 @@ export PATH="$HOME/.local/share/solana/install/active_release/bin:$PATH"
 
 ## Build and test
 
-Run everything from the repository root. The Rust tests, the generated client's tests, the SDK's tests and the app's tests load the built program, `target/deploy/sudoku_bounty.so`, so build it first. An old build is tested as it is.
+Run everything from the repository root. The Rust tests, the generated client's tests, the SDK's tests and the app's tests load the built program, `target/deploy/sudoku_bounty.so`, and the tests of proof mode also load `target/deploy-devnet/sudoku_bounty.so` and a small program made only for tests, `target/deploy-harness/verifier_harness.so`, so build all three first. An old build is tested as it is.
 
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo build-sbf --manifest-path program/Cargo.toml --tools-version v1.57
+cargo build-sbf --manifest-path program/Cargo.toml --tools-version v1.57 --features devnet-test-keys --sbf-out-dir target/deploy-devnet
+cargo build-sbf --manifest-path program/tests/verifier-harness/Cargo.toml --tools-version v1.57 --sbf-out-dir target/deploy-harness
 cargo test --workspace
 ```
 
@@ -70,22 +74,32 @@ pnpm --filter @sudoku-bounty/sdk run lint
 pnpm --filter @sudoku-bounty/sdk run typecheck
 pnpm --filter @sudoku-bounty/sdk run build
 pnpm --filter @sudoku-bounty/sdk run test
+pnpm --filter @sudoku-bounty/prover-circom run lint
+pnpm --filter @sudoku-bounty/prover-circom run typecheck
+pnpm --filter @sudoku-bounty/prover-circom run test
 pnpm --filter @sudoku-bounty/app run lint
 pnpm --filter @sudoku-bounty/app run typecheck
 pnpm --filter @sudoku-bounty/app run test
 pnpm --filter @sudoku-bounty/app run build
 ```
 
-These are the commands CI runs (`.github/workflows/ci.yml`), plus `cargo clippy -p sudoku-bounty --features idl -- -D warnings` for the file that the first clippy run does not compile. Success is exit code 0 from each.
+With Go, for the second proof scheme's circuit:
+
+```sh
+(cd circuits/gnark && go vet ./... && go test ./...)
+```
+
+These are the commands CI runs (`.github/workflows/ci.yml`), plus `cargo clippy -p sudoku-bounty -- -D warnings` with `--features idl` and with `--features devnet-test-keys`, for the code that the first clippy run does not compile. Success is exit code 0 from each.
 
 What to expect:
 
 - `cargo test` runs the `sudoku-core` unit and property tests, the Mollusk instruction tests, the LiteSVM flow and attack tests, and the tests of the Rust client, the Rust SDK and the CLI: over a thousand tests, several minutes. `token_instructions` takes about a minute, mostly for the test that tries every Token-2022 extension type.
 - The first `cargo build-sbf` downloads platform-tools v1.57 into `~/.cache/solana`, which takes a few minutes.
-- `cargo build-sbf` writes `target/deploy/sudoku_bounty.so` and a throwaway keypair next to it. Both are git-ignored. The keypair is not the program's key: do not use or copy it.
+- The first `cargo build-sbf` command builds the program without any proof scheme. The second, with `--features devnet-test-keys`, builds the one for devnet: its proof schemes use keys from a one-party setup, and whoever ran the setup could forge proofs, so it must never hold real funds (spec 15.6). The third builds the program the verifier's tests need.
+- `cargo build-sbf` writes `sudoku_bounty.so` and a throwaway keypair next to it. Both are git-ignored. The keypair is not the program's key: do not use or copy it.
 - `cargo build-sbf` prints a warning that it was installed with the Solana CLI and suggests `cargo install cargo-build-sbf`. Ignore it: newer versions default to platform-tools v1.58, which has no Intel Mac build.
 - `pnpm install` says that it ignored the build scripts of `esbuild` and `workerd`. Leave it at that: the commands above pass without them.
-- The generated client's tests are 73 in 4 files and run in seconds. The SDK's tests are about a thousand and take one to two minutes. The app's tests are about 2,500 and take about ten minutes on a laptop. They use every core, and `VITEST_MAX_WORKERS=6` in the environment keeps some free. On a loaded machine the three `tests/hood/*live-theatre.test.tsx` files, and sometimes others there, hit their time limits. Run such a file alone, `pnpm --filter @sudoku-bounty/app exec vitest run tests/hood/live-theatre.test.tsx`, before treating it as a failure. CI passes them in the full run.
+- The generated client's tests are 91 in 5 files and run in seconds. The SDK's tests are about a thousand and take one to two minutes. The app's tests are about 2,500 and take about ten minutes on a laptop. They use every core, and `VITEST_MAX_WORKERS=6` in the environment keeps some free. On a loaded machine the three `tests/hood/*live-theatre.test.tsx` files, and sometimes others there, hit their time limits. Run such a file alone, `pnpm --filter @sudoku-bounty/app exec vitest run tests/hood/live-theatre.test.tsx`, before treating it as a failure. CI passes them in the full run.
 - The CLI reads nothing from the Solana CLI's configuration; it signs only with the key file given as `--keypair`.
 
 ### Generated code
@@ -97,6 +111,15 @@ pnpm generate
 ```
 
 The first run installs `shank-cli` 0.4.9 into `target/tools/` (it compiles, a few minutes). It prints a warning about `solana-rpc-client` missing from a `Cargo.toml`; that is expected. Success is a last line that names the program id and the four outputs. CI deletes the generated files, regenerates, and fails when anything differs from what is committed, so `git status` must show no change after a run on a clean tree.
+
+The provers that make proofs in a browser and in Node are built from Rust and Go, and committed too, in `sdk/ts/provers/*/generated/`. After a change to a circuit or prover under `circuits/`, rebuild its module and commit the result:
+
+```sh
+pnpm build:prover arkworks   # Rust
+pnpm build:prover gnark      # Go
+```
+
+The first adds the `wasm32-unknown-unknown` target to the Rust toolchain and installs `wasm-bindgen-cli` into `target/tools/` on the first run (it compiles, a few minutes). Building the SDKs and the app needs none of this. The keys the provers read are in `circuits/*/keys/` and stay as they are: bounties already made depend on them (spec 15.2).
 
 ## Run the program on a local validator
 
@@ -115,7 +138,7 @@ solana airdrop 20 --keypair ~/keys/me.json --url localhost
 solana program show Eby5azNebEU1Cpx5vuDmHf54T81soAH5yQL3MMRod18a --keypair ~/keys/me.json --url localhost
 ```
 
-`program show` prints the program id, `Authority: 11111111111111111111111111111111` (not upgradeable) and the data length 61080. Restart with `--reset` after every rebuild of the program: a validator only loads the program when it creates its ledger.
+`program show` prints the program id, `Authority: 11111111111111111111111111111111` (not upgradeable) and the data length 70696. Restart with `--reset` after every rebuild of the program: a validator only loads the program when it creates its ledger.
 
 Build the CLI and run one whole bounty. The key plays creator and solver. Pass `--url localhost` to every command: the default is devnet.
 
@@ -162,10 +185,10 @@ The program id is fixed in `declare_id!` in `program/src/lib.rs`. The program bi
 
 2. Replace the address in `declare_id!("...")` in `program/src/lib.rs` with that public key. This is the only file edited by hand.
 3. Run `pnpm generate`. It reads the id from the line above and rewrites `idl/sudoku_bounty.json`, `idl/sudoku_bounty.codama.json`, `clients/js/src/generated/pdas/bounty.ts`, `clients/js/src/generated/pdas/submission.ts`, `clients/js/src/generated/programs/sudokuBounty.ts` and `clients/rust/src/generated/programs.rs`, and nothing else. The TypeScript SDK, the Rust SDK, the CLI and the app take the id from the generated clients.
-4. Build the program, and the CLI again: the CLI has the id compiled in.
+4. Build the program for devnet, and the CLI again: the CLI has the id compiled in.
 
    ```sh
-   cargo build-sbf --manifest-path program/Cargo.toml --tools-version v1.57
+   cargo build-sbf --manifest-path program/Cargo.toml --tools-version v1.57 --features devnet-test-keys --sbf-out-dir target/deploy-devnet
    cargo build --release -p sudoku-bounty-cli
    ```
 
@@ -177,18 +200,18 @@ The program id is fixed in `declare_id!` in `program/src/lib.rs`. The program bi
 
    ```sh
    solana airdrop 20 --keypair ~/keys/sudoku-upgrade.json --url localhost
-   solana program deploy target/deploy/sudoku_bounty.so --program-id ~/keys/sudoku-program.json --keypair ~/keys/sudoku-upgrade.json --url localhost
+   solana program deploy target/deploy-devnet/sudoku_bounty.so --program-id ~/keys/sudoku-program.json --keypair ~/keys/sudoku-upgrade.json --url localhost
    solana program show YOUR_PROGRAM_ID --keypair ~/keys/sudoku-upgrade.json --url localhost
    ```
 
-   `--keypair` pays and, unless `--upgrade-authority` names another key, is the upgrade authority. The deploy costs about 0.43 SOL, held as rent by the program's data account.
+   `--keypair` pays and, unless `--upgrade-authority` names another key, is the upgrade authority. The deploy costs about 0.59 SOL, held as rent by the program's data account.
 
    The bounty flow of the section above then runs with your id: use `~/keys/sudoku-upgrade.json` or any funded key as `--keypair`.
 
 6. Deploy to devnet with the same command. The key needs devnet SOL (https://faucet.solana.com, or a transfer): have at least 1 SOL. Only your own keys go here; never use a key that holds funds you cannot lose.
 
    ```sh
-   solana program deploy target/deploy/sudoku_bounty.so --program-id ~/keys/sudoku-program.json --keypair ~/keys/sudoku-upgrade.json --url devnet
+   solana program deploy target/deploy-devnet/sudoku_bounty.so --program-id ~/keys/sudoku-program.json --keypair ~/keys/sudoku-upgrade.json --url devnet
    ```
 
    The CLI and the e2e runs then work against devnet as in [cli/README.md](cli/README.md). The web app for your program is built after step 3; see Hosting for deploying it.
@@ -205,9 +228,17 @@ What names the old id and does not follow:
 Build, and run the same `deploy` command again. The program keypair is not needed: the program's address is enough, and the key given as `--keypair` (or `--upgrade-authority`) must be the upgrade authority.
 
 ```sh
-cargo build-sbf --manifest-path program/Cargo.toml --tools-version v1.57
-solana program deploy target/deploy/sudoku_bounty.so --program-id YOUR_PROGRAM_ID --keypair ~/keys/sudoku-upgrade.json --url devnet
+cargo build-sbf --manifest-path program/Cargo.toml --tools-version v1.57 --features devnet-test-keys --sbf-out-dir target/deploy-devnet
+solana program deploy target/deploy-devnet/sudoku_bounty.so --program-id YOUR_PROGRAM_ID --keypair ~/keys/sudoku-upgrade.json --url devnet
 ```
+
+Deploy the build with `devnet-test-keys` every time. The other one verifies no proof scheme, so funded proof-mode bounties could not be won until they expire. Both files are called `sudoku_bounty.so`, so check the one you are about to deploy:
+
+```sh
+LC_ALL=C grep -a -c 'sudoku-bounty/insecure-test-setup' target/deploy-devnet/sudoku_bounty.so
+```
+
+A number above 0 means the build with the test keys: deploy it to devnet or a local validator and nowhere else. `0` means the build without them.
 
 Success is `Program Id:` and a signature, and a later `Last Deployed In Slot` in `solana program show`. An upgrade writes the file into a buffer account first, then swaps it in. Published IDL: after an interface change, run `pnpm generate` and publish the IDL again (next section).
 
@@ -215,7 +246,7 @@ On devnet's public endpoint the default five signing attempts can run out. What 
 
 ```sh
 solana-keygen new --no-bip39-passphrase -o ~/keys/sudoku-buffer.json
-solana program deploy target/deploy/sudoku_bounty.so --program-id YOUR_PROGRAM_ID --keypair ~/keys/sudoku-upgrade.json --url devnet --use-rpc --buffer ~/keys/sudoku-buffer.json --max-sign-attempts 20
+solana program deploy target/deploy-devnet/sudoku_bounty.so --program-id YOUR_PROGRAM_ID --keypair ~/keys/sudoku-upgrade.json --url devnet --use-rpc --buffer ~/keys/sudoku-buffer.json --max-sign-attempts 20
 ```
 
 - `--use-rpc` sends the write transactions to the RPC endpoint instead of the validators' TPU ports.
@@ -235,8 +266,8 @@ To check what is on the chain, dump the program and compare it with the build. T
 
 ```sh
 solana program dump YOUR_PROGRAM_ID ~/sudoku-onchain.so --url devnet
-SIZE=$(wc -c < target/deploy/sudoku_bounty.so | tr -d ' ')
-head -c $SIZE ~/sudoku-onchain.so | cmp - target/deploy/sudoku_bounty.so
+SIZE=$(wc -c < target/deploy-devnet/sudoku_bounty.so | tr -d ' ')
+head -c $SIZE ~/sudoku-onchain.so | cmp - target/deploy-devnet/sudoku_bounty.so
 tail -c +$((SIZE+1)) ~/sudoku-onchain.so | tr -d '\0' | wc -c | tr -d ' '
 ```
 
@@ -273,7 +304,7 @@ pnpm --filter @sudoku-bounty/app run dev
 
 `dev` serves it locally and reads devnet. `VITE_RPC_URL` (build time, https, http only for localhost) names another devnet endpoint. The CI build does not set it, so the deployed app uses the public devnet endpoint; a fork that wants another adds `VITE_RPC_URL` to the environment of the `Build` step of the `app` job in `.github/workflows/ci.yml`. The value ships in the client bundle, so it must not hold a secret. There is no local deploy: only CI deploys (spec 10).
 
-CI deploys on a push to `main` or `web-app`, when the `rust`, `app`, `client` and `sdk` jobs all pass. Both branches deploy to one Worker, so a push to `web-app` whose commit does not contain the head of `main` is not deployed and its run fails: merge `main` into `web-app` first. A commit that is no longer the head of its branch is skipped with a notice; its successor deploys itself. Deploys run one at a time, and GitHub keeps only one waiting run: when another queues behind it, the waiting one is cancelled. A deploy of `main` that shows as cancelled is run again by hand, with Re-run in the Actions tab (it skips if its commit is no longer the head). The deploy changes nothing on-chain. It ships the build output that the `app` job tested.
+CI deploys on a push to `main` or `web-app`, when all other jobs pass. Both branches deploy to one Worker, so a push to `web-app` whose commit does not contain the head of `main` is not deployed and its run fails: merge `main` into `web-app` first. A commit that is no longer the head of its branch is skipped with a notice; its successor deploys itself. Deploys run one at a time, and GitHub keeps only one waiting run: when another queues behind it, the waiting one is cancelled. A deploy of `main` that shows as cancelled is run again by hand, with Re-run in the Actions tab (it skips if its commit is no longer the head). The deploy changes nothing on-chain. It ships the build output that the `app` job tested.
 
 To host it from scratch, with your own Cloudflare account and a GitHub repository that has this CI:
 
@@ -296,18 +327,27 @@ The app reads the program id from the generated client, so an app for your own p
 ```
 program/              Pinocchio program
   src/settlement/     pool custody, payout, refund and close; create_bounty_*, close_bounty_*
-  src/admission/      commit_reveal in phase 1: commit, reveal, claim_*, close_submission
+  src/admission/      how winners are chosen
+    commit_reveal/    commit, reveal, claim_*, close_submission
+    proof/            submit_proof_*, close_winner_record, the Groth16 verifier and its keys
   src/token.rs        mint and token-account checks, Token-2022 extension allowlist
   tests/              Mollusk instruction tests, LiteSVM flow and attack tests
 crates/sudoku-core/   no_std board and solution checks, with property tests and shared vectors
+circuits/arkworks/    circuit, native prover, keys and test-key setup of the first proof scheme
+circuits/arkworks-wasm/  the same prover for browsers and Node, built by `pnpm build:prover`
+circuits/gnark/       circuit, prover, keys and test-key setup of the second proof scheme, in Go
+circuits/circom/      circuit and keys of the third proof scheme, in Circom
+circuits/vectors/     test vectors shared by the program, the circuits and the SDKs
+prototypes/           the measured prototype of phase 2 (plan M11), used by nothing else
 docs/                 intent.md, spec.md, plan.md, compute.md, coverage.md, devnet.md
 idl/                  Shank IDL and Codama tree, generated by `pnpm generate`
 clients/js/           Solana Kit client rendered by Codama (src/generated), with its tests
 clients/rust/         Rust client rendered by Codama (src/generated), rustfmt-formatted
-sdk/ts/               TypeScript SDK on the generated client
+sdk/ts/               TypeScript SDK on the generated client; provers/ holds its proof makers
+sdk/ts-prover-circom/ prover and test-key setup of the third proof scheme, on snarkjs, under GPL-3.0
 sdk/rust/             Rust SDK on the generated client
 cli/                  Command line on the Rust SDK, with the `e2e` devnet run (cli/README.md)
 app/                  web app (TanStack Start on a Cloudflare Worker)
-scripts/generate.mjs  the generator behind `pnpm generate`
+scripts/              what `pnpm generate` and `pnpm build:prover` run
 .github/workflows/    CI: checks, the generated-code check and the app's deploy
 ```

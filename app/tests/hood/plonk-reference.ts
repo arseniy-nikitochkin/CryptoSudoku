@@ -9,9 +9,9 @@
 
 import { createHash } from "node:crypto";
 
-/** The toy field and BN254's scalar field. */
+/** The toy field and BLS12-381's scalar field (spec 15.16). */
 export const P = 65_537n;
-export const R = 21888242871839275222246405745257275088548364400416034343698204186575808495617n;
+export const R = 52435875175126190479447740508185965837690552500527637822603658699938581184513n;
 /** The identity cosets of the b and c columns, as the track documents them. */
 export const K1 = 3n;
 export const K2 = 9n;
@@ -56,7 +56,7 @@ export function base58Decode(text: string): Uint8Array {
   return out;
 }
 
-/** The toy encoding of a wallet: its first 31 bytes, big-endian, below BN254's field. */
+/** The toy encoding of a wallet: its first 31 bytes, big-endian, below BLS12-381's field. */
 export function walletOf(address: string): bigint {
   const bytes = base58Decode(address);
   let v = 0n;
@@ -75,7 +75,7 @@ export interface RefGate {
   readonly c: bigint;
   /** The variable on each of the three wires. */
   readonly vars: readonly [number, number, number];
-  /** BN254's field instead of the integers. */
+  /** BLS12-381's field instead of the integers. */
   readonly modR: boolean;
 }
 
@@ -200,7 +200,7 @@ export function referenceTable(
   return { gates, rows, n, publicInputs, wallet };
 }
 
-/** q_L·a + q_R·b + q_O·c + q_M·a·b + q_C + PI of a gate, over the integers or BN254's field. */
+/** q_L·a + q_R·b + q_O·c + q_M·a·b + q_C + PI of a gate, over the integers or BLS12-381's field. */
 export function gateResult(g: RefGate): bigint {
   const r = g.q.L * g.a + g.q.R * g.b + g.q.O * g.c + g.q.M * g.a * g.b + g.q.C + g.pi;
   return g.modR ? md(r, R) : r;
@@ -394,7 +394,11 @@ export interface RefChallenges {
   u: bigint;
 }
 
-/** The transcript in the order the track documents: β, γ = H(β), α, ζ outside the domain, v, u. */
+/**
+ * The transcript in the order of spec 15.16: γ from the key, the public inputs and the wire
+ * commitments; β from γ; α from β and [z]; ζ outside the domain from α and the quotient's parts;
+ * v from ζ and the six evaluations; u (the spec's lambda) from ζ, v, [z] and the two openings.
+ */
 export function replayTranscript(
   n: number,
   publicInputs: readonly bigint[],
@@ -405,9 +409,9 @@ export function replayTranscript(
 ): RefChallenges {
   const c = (name: string) => unhex(commitments[name] as string);
   const vk = new TextEncoder().encode("sudoku-bounty/hood/plonk/vk");
-  const beta = drawChallenge([vk, ...publicInputs.map(field32), c("a"), c("b"), c("c")]);
-  const gamma = drawChallenge([field3(beta.value)]);
-  const alpha = drawChallenge([field3(beta.value), field3(gamma.value), c("z")]);
+  const gamma = drawChallenge([vk, ...publicInputs.map(field32), c("a"), c("b"), c("c")]);
+  const beta = drawChallenge([field3(gamma.value)]);
+  const alpha = drawChallenge([field3(beta.value), c("z")]);
   const zeta = drawChallenge(
     [field3(alpha.value), c("tlo"), c("tmid"), c("thi")],
     zetaOutsideDomain ? n : null,
@@ -423,7 +427,7 @@ export function replayTranscript(
       evaluations.zw,
     ].map(field3),
   ]);
-  const u = drawChallenge([c("wzeta"), c("wzetaw")]);
+  const u = drawChallenge([field3(zeta.value), field3(v.value), c("z"), c("wzeta"), c("wzetaw")]);
   return {
     beta: beta.value,
     gamma: gamma.value,

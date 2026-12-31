@@ -1,4 +1,5 @@
-//! Handles to a Bounty or a Submission account whose checks have run (spec 5.3,
+//! Handles to a Bounty, a Submission or a WinnerRecord account whose checks have
+//! run (spec 5.3,
 //! "Rules for every instruction"): owner, type, version, size and address.
 //!
 //! A handle can only be made by its constructors, so code that holds one holds
@@ -7,12 +8,12 @@
 //! so no borrow has to be held across a call to another program. What this
 //! does and does not enforce is listed in the `state` module.
 
-// The handles are where a Bounty's or a Submission's data is borrowed, and
+// The handles are where the data of the program's accounts is borrowed, and
 // where their lamports are set and they are closed; the rest of the program
 // goes through them (`program/clippy.toml`).
 #![allow(
     clippy::disallowed_methods,
-    reason = "the handles are the one place that borrows Bounty and Submission data, sets their lamports and closes them"
+    reason = "the handles are the one place that borrows the data of the program's accounts, sets their lamports and closes them"
 )]
 
 use pinocchio::{
@@ -23,11 +24,15 @@ use pinocchio::{
 };
 
 use super::{
-    cast, cast_mut, Bounty, NewBounty, Submission, BOUNTY_DISCRIMINATOR, BOUNTY_SEED,
-    LAYOUT_VERSION, SUBMISSION_DISCRIMINATOR, SUBMISSION_SEED,
+    cast, cast_mut, Bounty, NewBounty, Submission, WinnerRecord, BOUNTY_DISCRIMINATOR, BOUNTY_SEED,
+    LAYOUT_VERSION, SUBMISSION_DISCRIMINATOR, SUBMISSION_SEED, WINNER_RECORD_DISCRIMINATOR,
+    WINNER_RECORD_SEED,
 };
 use crate::{
-    accounts::{find_bounty_address, find_submission_address, is_unused, SignerAccount},
+    accounts::{
+        find_bounty_address, find_submission_address, find_winner_record_address, is_unused,
+        SignerAccount,
+    },
     error::SudokuBountyError,
     settlement,
 };
@@ -375,6 +380,170 @@ impl<'a> SubmissionAccount<'a> {
     /// Releases the account to the System Program with no data and consumes
     /// the handle, as [`BountyAccount::close`] does, for
     /// `settlement::close_submission_account`.
+    pub(crate) fn close(self) -> ProgramResult {
+        self.account.close()
+    }
+}
+
+/// Owner, type, version and size of a WinnerRecord.
+fn check_winner_record<'b>(
+    account: &'b AccountView,
+    program_id: &Address,
+) -> Result<Ref<'b, WinnerRecord>, ProgramError> {
+    if !account.owned_by(program_id) {
+        return Err(ProgramError::InvalidAccountOwner);
+    }
+    let data = account.try_borrow()?;
+    check_type(&data, WINNER_RECORD_DISCRIMINATOR)?;
+    Ref::try_map(data, cast::<WinnerRecord>).map_err(|(_, error)| error)
+}
+
+/// Proof that an account is the WinnerRecord PDA for a bounty and the signer,
+/// and that the signer has not won this instance of the bounty (spec 15.10
+/// `submit_proof_*`). Only [`NewWinnerRecord::check`] makes one, and
+/// [`WinnerRecordAccount::create_or_overwrite`] needs it, so a record is written
+/// only for a wallet that signed and has no win yet.
+pub(crate) struct NewWinnerRecord<'a> {
+    account: &'a mut AccountView,
+    solver: SignerAccount<'a>,
+    bounty_created_slot: u64,
+    bump: u8,
+    exists: bool,
+}
+
+impl<'a> NewWinnerRecord<'a> {
+    /// The account is the PDA for `(bounty, solver)` (`InvalidSeeds`). Nothing
+    /// has been created there, or it holds a WinnerRecord of an earlier bounty
+    /// at the same address; one of this instance is `AlreadyWon`. Anything else
+    /// there is an error: an account of this program that is not a WinnerRecord,
+    /// or an address in use (`AccountAlreadyInitialized`).
+    pub(crate) fn check(
+        solver: SignerAccount<'a>,
+        bounty: &Address,
+        bounty_created_slot: u64,
+        account: &'a mut AccountView,
+        program_id: &Address,
+    ) -> Result<Self, ProgramError> {
+        let (expected, bump) = find_winner_record_address(bounty, solver.address(), program_id)?;
+        if account.address() != &expected {
+            return Err(ProgramError::InvalidSeeds);
+        }
+        let exists = account.owned_by(program_id);
+        if exists {
+            let record = check_winner_record(account, program_id)?;
+            if record.bounty_created_slot() == bounty_created_slot {
+                return Err(SudokuBountyError::AlreadyWon.into());
+            }
+        } else if !is_unused(account) {
+            return Err(ProgramError::AccountAlreadyInitialized);
+        }
+        Ok(Self {
+            account,
+            solver,
+            bounty_created_slot,
+            bump,
+            exists,
+        })
+    }
+}
+
+/// A WinnerRecord account whose owner, type, version and size have been checked
+/// and whose address is the PDA for a bounty address and a solver address, the
+/// solver always given by the caller, or that `submit_proof_*` has just written.
+pub struct WinnerRecordAccount<'a> {
+    account: &'a mut AccountView,
+}
+
+impl<'a> WinnerRecordAccount<'a> {
+    /// Loads a WinnerRecord that must exist: owner, type, version and size, then
+    /// its address against the bounty address stored in it, the solver given by
+    /// the caller and the bump stored in it.
+    pub fn load_with_stored_bounty(
+        account: &'a mut AccountView,
+        solver: &Address,
+        program_id: &Address,
+    ) -> Result<Self, ProgramError> {
+        {
+            let record = check_winner_record(account, program_id)?;
+            let expected = Address::derive_address(
+                &[
+                    WINNER_RECORD_SEED,
+                    record.bounty().as_ref(),
+                    solver.as_ref(),
+                ],
+                Some(record.bump()),
+                program_id,
+            );
+            if account.address() != &expected {
+                return Err(ProgramError::InvalidSeeds);
+            }
+        }
+        Ok(Self { account })
+    }
+
+    /// Writes the record of a win of `bounty`, the address `new` was checked
+    /// against. Creates the account, funded by the solver, unless a record of an
+    /// earlier instance is there to overwrite.
+    pub(crate) fn create_or_overwrite(
+        new: NewWinnerRecord<'a>,
+        bounty: &Address,
+        program_id: &Address,
+    ) -> Result<Self, ProgramError> {
+        let NewWinnerRecord {
+            account,
+            solver,
+            bounty_created_slot,
+            bump,
+            exists,
+        } = new;
+        if !exists {
+            let bump_seed = [bump];
+            let seeds = [
+                Seed::from(WINNER_RECORD_SEED),
+                Seed::from(bounty.as_ref()),
+                Seed::from(solver.address().as_ref()),
+                Seed::from(&bump_seed),
+            ];
+            settlement::create_program_account(
+                &solver,
+                account,
+                WinnerRecord::LEN,
+                program_id,
+                &Signer::from(&seeds),
+            )?;
+        }
+        let mut record = Self { account };
+        record
+            .write()?
+            .initialize(bump, bounty, solver.address(), bounty_created_slot);
+        Ok(record)
+    }
+
+    /// Borrows the data as a WinnerRecord until the guard is dropped.
+    pub fn read(&self) -> Result<Ref<'_, WinnerRecord>, ProgramError> {
+        let data = self.account.try_borrow()?;
+        Ref::try_map(data, cast::<WinnerRecord>).map_err(|(_, error)| error)
+    }
+
+    /// Borrows the data as a mutable WinnerRecord until the guard is dropped.
+    fn write(&mut self) -> Result<RefMut<'_, WinnerRecord>, ProgramError> {
+        let data = self.account.try_borrow_mut()?;
+        RefMut::try_map(data, cast_mut::<WinnerRecord>).map_err(|(_, error)| error)
+    }
+
+    /// The account, for its address and lamports.
+    pub fn view(&self) -> &AccountView {
+        self.account
+    }
+
+    /// Sets the account's lamports, for the settlement routine that closes it.
+    pub(crate) fn set_lamports(&mut self, lamports: u64) {
+        self.account.set_lamports(lamports);
+    }
+
+    /// Releases the account to the System Program with no data and consumes
+    /// the handle, as [`BountyAccount::close`] does, for
+    /// `settlement::close_winner_record_account`.
     pub(crate) fn close(self) -> ProgramResult {
         self.account.close()
     }

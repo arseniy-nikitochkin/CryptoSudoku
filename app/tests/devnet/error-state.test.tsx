@@ -1,10 +1,9 @@
 /**
  * `ErrorState` on devnet (spec 8 "Devnet"): a read that fails keeps its own
  * state, written from the error in plain words, with its name and its retry.
- * Proof mode is not offered on devnet (`not-wired`): the state says so, by the
- * error's kind and not its class, and never calls it a preview. The way back to
- * the simulation, and the retry of an endpoint that did not answer, belong to
- * `EndpointState`.
+ * Proof mode runs on devnet (spec 8 "Proof mode"), so no state says it is not
+ * offered there. The way back to the simulation, and the retry of an endpoint
+ * that did not answer, belong to `EndpointState`.
  */
 
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
@@ -36,32 +35,29 @@ async function modules() {
   return { ErrorState, EndpointState, endpoint, ...errors, ...gateway };
 }
 
-describe("ErrorState with an error that is about proof mode", () => {
-  it("says that proof mode is not offered on devnet, with its name, and never says preview", async () => {
-    const { ErrorState, NotWiredError } = await modules();
-    render(
-      <ErrorState error={new NotWiredError("proveAndSubmit")} onRetry={() => {}} name="bounty" />,
-    );
-    const state = document.querySelector('[data-empty="bounty-error"]');
-    expect(state?.textContent).toContain("Proof mode is not offered on devnet");
-    expect(state?.textContent).toContain("NotWiredError");
-    expect(state?.textContent).not.toMatch(
-      /preview|does not act on devnet yet|not read on devnet/i,
-    );
-  });
-
-  it("is chosen by the error's kind, not its class", async () => {
-    const { ErrorState, ChainError } = await modules();
+describe("proof mode is offered on devnet, so no error says it is not", () => {
+  it("has no not-wired error: the module exports none, and an ErrorState says nothing of proof mode not being offered", async () => {
+    const mod = await modules();
+    expect((mod as Record<string, unknown>).NotWiredError).toBeUndefined();
+    const { ErrorState, ChainError } = mod;
     render(
       <ErrorState
-        error={new ChainError({ kind: "not-wired", action: "commit" })}
+        error={
+          new ChainError({
+            kind: "network",
+            reason: "unreachable",
+            raw: "Failed to fetch",
+            txId: null,
+            mayHaveLanded: false,
+          })
+        }
         onRetry={() => {}}
         name="bounty"
       />,
     );
-    expect(document.querySelector('[data-empty="bounty-error"]')?.textContent).toContain(
-      "Proof mode is not offered on devnet",
-    );
+    const state = document.querySelector('[data-empty="bounty-error"]');
+    expect(state).not.toBeNull();
+    expect(state?.textContent).not.toMatch(/not offered on devnet|preview|NotWiredError/i);
   });
 });
 

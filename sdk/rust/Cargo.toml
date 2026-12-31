@@ -7,6 +7,9 @@ publish = false
 [features]
 # `sudoku_bounty_sdk::litesvm`: a transport and a scheduler over LiteSVM, for tests.
 litesvm = ["dep:litesvm"]
+# `sudoku_bounty_sdk::ArkworksGroth16`: the native prover of scheme 1, with its proving keys
+# compiled in (spec 7.5 "Provers"). Off by default: the keys add about 7 MB to a binary.
+arkworks = ["dep:sudoku-circuit-arkworks"]
 
 # Exact pins, the versions the workspace already resolves to, except `ureq` (spec 4.2).
 [dependencies]
@@ -35,10 +38,13 @@ solana-transaction = "=4.3.0"
 # `serde` reads the errors a node reports as JSON.
 solana-transaction-error = { version = "=3.4.0", features = ["serde"] }
 litesvm = { workspace = true, optional = true }
+# The circuit and prover of scheme 1, a crate of this workspace (spec 15.12).
+sudoku-circuit-arkworks = { path = "../../circuits/arkworks", optional = true }
 
 [dev-dependencies]
-# Turns the `litesvm` feature on for the tests of this crate.
-sudoku-bounty-sdk = { path = ".", features = ["litesvm"] }
+# Turns the `litesvm` and `arkworks` features on for the tests of this crate (the proof-mode tests
+# use the real prover of scheme 1).
+sudoku-bounty-sdk = { path = ".", features = ["litesvm", "arkworks"] }
 litesvm.workspace = true
 solana-account = "=4.7.0"
 solana-address = { version = "=2.8.0", features = ["atomic"] }

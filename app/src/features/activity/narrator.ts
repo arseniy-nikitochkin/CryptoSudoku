@@ -79,6 +79,22 @@ export function amountText(
   return `${formatUnits(amount, decimals)} ${symbol}`;
 }
 
+/**
+ * An amount in a result, in the unit the result names: `asset` is "SOL" or a mint. A token whose
+ * decimals are not known is named without the amount, which would read as another one.
+ */
+function resultAmount(
+  amount: bigint,
+  result: Readonly<Record<string, unknown>>,
+  symbols?: ReadonlyMap<string, string>,
+): string {
+  const { asset, decimals } = result;
+  if (typeof asset !== "string" || asset === "SOL") return solText(amount);
+  if (typeof decimals !== "number")
+    return `an amount of ${symbols?.get(asset) ?? `tokens of ${shortenAddress(asset)}`}`;
+  return amountText(amount, asset as Address, decimals, symbols);
+}
+
 /** Seconds as words, at least one second: 12.8 -> "13 s". */
 export function secondsText(seconds: number): string {
   return formatDuration(Math.max(1, Math.round(seconds)));
@@ -151,7 +167,7 @@ export function txLabelText(tx: TxView): string {
   return base;
 }
 
-/** True for the proof-mode preview's transactions (provisional, spec 8). */
+/** True for the transactions of the simulation's chunked STARK preview (provisional, spec 8). */
 export function isPreviewTx(tx: TxView): boolean {
   return tx.instructions.some((ix) => ix.provisional);
 }
@@ -420,24 +436,25 @@ const PURPOSE: Readonly<Record<string, string>> = {
   "submit:mode": "A proof is accepted only by a proof-mode bounty.",
   "submit:open": "No proof after expiry or after the refund.",
   "submit:free-slot": "After the Nth winner nothing more can be won.",
-  "submit:scheme": "Only schemes the creator ticked count.",
+  "submit:scheme": "The program must hold a key for the bounty's scheme and board size.",
+  "submit:record-address": "The winner record's address comes from the bounty and the signer.",
   "submit:one-per-wallet": "One slot per wallet, however many proofs it sends.",
   "submit:public-inputs":
     "The program builds the public inputs from the givens and the signer, so a copied proof pays only its maker.",
   "submit:verify":
-    "The verifier accepts the proof under the key for this board size. Here a stub stands in: it checks a tag, not a proof.",
+    "The verifier accepts the proof only under the key for this scheme and board size, and only for these public inputs.",
   "submit:record-rent": "The solver pays the winner record's rent deposit.",
   "final:mode": "Again in the final transaction: the bounty is in proof mode.",
   "final:open": "Again: the bounty has not expired and no refund has run.",
   "final:free-slot": "Again: a winner slot is still free.",
-  "final:scheme": "Again: the bounty accepts this scheme.",
+  "final:scheme": "Again: the program holds a key for the bounty's scheme.",
   "final:one-per-wallet": "Again: this wallet holds no slot yet.",
   "final:verified": "Every verification step must have passed.",
   "final:record-rent": "The solver pays the winner record's rent deposit.",
   "open_proof_buffer:mode": "Uploads are only for proof-mode bounties.",
   "open_proof_buffer:open": "No upload after expiry or after the refund.",
   "open_proof_buffer:free-slot": "No upload once every slot is taken.",
-  "open_proof_buffer:scheme": "Only schemes the creator ticked count.",
+  "open_proof_buffer:scheme": "The program must hold a key for the bounty's scheme.",
   "open_proof_buffer:one-per-wallet": "One slot per wallet.",
   "open_proof_buffer:buffer-address": "The buffer's address comes from the bounty and the signer.",
   "open_proof_buffer:buffer-rent":
@@ -450,6 +467,7 @@ const PURPOSE: Readonly<Record<string, string>> = {
   "close_winner_record:record-exists": "There must be a record to close.",
   "close_winner_record:record-address":
     "The record's address comes from the bounty and the signer.",
+  "close_winner_record:bounty-match": "The bounty passed in must be the one the record belongs to.",
   "close_winner_record:bounty-gone":
     "A record is closed only after its bounty is closed or re-created.",
 };
@@ -528,6 +546,8 @@ export function failureText(error: ChainErrorDetail): string {
     case "precheck":
       return `The app's own check stops it before sending: ${errorCodeText(error.error)}. ${errorMessage(error.error)} No fee was paid.`;
     case "expired":
+      if (error.bountyOver)
+        return `It was sent, in ${error.attempts} ${error.attempts === 1 ? "attempt" : "attempts"}, and ${error.bountyOver === "full" ? "the last prize went to someone else" : "the bounty was closed"} before it landed. ${error.feePaid ? "Only the fee of an earlier attempt, which failed on-chain, was paid." : "Nothing changed on-chain and no fee was paid."}`;
       return error.phaseOver
         ? `It was sent, in ${error.attempts} ${error.attempts === 1 ? "attempt" : "attempts"}, and did not land before the deadline. ${error.feePaid ? "Only the fee of an earlier attempt, which failed on-chain, was paid." : "Nothing changed on-chain and no fee was paid."} It cannot be sent again: the phase it needed is over.`
         : `It did not land in ${error.attempts} attempts and was given up. ${error.feePaid ? "The fee of an earlier attempt, which failed on-chain, was paid." : "No fee was paid."}`;
@@ -549,8 +569,6 @@ export function failureText(error: ChainErrorDetail): string {
       return "A commit from this wallet on this bounty is still pending, in this tab or another one. Nothing was sent: try again once it is confirmed or has failed.";
     case "submission-changed":
       return "The chain holds another commitment from this account than the app expected. Nothing was sent: read the warning again before committing.";
-    case "not-wired":
-      return "Proof mode is not offered on devnet until phase 2 builds it.";
     case "outcome-unknown":
       return `It is not known whether it landed. It was signed, and the network has not said what became of it.${
         error.signatures.length > 0
@@ -700,17 +718,23 @@ function operationStarted(ctx: NarratorContext): Narration {
       );
     case "close-submission":
       return line(
-        `${subject} ${user ? "recover" : "recovers"} the rent of a submission that can never be paid.`,
+        `${subject} ${user ? "recover" : "recovers"} the rent of a submission or winner record that has no further use.`,
         "accent",
         "stage",
       );
     case "prove-and-submit":
-      return line(
-        `${subject} ${user ? "prove" : "proves"} the solution with ${schemeText(f.scheme)} and ${user ? "submit" : "submits"} it. Preview: the prover is a stub.`,
-        "accent",
-        "stage",
-        ["provisional", "stub"],
-      );
+      return op.simulated
+        ? line(
+            `${subject} ${user ? "prove" : "proves"} the solution with ${schemeText(f.scheme)} and ${user ? "submit" : "submits"} it. On the simulation the prover is a stub.`,
+            "accent",
+            "stage",
+            ["stub"],
+          )
+        : line(
+            `${subject} ${user ? "prove" : "proves"} the solution with ${schemeText(f.scheme)} in this browser and ${user ? "submit" : "submits"} the proof. The solution stays in the browser.`,
+            "accent",
+            "stage",
+          );
     case "airdrop":
       return line(
         `The simulation's faucet sends ${big(f.lamports) !== null ? solText(big(f.lamports) as bigint) : "SOL"}.`,
@@ -821,13 +845,22 @@ function stepStarted(
         "detail",
         ["stub"],
       );
-    case "prove":
+    case "prove": {
+      if (!event.placeholder || !op.simulated) {
+        const ms = num(d.measuredMs);
+        return line(
+          `The prover makes the proof in this browser${ms !== null ? `. For this board size it was measured at ${ms < 1_000 ? `${formatInteger(ms)} ms` : `${(ms / 1_000).toFixed(1)} s`}` : ""}. Only when it starts and ends is reported.`,
+          "neutral",
+          "stage",
+        );
+      }
       return line(
         "The stub “proves”: it waits a placeholder time and writes random bytes. They are not a proof.",
         "neutral",
         "stage",
         ["stub"],
       );
+    }
     case "serialise":
       return line("The stub's bytes are serialised for the transaction.", "neutral", "detail", [
         "stub",
@@ -867,6 +900,12 @@ function stepFinished(
   const d = event.detail;
   if (!event.ok) {
     const error = typeof d.error === "string" ? d.error : null;
+    if (event.step === "prove" && !ctx.op.simulated)
+      return line(
+        "The prover stopped before the proof was made. Nothing was sent, so no fee was paid.",
+        "danger",
+        "stage",
+      );
     if (event.step === "compute-witness" || event.step === "prove")
       return line(
         "No witness exists: the solution breaks the rules, so no proof can be made and nothing is sent.",
@@ -963,7 +1002,7 @@ function checkNarration(
     return line(
       "The program checks the sudoku rules itself: the solution is valid for this board.",
     );
-  if (fam === "submit" && event.checkId === "verify")
+  if (fam === "submit" && event.checkId === "verify" && ctx.op.simulated)
     return line(
       "The stub verifier accepts: it found the tag made for this wallet and board. It verifies no proof.",
       "neutral",
@@ -1131,6 +1170,7 @@ function finished(
   if (event.outcome === "failed")
     return line(event.error ? failureText(event.error) : "It failed.", "danger", "stage");
   const r = event.result ?? {};
+  const paid = (amount: bigint) => resultAmount(amount, r, ctx.symbols);
   const user = isUser(op);
   switch (event.kind) {
     case "create-bounty": {
@@ -1173,8 +1213,8 @@ function finished(
       if (r.claimed === true && prize !== null)
         return line(
           earlier
-            ? `No reveal was sent, because an earlier one had landed. ${user ? "Your" : "The"} claim was sent and paid ${solText(prize)}.`
-            : `${user ? "You are" : `${who(op)} is`} a winner and paid ${solText(prize)} in the same transaction.`,
+            ? `No reveal was sent, because an earlier one had landed. ${user ? "Your" : "The"} claim was sent and paid ${paid(prize)}.`
+            : `${user ? "You are" : `${who(op)} is`} a winner and paid ${paid(prize)} in the same transaction.`,
           "success",
           "stage",
         );
@@ -1192,7 +1232,7 @@ function finished(
     case "claim":
       return line(
         big(r.prize) !== null
-          ? `Paid ${solText(big(r.prize) as bigint)}, and the submission's rent returned.`
+          ? `Paid ${paid(big(r.prize) as bigint)}, and the submission's rent returned.`
           : "Paid.",
         "success",
         "stage",
@@ -1201,7 +1241,7 @@ function finished(
       const refunded = big(r.refunded) ?? 0n;
       const refund =
         refunded > 0n
-          ? `${solText(refunded)} of unwon prizes went back to the creator. `
+          ? `${paid(refunded)} of unwon prizes went back to the creator. `
           : "No prize was left to refund. ";
       return line(
         `${refund}${r.closed === true ? "The accounts are closed and their rent returned." : "The accounts stay open until every winner is paid."}`,
@@ -1214,11 +1254,23 @@ function finished(
     case "prove-and-submit": {
       const prize = big(r.prize);
       const txs = num(r.transactions);
+      if (r.alreadyWon === true)
+        return line(
+          "This wallet had already won this bounty and was paid then, so nothing more was sent.",
+          "success",
+          "stage",
+        );
+      if (!ctx.op.simulated)
+        return line(
+          `The program checked the proof, recorded the winner and paid${prize !== null ? ` ${paid(prize)}` : ""} in one transaction.`,
+          "success",
+          "stage",
+        );
       return line(
-        `Paid${prize !== null ? ` ${solText(prize)}` : ""} after ${txs ?? 1} ${txs === 1 ? "transaction" : "transactions"}. Preview: a stub prover and a provisional design.`,
+        `Paid${prize !== null ? ` ${paid(prize)}` : ""} after ${txs ?? 1} ${txs === 1 ? "transaction" : "transactions"}. On the simulation the prover is a stub.`,
         "success",
         "stage",
-        ["provisional", "stub"],
+        ["stub"],
       );
     }
     case "move-clock":
@@ -1245,6 +1297,12 @@ export function narrate(entry: LogEntry, ctx: NarratorContext): Narration | null
     case "check":
       return checkNarration(event, entry, ctx);
     case "proof.generated":
+      if (!event.stub)
+        return line(
+          `The proof is ready: ${formatInteger(event.bytes)} bytes${event.provingMs !== null ? `, made in ${event.provingMs < 1_000 ? `${formatInteger(Math.round(event.provingMs))} ms` : `${(event.provingMs / 1_000).toFixed(1)} s`}` : ""}. It fits one transaction.`,
+          "neutral",
+          "stage",
+        );
       return event.delivery === "chunked"
         ? line(
             `The stub made ${formatInteger(event.bytes)} bytes of random data labelled as a proof. Too large for one transaction, it goes in ${event.chunks} chunks.`,
@@ -1256,7 +1314,7 @@ export function narrate(entry: LogEntry, ctx: NarratorContext): Narration | null
             `The stub made ${formatInteger(event.bytes)} bytes of random data labelled as a proof. It fits one transaction.`,
             "neutral",
             "stage",
-            ["stub", "provisional"],
+            ["stub"],
           );
     case "chunk":
       if (event.stage === "failed")

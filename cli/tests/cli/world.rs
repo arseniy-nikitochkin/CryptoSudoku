@@ -306,6 +306,9 @@ pub const CLAIM_TOKEN: u8 = 5;
 pub const CLOSE_SOL: u8 = 6;
 pub const CLOSE_TOKEN: u8 = 7;
 pub const CLOSE_SUBMISSION: u8 = 8;
+pub const SUBMIT_PROOF_SOL: u8 = 9;
+pub const SUBMIT_PROOF_TOKEN: u8 = 10;
+pub const CLOSE_WINNER_RECORD: u8 = 11;
 
 pub fn payer(tx: &Transaction) -> Address {
     tx.message.account_keys[0]
@@ -332,6 +335,8 @@ pub fn is_system_transfer(tx: &Transaction) -> bool {
 pub struct CreateArgs {
     pub id: u64,
     pub max_winners: u8,
+    pub mode: u8,
+    pub scheme: u16,
     pub prize: u64,
     pub commit_deadline: i64,
     pub reveal_deadline: i64,
@@ -345,6 +350,8 @@ pub fn create_args(tx: &Transaction) -> Option<CreateArgs> {
     Some(CreateArgs {
         id: u64::from_le_bytes(d[1..9].try_into().ok()?),
         max_winners: d[10],
+        mode: d[11],
+        scheme: u16::from_le_bytes(d[12..14].try_into().ok()?),
         prize: u64::from_le_bytes(d[14..22].try_into().ok()?),
         commit_deadline: i64::from_le_bytes(d[22..30].try_into().ok()?),
         reveal_deadline: i64::from_le_bytes(d[30..38].try_into().ok()?),
@@ -1454,9 +1461,15 @@ pub struct Made {
     pub out: Out,
 }
 
-fn elf() -> Vec<u8> {
-    let dir = std::env::var("SBF_OUT_DIR")
-        .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../target/deploy").to_string());
+fn elf(devnet: bool) -> Vec<u8> {
+    let dir = if devnet {
+        // The build with `devnet-test-keys`, the only one that has a key for a proof scheme.
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../target/deploy-devnet").to_string()
+    } else {
+        std::env::var("SBF_OUT_DIR").unwrap_or_else(|_| {
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../target/deploy").to_string()
+        })
+    };
     let path = format!("{dir}/sudoku_bounty.so");
     std::fs::read(&path).unwrap_or_else(|e| {
         panic!("cannot read {path}: {e}. Build the program first (cargo build-sbf)")
@@ -1469,9 +1482,22 @@ impl Fx {
     }
 
     pub fn with_creator_balance(lamports: u64) -> Self {
+        Self::build(lamports, false)
+    }
+
+    /// A fixture over the devnet build, which has the keys of the proof schemes.
+    pub fn devnet() -> Self {
+        Self::build(100 * SOL, true)
+    }
+
+    pub fn devnet_with_creator_balance(lamports: u64) -> Self {
+        Self::build(lamports, true)
+    }
+
+    fn build(lamports: u64, devnet: bool) -> Self {
         let tmp = TempDir::new("fx");
         let mut svm = LiteSVM::new().with_blockhash_check(false);
-        svm.add_program(PROGRAM_ID, &elf())
+        svm.add_program(PROGRAM_ID, &elf(devnet))
             .expect("load the program");
         let mut clock = svm.get_sysvar::<solana_clock::Clock>();
         clock.slot = SLOT;
@@ -1830,6 +1856,69 @@ impl Fx {
         let p = self.tmp.join(name);
         std::fs::write(&p, text).unwrap();
         p
+    }
+
+    // ---- proof mode ----
+
+    /// `create` in proof mode: the default board, `winners` winners, `scheme` and an expiry of
+    /// two hours, with the default prize of `asset`; `extra` is appended.
+    pub fn create_proof_with(
+        &self,
+        asset: &Asset,
+        winners: u32,
+        scheme: u16,
+        extra: &[&str],
+    ) -> Out {
+        let creator = self.creator.file();
+        let (winners, scheme) = (winners.to_string(), scheme.to_string());
+        let board = board_text();
+        let mut args: Vec<String> = vec![
+            "--keypair".into(),
+            creator,
+            "--board".into(),
+            board,
+            "--winners".into(),
+            winners,
+            "--scheme".into(),
+            scheme,
+            "--expires-in".into(),
+            "2h".into(),
+        ];
+        args.extend(asset.prize_args());
+        let mut refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        refs.extend_from_slice(extra);
+        self.cmd("create", &refs)
+    }
+
+    #[track_caller]
+    pub fn create_proof(&self, asset: &Asset, winners: u32, scheme: u16) -> Made {
+        self.create_made(self.create_proof_with(asset, winners, scheme, &[]))
+    }
+
+    /// `solve` of the default solution, as `who`, with the store of the fixture.
+    pub fn solve(&self, bounty: &Address, who: &Actor, solution: &Path, extra: &[&str]) -> Out {
+        let (b, k, s, st) = (
+            bounty.to_string(),
+            who.file(),
+            path_str(solution),
+            path_str(&self.store()),
+        );
+        let mut args = vec![
+            b.as_str(),
+            "--keypair",
+            &k,
+            "--solution",
+            &s,
+            "--store",
+            &st,
+        ];
+        args.extend_from_slice(extra);
+        self.cmd("solve", &args)
+    }
+
+    /// The winner record of `solver` on `bounty`.
+    pub fn record_of(&self, bounty: &Address, solver: &Address) -> Address {
+        Address::find_program_address(&[b"winner", bounty.as_ref(), solver.as_ref()], &PROGRAM_ID).0
     }
 
     // ---- common actions ----

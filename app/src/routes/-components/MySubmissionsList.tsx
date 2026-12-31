@@ -129,7 +129,11 @@ function Next({ status, now }: { status: SolverStatus; now: number }) {
         </span>
       );
     case "prove":
-      return <span className="text-ink-muted text-sm">Open to proofs</span>;
+      return (
+        <span className="text-ink-muted text-sm">
+          Proofs close in <Countdown deadline={next.closesAt} now={now} className="text-ink" />
+        </span>
+      );
     case "nothing":
       return <span className="text-ink-faint text-sm">Nothing to do</span>;
   }
@@ -217,7 +221,7 @@ export function MySubmissionsList() {
         <EmptyState
           name="my-submissions"
           figure="track"
-          title="You have not committed to a bounty yet"
+          title="You have not sent a solution yet"
           actions={
             <ButtonLink to="/bounties" variant="primary">
               Find a bounty to solve
@@ -225,8 +229,8 @@ export function MySubmissionsList() {
           }
         >
           <p>
-            Solve a puzzle and commit to the solution. Each submission shows here as it moves from
-            commit to reveal to payout, with what to do next and when it opens.
+            Solve a puzzle and commit to the solution, or prove it on a bounty in proof mode. Each
+            one shows here with what to do next and when it opens.
           </p>
         </EmptyState>
       </>

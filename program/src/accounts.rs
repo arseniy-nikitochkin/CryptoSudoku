@@ -1,11 +1,11 @@
 //! Account checks shared by the instructions (spec 5.3, "Rules for every
 //! instruction").
 //!
-//! A Bounty or Submission exists when its account is owned by this program and
+//! A Bounty, Submission or WinnerRecord exists when its account is owned by this program and
 //! starts with the expected discriminator. An existing account whose `version`
-//! is not 1 is an error, never treated as absent. The checks of a Bounty or a
-//! Submission run in the constructors of [`BountyAccount`] and
-//! [`SubmissionAccount`]; the `state` module says what the compiler and clippy
+//! is not 1 is an error, never treated as absent. The checks of these
+//! accounts run in the constructors of [`BountyAccount`],
+//! [`SubmissionAccount`] and [`WinnerRecordAccount`]; the `state` module says what the compiler and clippy
 //! enforce about access to their data, and what is left to review. Errors:
 //!
 //! - signer missing: `MissingRequiredSignature`;
@@ -19,12 +19,13 @@
 //!
 //! [`BountyAccount`]: crate::state::BountyAccount
 //! [`SubmissionAccount`]: crate::state::SubmissionAccount
+//! [`WinnerRecordAccount`]: crate::state::WinnerRecordAccount
 
 use pinocchio::{error::ProgramError, AccountView, Address, ProgramResult};
 
 use crate::{
     error::SudokuBountyError,
-    state::{BOUNTY_SEED, SUBMISSION_SEED},
+    state::{BOUNTY_SEED, SUBMISSION_SEED, WINNER_RECORD_SEED},
 };
 
 /// An account that signed the transaction. Only [`require_signer`] makes one,
@@ -95,6 +96,19 @@ pub fn find_submission_address(
 ) -> Result<(Address, u8), ProgramError> {
     Address::derive_program_address(
         &[SUBMISSION_SEED, bounty.as_ref(), solver.as_ref()],
+        program_id,
+    )
+    .ok_or(ProgramError::InvalidSeeds)
+}
+
+/// The WinnerRecord address for `(bounty, solver)` and its canonical bump.
+pub fn find_winner_record_address(
+    bounty: &Address,
+    solver: &Address,
+    program_id: &Address,
+) -> Result<(Address, u8), ProgramError> {
+    Address::derive_program_address(
+        &[WINNER_RECORD_SEED, bounty.as_ref(), solver.as_ref()],
         program_id,
     )
     .ok_or(ProgramError::InvalidSeeds)

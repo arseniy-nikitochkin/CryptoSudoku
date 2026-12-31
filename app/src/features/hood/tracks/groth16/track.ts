@@ -149,8 +149,19 @@ const pairing: HoodStage<Groth16Data> = {
       { label: "Pairings", value: "4, in one check" },
       { label: "Compute, spec 15.4", value: "About 80,000 to 120,000 CU" },
     ];
-    if (ctx.live?.computeUnits)
-      out.push({ label: "Stub's compute", value: `${formatInteger(ctx.live.computeUnits)} CU` });
+    const units = ctx.live?.computeUnits;
+    if (units) {
+      const value = `${formatInteger(units)} CU`;
+      // Devnet: what the transaction used. The simulation: the figure measured for a built
+      // scheme's whole instruction (docs/compute.md), or a preview stub's placeholder.
+      out.push(
+        !ctx.live?.stub
+          ? { label: "Compute used, whole transaction", value }
+          : ctx.scheme?.built
+            ? { label: "Compute, measured on the devnet build", value }
+            : { label: "Stub's compute", value },
+      );
+    }
     return out;
   },
   honesty: (ctx) => {
@@ -158,7 +169,7 @@ const pairing: HoodStage<Groth16Data> = {
       { kind: "drawn" },
       { kind: "estimate", source: "spec 15.4", text: "about 80,000 to 120,000 compute units" },
     ];
-    if (ctx.live?.computeUnits)
+    if (ctx.live?.computeUnits && ctx.live.stub && !ctx.scheme?.built)
       out.push({ kind: "placeholder", text: "the stub verifier's compute" });
     return out;
   },

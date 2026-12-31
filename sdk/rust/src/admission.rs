@@ -1,45 +1,45 @@
-//! The admission method (plan 2.5, spec 7.2 "Mode-aware"): what decides who wins and when. Phase 1
-//! ships one, commit-reveal (mode 0). This module holds the pure rules: the phase from the clock
-//! and the deadlines (5.4), and the solver's and creator's next action. Nothing here reads the
-//! chain.
+//! The admission methods (plan 2.5, spec 7.2 "Mode-aware"): what decides who wins and when.
+//! Commit-reveal is mode 0, proof mode mode 1 (spec 7.5, 15.10). This module holds the pure rules:
+//! the phase from the clock and the deadlines (5.4), and the solver's and creator's next action.
+//! Nothing here reads the chain.
 
-use crate::accounts::MODE_COMMIT_REVEAL;
+use crate::accounts::won_this_instance;
 use crate::schedule::REVEAL_GAP;
 use crate::types::{
-    BountyAccount, BountyPhase, CreatorAction, SolverAction, SolverOutcome, SubmissionAccount,
-    SubmissionState,
+    AdmissionMode, BountyAccount, BountyPhase, CreatorAction, SolverAction, SolverOutcome,
+    SubmissionAccount, SubmissionState, WinnerRecordAccount,
 };
 
-/// One admission method. Phase 1 has [`CommitReveal`] only; a later mode adds another
-/// implementation without touching this one.
+/// What a solver holds at a bounty's addresses: their Submission and their winner record, each of
+/// this instance of the bounty or of an earlier one.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Holdings<'a> {
+    pub submission: Option<&'a SubmissionAccount>,
+    pub record: Option<&'a WinnerRecordAccount>,
+}
+
+/// One admission method: [`CommitReveal`] or [`Proof`]. A later mode adds another implementation
+/// without touching these.
 pub(crate) trait AdmissionMethod: Sync {
-    /// The `mode` value it handles.
-    fn mode(&self) -> u8;
     /// The phase at `now`.
     fn phase(&self, bounty: &BountyAccount, now: i64) -> BountyPhase;
     /// Whether the winners list can no longer change, so the refund and the close may run.
     fn winners_final(&self, bounty: &BountyAccount, now: i64) -> bool;
     /// The solver's result so far.
-    fn solver_outcome(
-        &self,
-        bounty: &BountyAccount,
-        submission: Option<&SubmissionAccount>,
-        now: i64,
-    ) -> SolverOutcome;
-    /// The solver's next action; `submission` is `None` when the solver has none.
-    fn solver_action(
-        &self,
-        bounty: &BountyAccount,
-        submission: Option<&SubmissionAccount>,
-        now: i64,
-    ) -> SolverAction;
+    fn solver_outcome(&self, bounty: &BountyAccount, held: Holdings<'_>, now: i64)
+        -> SolverOutcome;
+    /// The solver's next action.
+    fn solver_action(&self, bounty: &BountyAccount, held: Holdings<'_>, now: i64) -> SolverAction;
     /// The creator's next action.
     fn creator_action(&self, bounty: &BountyAccount, now: i64) -> CreatorAction;
 }
 
-/// The method for a mode, or `None` for one this SDK does not know.
-pub(crate) fn admission_for(mode: u8) -> Option<&'static dyn AdmissionMethod> {
-    (mode == CommitReveal.mode()).then_some(&CommitReveal as &dyn AdmissionMethod)
+/// The method of a bounty's mode. `decode_bounty` refuses every mode this SDK does not know.
+pub(crate) fn admission_for(mode: AdmissionMode) -> &'static dyn AdmissionMethod {
+    match mode {
+        AdmissionMode::CommitReveal => &CommitReveal,
+        AdmissionMode::Proof => &Proof,
+    }
 }
 
 /// Whether `seq` is in the winners list.
@@ -63,27 +63,44 @@ pub(crate) fn refundable(bounty: &BountyAccount) -> u64 {
     if bounty.refunded {
         return 0;
     }
-    let unwon = usize::from(bounty.max_winners).saturating_sub(bounty.winners.len());
-    u64::try_from(unwon)
-        .unwrap_or(0)
-        .saturating_mul(bounty.prize_per_winner)
+    let unwon = bounty.max_winners.saturating_sub(bounty.winner_count);
+    u64::from(unwon).saturating_mul(bounty.prize_per_winner)
 }
 
 /// Winners not paid yet.
 pub(crate) fn unpaid_winners(bounty: &BountyAccount) -> u8 {
-    u8::try_from(bounty.winners.len())
-        .unwrap_or(u8::MAX)
-        .saturating_sub(bounty.claimed)
+    bounty.winner_count.saturating_sub(bounty.claimed)
+}
+
+/// Whether a proof-mode bounty takes proofs now: before the expiry, with a slot free, and not
+/// refunded (spec 15.10, the checks of `submit_proof_*` before the proof).
+pub(crate) fn proof_open(bounty: &BountyAccount, now: i64) -> bool {
+    now < bounty.reveal_deadline && bounty.winner_count < bounty.max_winners && !bounty.refunded
+}
+
+/// The creator's next action in either mode: the rule of `close_bounty_*` is the same (15.10).
+fn creator_action(bounty: &BountyAccount, winners_final: bool) -> CreatorAction {
+    if !winners_final {
+        return CreatorAction::Wait {
+            until: bounty.reveal_deadline,
+        };
+    }
+    let unpaid = unpaid_winners(bounty);
+    let refund = refundable(bounty);
+    if unpaid > 0 && refund == 0 {
+        CreatorAction::PayWinners { unpaid }
+    } else {
+        CreatorAction::Close {
+            refund,
+            closes_accounts: unpaid == 0,
+        }
+    }
 }
 
 /// The commit-reveal admission method (mode 0).
 pub(crate) struct CommitReveal;
 
 impl AdmissionMethod for CommitReveal {
-    fn mode(&self) -> u8 {
-        MODE_COMMIT_REVEAL
-    }
-
     fn phase(&self, bounty: &BountyAccount, now: i64) -> BountyPhase {
         let all_paid = usize::from(bounty.claimed) == bounty.winners.len();
         if bounty.claimed == bounty.max_winners
@@ -108,10 +125,10 @@ impl AdmissionMethod for CommitReveal {
     fn solver_outcome(
         &self,
         bounty: &BountyAccount,
-        submission: Option<&SubmissionAccount>,
+        held: Holdings<'_>,
         now: i64,
     ) -> SolverOutcome {
-        let Some(submission) = submission.filter(|s| belongs_to(bounty, s)) else {
+        let Some(submission) = held.submission.filter(|s| belongs_to(bounty, s)) else {
             return SolverOutcome::None;
         };
         if submission.state == SubmissionState::Verified {
@@ -131,14 +148,9 @@ impl AdmissionMethod for CommitReveal {
         }
     }
 
-    fn solver_action(
-        &self,
-        bounty: &BountyAccount,
-        submission: Option<&SubmissionAccount>,
-        now: i64,
-    ) -> SolverAction {
+    fn solver_action(&self, bounty: &BountyAccount, held: Holdings<'_>, now: i64) -> SolverAction {
         let opens_at = bounty.commit_deadline.saturating_add(REVEAL_GAP);
-        let Some(submission) = submission else {
+        let Some(submission) = held.submission else {
             return if now < bounty.commit_deadline {
                 SolverAction::Commit {
                     closes_at: bounty.commit_deadline,
@@ -185,20 +197,64 @@ impl AdmissionMethod for CommitReveal {
     }
 
     fn creator_action(&self, bounty: &BountyAccount, now: i64) -> CreatorAction {
-        if !self.winners_final(bounty, now) {
-            return CreatorAction::Wait {
-                until: bounty.reveal_deadline,
+        creator_action(bounty, self.winners_final(bounty, now))
+    }
+}
+
+/// The proof-mode admission method (mode 1, spec 7.5 "Status", 15.10). A verified proof takes the
+/// next free slot and is paid at once, so `winner_count` and `claimed` rise together, and one close
+/// refunds and closes. `reveal_deadline` is the expiry.
+pub(crate) struct Proof;
+
+impl AdmissionMethod for Proof {
+    fn phase(&self, bounty: &BountyAccount, now: i64) -> BountyPhase {
+        // All N won, or the unwon prizes went back: nothing more can be won or returned.
+        if bounty.winner_count >= bounty.max_winners || bounty.refunded {
+            BountyPhase::Closed
+        } else if now < bounty.reveal_deadline {
+            BountyPhase::Open
+        } else {
+            BountyPhase::Settlement
+        }
+    }
+
+    fn winners_final(&self, bounty: &BountyAccount, now: i64) -> bool {
+        now >= bounty.reveal_deadline || bounty.claimed == bounty.max_winners
+    }
+
+    fn solver_outcome(
+        &self,
+        bounty: &BountyAccount,
+        held: Holdings<'_>,
+        _now: i64,
+    ) -> SolverOutcome {
+        if held.record.is_some_and(|r| won_this_instance(bounty, r)) {
+            SolverOutcome::WonPaid
+        } else {
+            SolverOutcome::None
+        }
+    }
+
+    fn solver_action(&self, bounty: &BountyAccount, held: Holdings<'_>, now: i64) -> SolverAction {
+        if held.record.is_some_and(|r| won_this_instance(bounty, r)) {
+            return SolverAction::Nothing;
+        }
+        if proof_open(bounty, now) {
+            return SolverAction::Solve {
+                closes_at: bounty.reveal_deadline,
             };
         }
-        let unpaid = unpaid_winners(bounty);
-        let refund = refundable(bounty);
-        if unpaid > 0 && refund == 0 {
-            CreatorAction::PayWinners { unpaid }
+        // What is left at the bounty's addresses belongs to an earlier instance: a proof-mode
+        // bounty takes no commit, and the record of this one was handled above.
+        let stale_submission = held.submission.is_some_and(|s| !belongs_to(bounty, s));
+        if stale_submission || held.record.is_some() {
+            SolverAction::RecoverRent
         } else {
-            CreatorAction::Close {
-                refund,
-                closes_accounts: unpaid == 0,
-            }
+            SolverAction::Nothing
         }
+    }
+
+    fn creator_action(&self, bounty: &BountyAccount, now: i64) -> CreatorAction {
+        creator_action(bounty, self.winners_final(bounty, now))
     }
 }

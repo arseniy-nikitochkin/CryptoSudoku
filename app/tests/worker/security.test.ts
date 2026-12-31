@@ -37,6 +37,16 @@ describe("content security policy", () => {
     expect(prod.get("script-src")).toEqual(["'self'", `'nonce-${nonce}'`]);
   });
 
+  it("allows no WebAssembly on a page, in production or in dev: 'wasm-unsafe-eval' is in no directive (spec 8 Proof mode)", () => {
+    for (const dev of [false, true]) {
+      const policy = contentSecurityPolicy({ nonce, connect: RPC, dev });
+      expect(policy).not.toMatch(/wasm-unsafe-eval/);
+      expect(policy).not.toMatch(/unsafe-eval/);
+    }
+    const pageHeaders = pageSecurityHeaders({ nonce, connect: RPC });
+    expect(JSON.stringify(pageHeaders)).not.toMatch(/wasm/i);
+  });
+
   it("never allows unsafe-inline or unsafe-eval for scripts, in production or in dev", () => {
     for (const dev of [false, true]) {
       const d = directives(contentSecurityPolicy({ nonce, connect: RPC, dev }));

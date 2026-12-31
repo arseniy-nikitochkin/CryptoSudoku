@@ -11,14 +11,20 @@
  * - a create per creator: another create is refused with "create-pending";
  * - a commit per account and bounty: another is refused with "commit-pending";
  * - every action of one account on one bounty, a commit included, in the
- *   order the actions were called ("Order").
+ *   order the actions were called ("Order"); a proof among them.
+ *
+ * A proof (spec 8 "Proof mode"): the SDK's `solve` with the provers of the
+ * session, after a read that the bounty is in proof mode, since `solve`
+ * commits in commit-reveal. The solution is passed to the SDK for the call
+ * only and kept nowhere.
  */
 
-import type { Address, TransactionSigner } from "@solana/kit";
+import type { Address, Signature, TransactionSigner } from "@solana/kit";
 import {
   Board,
   BountyExistsError,
   InvalidAccountError,
+  InvalidStateError,
   type ProgressReport,
   type BountyStatus as SdkStatus,
   type SudokuBountyApi,
@@ -26,7 +32,7 @@ import {
 } from "@sudoku-bounty/sdk";
 import { markMemoryHeld } from "../../lib/memoryHeld.ts";
 import { findBountyAddress, findSubmissionAddress } from "../addresses.ts";
-import { ChainError, NotWiredError } from "../errors.ts";
+import { ChainError } from "../errors.ts";
 import type { ChainEventInput, EventParams, OperationKind } from "../events.ts";
 import type {
   ActionOptions,
@@ -40,10 +46,12 @@ import type {
   CreateBountyOptions,
   CreateBountyResult,
   CreateRecorded,
+  ProveAndSubmitResult,
   RevealResult,
 } from "../gateway.ts";
 import { withLockIfFree, withQueuedLock } from "../locks.ts";
 import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "../program.ts";
+import { provingSignal } from "../proving-signal.ts";
 import { askToPersist, probeStorage } from "../solution-store.ts";
 import type { Signer } from "../types.ts";
 import { afterSend } from "./after-send.ts";
@@ -65,6 +73,8 @@ export interface ActionDeps {
   emit(event: ChainEventInput): void;
   /** The latest slot the gateway read. */
   latestSlot(): number;
+  /** The compute units a landed transaction used, read from the node; null when not known. */
+  readComputeUnits(signature: Signature, signal: AbortSignal): Promise<number | null>;
 }
 
 /** What an action's body is given. */
@@ -76,6 +86,8 @@ interface Body {
   readonly signal: AbortSignal;
   /** Names the bounty a create is making, for an outcome that becomes unknown. */
   target(bounty: Address): void;
+  /** Compute units a transaction of this action used, from its progress reports; null when none gave them. */
+  computeUnitsOf(signature: string | null): number | null;
 }
 
 /** What an action is, for its events and its errors. */
@@ -84,6 +96,8 @@ interface Described {
   readonly bounty: Address | null;
   /** The mint of a create, for naming a token program's error. */
   readonly mint?: Address;
+  /** The proof scheme of a proof, when the bounty was read. */
+  readonly scheme?: number | null;
 }
 
 interface Run<R> extends Described {
@@ -93,6 +107,13 @@ interface Run<R> extends Described {
   body(body: Body): Promise<R>;
   /** Results for `operation.finished`. */
   summary(result: R): EventParams;
+}
+
+/** Why a bounty takes no more transactions, when the SDK's check before it signs again says so. */
+function bountyOver(error: unknown): "full" | "gone" | null {
+  if (error instanceof InvalidStateError && error.reason === "bounty-full") return "full";
+  if (error instanceof InvalidAccountError && error.reason === "not-found") return "gone";
+  return null;
 }
 
 function randomId(): string {
@@ -154,6 +175,15 @@ export class DevnetActions {
     return bounty === null ? null : this.deps.reads.peek(bounty);
   }
 
+  /** The asset of a bounty's amounts, for the activity's words; `decimals` is null when not known. */
+  private async assetFacts(bounty: Address | null): Promise<EventParams> {
+    const account = this.known(bounty)?.account;
+    if (account === undefined) return {};
+    if (account.asset === 0) return { asset: "SOL", decimals: 9 };
+    const mint = await this.deps.tokens.peek(account.mint)?.catch(() => null);
+    return { asset: account.mint, decimals: mint?.decimals ?? null };
+  }
+
   private async errorContext(
     run: Described,
     signer: Address,
@@ -163,6 +193,7 @@ export class DevnetActions {
     const status = this.known(run.bounty);
     let asset: "sol" | "token" | null = null;
     let tokenProgram: Address | null = null;
+    const mode = status?.account.mode ?? null;
     if (status !== null) {
       asset = status.account.asset === 0 ? "sol" : "token";
       if (status.account.asset !== 0) {
@@ -186,6 +217,7 @@ export class DevnetActions {
       bounty: run.bounty,
       submission,
       asset,
+      mode,
       tokenProgram,
       txIdOf: (signature) => mapper?.txIdOf(signature) ?? null,
       attemptsOf: (txId) => mapper?.attemptsOf(txId) ?? 0,
@@ -210,12 +242,14 @@ export class DevnetActions {
           name: signer.label,
         },
         bounty: run.bounty,
-        scheme: null,
+        scheme: run.scheme ?? null,
         params: run.params,
       },
     });
     let mapper: ProgressMapper | null = null;
     let target = run.bounty;
+    // The unit of the amounts in the result. Kept from the start: a close forgets the bounty.
+    const assetFacts = await this.assetFacts(run.bounty);
     const finish = (
       outcome: "succeeded" | "failed" | "cancelled" | "unknown",
       error: ChainError | null,
@@ -274,6 +308,7 @@ export class DevnetActions {
               target: (bounty) => {
                 target = bounty;
               },
+              computeUnitsOf: (signature) => current.computeUnitsOf(signature),
             });
           } finally {
             const left = (this.acting.get(signer.address) ?? 1) - 1;
@@ -284,7 +319,7 @@ export class DevnetActions {
         },
         signal,
       );
-      finish("succeeded", null, run.summary(result));
+      finish("succeeded", null, { ...run.summary(result), ...assetFacts });
       return result;
     } catch (error) {
       let chainError = toChainError(error, await this.errorContext(run, signer.address, mapper));
@@ -296,6 +331,7 @@ export class DevnetActions {
         signatures: ran?.signatures ?? [],
         fate: ran?.sentFate() ?? { kind: "none" },
         phaseOver: error instanceof WrongPhaseError,
+        bountyOver: bountyOver(error),
         bounty: target,
       });
       if (shown !== chainError.detail) chainError = new ChainError(shown);
@@ -329,6 +365,7 @@ export class DevnetActions {
           : asset === 0
             ? "sol"
             : "token",
+      mode: status?.account.mode ?? null,
       tokenProgram: asset === 1 ? TOKEN_PROGRAM_ID : asset === 2 ? TOKEN_2022_PROGRAM_ID : null,
       txIdOf: (signature) => mapper.txIdOf(signature),
       attemptsOf: (txId) => mapper.attemptsOf(txId),
@@ -359,8 +396,18 @@ export class DevnetActions {
     options: CreateBountyOptions,
   ): Promise<CreateBountyResult> {
     const schedule = input.schedule;
-    if (input.mode === "proof" || "expiresIn" in schedule || "expiry" in schedule) {
-      return Promise.reject(new NotWiredError("createBounty"));
+    const proof = input.mode === "proof";
+    const scheme = input.scheme ?? 0;
+    // Proof mode takes one expiry and a scheme; commit-reveal two deadlines and no scheme (7.5).
+    if (proof !== ("expiresIn" in schedule || "expiry" in schedule) || (!proof && scheme !== 0)) {
+      return Promise.reject(
+        new ChainError({
+          kind: "client-check",
+          check: "invalid-input:schedule",
+          raw: "A proof-mode bounty takes one expiry and a scheme; a commit-reveal bounty takes two deadlines and no scheme.",
+          instruction: null,
+        }),
+      );
     }
     const prize = input.prize;
     const mint = "mint" in prize ? prize.mint : undefined;
@@ -374,6 +421,7 @@ export class DevnetActions {
         maxWinners: input.winners,
         prizePerWinner: prize.perWinner,
         asset: mint ?? "SOL",
+        ...(proof ? { mode: "proof", scheme } : {}),
       },
       locks: (creator, run) =>
         withLockIfFree(
@@ -396,9 +444,16 @@ export class DevnetActions {
         };
         const board = Board.fromCells(input.givens, input.boxSide);
         const sdkSchedule =
-          "commitFor" in schedule
-            ? { commitFor: schedule.commitFor, revealFor: schedule.revealFor }
-            : { commitDeadline: schedule.commitDeadline, revealDeadline: schedule.revealDeadline };
+          "expiresIn" in schedule
+            ? { scheme, expiresIn: schedule.expiresIn }
+            : "expiry" in schedule
+              ? { scheme, expiresAt: schedule.expiry }
+              : "commitFor" in schedule
+                ? { commitFor: schedule.commitFor, revealFor: schedule.revealFor }
+                : {
+                    commitDeadline: schedule.commitDeadline,
+                    revealDeadline: schedule.revealDeadline,
+                  };
         const kept = session.creates.get(creator);
         let id: bigint;
         let bounty: Address;
@@ -685,10 +740,82 @@ export class DevnetActions {
         this.deps.reads.noteLanded(bounty, result.slot);
         return {
           ...this.base(operationId, result.signatures, result.slot),
+          closed: result.closed,
           rentReturned: result.rentReturned,
         };
       },
-      summary: (r) => ({ rentReturned: r.rentReturned }),
+      summary: (r) => ({ closed: r.closed, rentReturned: r.rentReturned }),
+    });
+  }
+
+  // ---------------------------------------------------------------- proof mode
+
+  proveAndSubmit(
+    input: { readonly bounty: Address; readonly solution: Uint8Array },
+    options: ActionOptions,
+  ): Promise<ProveAndSubmitResult> {
+    const { bounty } = input;
+    const known = this.known(bounty);
+    const proving = provingSignal(options.signal);
+    return this.run<ProveAndSubmitResult>({
+      kind: "prove-and-submit",
+      options: { ...options, signal: proving.signal },
+      bounty,
+      scheme: known?.account.mode === 1 ? known.account.scheme : null,
+      params: {},
+      locks: this.ordered(bounty),
+      body: async ({ operationId, sdk, onProgress, signal, computeUnitsOf }) => {
+        // `solve` commits in commit-reveal: the mode is read first.
+        // A bounty that is gone goes on to `solve`, which can still find this wallet's win (7.5).
+        const status = await this.deps.session.reader
+          .getStatus(bounty, { signal })
+          .catch((error: unknown) => {
+            if (error instanceof InvalidAccountError && error.reason === "not-found") return null;
+            throw error;
+          });
+        if (status !== null && status.mode !== "proof") {
+          throw new ChainError({ kind: "unsupported-mode", bounty, mode: status.account.mode });
+        }
+        signal.throwIfAborted();
+        const result = await sdk().solve(
+          { bounty, solution: input.solution },
+          {
+            onProgress: (report) => {
+              if (report.type === "proved") proving.proved();
+              onProgress(report);
+            },
+            signal,
+          },
+        );
+        if (result.mode !== "proof") throw new Error("unreachable: solve committed");
+        if (result.slot !== null) this.deps.reads.noteLanded(bounty, result.slot);
+        let computeUnits = computeUnitsOf(result.signature);
+        if (computeUnits === null && result.signature !== null) {
+          // The node's status answers carry no compute: the transaction is read (spec 8).
+          computeUnits = await this.deps
+            .readComputeUnits(result.signature, signal)
+            .catch(() => null);
+        }
+        return {
+          ...this.base(operationId, result.signatures, result.slot),
+          scheme: result.scheme,
+          proofBytes: result.proofBytes,
+          provingMs: result.provingMs,
+          prize: result.prize,
+          transactions: result.signature === null ? 0 : 1,
+          computeUnits,
+          alreadyWon: result.alreadyWon,
+          stub: false,
+        };
+      },
+      summary: (r) => ({
+        scheme: r.scheme,
+        prize: r.prize,
+        alreadyWon: r.alreadyWon,
+        provingMs: Math.round(r.provingMs),
+        proofBytes: r.proofBytes,
+        computeUnits: r.computeUnits,
+      }),
     });
   }
 }

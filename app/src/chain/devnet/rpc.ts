@@ -2,7 +2,9 @@
  * The app's own reads on devnet (spec 8 "What runs where"), from the
  * configured RPC endpoint through Solana Kit's RPC client: the Clock sysvar,
  * an address's SOL balance, the endpoint's genesis hash and the rent-exempt
- * minimum. `DevnetPreviewRpc` carries those methods and no other. Program
+ * minimum. `DevnetPreviewRpc` carries those methods and no other. Besides
+ * them, the compute a landed proof transaction used is read with
+ * `getTransaction` (spec 8 "Proof mode", `readComputeUnits`). Program
  * accounts are read, and transactions sent, only by the SDK, over the
  * transport made from `getSdkRpc` (`session.ts`).
  *
@@ -24,11 +26,13 @@ import {
   type GetBalanceApi,
   type GetGenesisHashApi,
   type GetMinimumBalanceForRentExemptionApi,
+  type GetTransactionApi,
   getI64Decoder,
   getStructDecoder,
   getU64Decoder,
   isSolanaError,
   type Rpc,
+  type Signature,
   SOLANA_ERROR__RPC__TRANSPORT_HTTP_ERROR,
   type SolanaRpcApi,
 } from "@solana/kit";
@@ -55,6 +59,26 @@ export function getPreviewRpc(): DevnetPreviewRpc {
 /** The same client, for the SDK's RPC transport: one connection to the one endpoint. */
 export function getSdkRpc(): Rpc<SolanaRpcApi> {
   return endpointRpc();
+}
+
+/**
+ * The compute units a landed transaction used, from `getTransaction` at
+ * confirmed commitment; null when the node does not have it (yet).
+ */
+export async function readComputeUnits(
+  rpc: Rpc<GetTransactionApi>,
+  signature: Signature,
+  signal: AbortSignal,
+): Promise<number | null> {
+  const tx = await rpc
+    .getTransaction(signature, {
+      commitment: "confirmed",
+      encoding: "json",
+      maxSupportedTransactionVersion: 0,
+    })
+    .send({ abortSignal: signal });
+  const units = tx?.meta?.computeUnitsConsumed;
+  return units === undefined ? null : Number(units);
 }
 
 /** The Clock sysvar's address. */

@@ -135,6 +135,14 @@ export const PROGRAM_ERROR_NAMES: Readonly<Record<number, string>> = {
   6029: "DuplicateAccounts",
   6030: "MintMismatch",
   6031: "InvalidVault",
+  6032: "UnsupportedScheme",
+  6033: "BountyExpired",
+  6034: "BountyFull",
+  6035: "AlreadyWon",
+  6036: "InvalidProofLength",
+  6037: "InvalidProofPoint",
+  6038: "InvalidProof",
+  6039: "InvalidVerifyingKey",
 };
 
 /** The program error name for a custom code, or null when the code is not the program's. */
@@ -147,6 +155,7 @@ export type ErrorKind =
   | "invalid-input"
   | "invalid-board"
   | "invalid-schedule"
+  | "unsupported-scheme"
   | "unsupported-mint"
   | "token-account"
   | "wallet-required"
@@ -163,6 +172,8 @@ export type ErrorKind =
   | "solution-not-found"
   | "solution-mismatch"
   | "invalid-state"
+  | "prover-required"
+  | "prover"
   | "transaction-failed"
   | "outcome-unknown"
   | "aborted"
@@ -219,6 +230,28 @@ export class InvalidBoardError extends SudokuBountyError {
 export class InvalidScheduleError extends SudokuBountyError {
   constructor(message: string) {
     super("invalid-schedule", message);
+  }
+}
+
+/**
+ * A proof-mode schedule names a scheme that is not in the SDK's table, or not for the board size
+ * (spec 7.5 "Creating"). Nothing was sent.
+ */
+export class UnsupportedSchemeError extends SudokuBountyError {
+  readonly scheme: number;
+  readonly boxSide: number;
+  /** `unknown`: not in the table. `board-size`: in the table, without this board size. */
+  readonly reason: "unknown" | "board-size";
+  constructor(scheme: number, boxSide: number, reason: UnsupportedSchemeError["reason"]) {
+    super(
+      "unsupported-scheme",
+      reason === "unknown"
+        ? `Scheme ${String(scheme)} is not a proof scheme this SDK knows.`
+        : `Scheme ${scheme} has no key for a board of box side ${boxSide}.`,
+    );
+    this.scheme = scheme;
+    this.boxSide = boxSide;
+    this.reason = reason;
   }
 }
 
@@ -307,7 +340,11 @@ export class SigningFailedError extends SudokuBountyError {
   }
 }
 
-/** An account is missing or is not what the program writes (spec 5.3 "Existence", "Mode"). Nothing was sent. */
+/**
+ * An account is missing or is not what the program writes (spec 5.3 "Existence", "Mode"), or a
+ * bounty is of the other mode than the action (`unsupported-mode`, spec 7.2 "Mode-aware").
+ * Nothing was sent.
+ */
 export class InvalidAccountError extends SudokuBountyError {
   readonly address: Address;
   readonly reason:
@@ -371,7 +408,7 @@ export class BountyExistsError extends SudokuBountyError {
 
 /** The chain's clock says the action is not allowed now (spec 5.4). Nothing was sent. */
 export class WrongPhaseError extends SudokuBountyError {
-  readonly action: "create" | "commit" | "reveal" | "claim" | "close" | "recover";
+  readonly action: "create" | "commit" | "reveal" | "claim" | "close" | "recover" | "solve";
   /** The program error this would raise, by name. */
   readonly programError: string;
   /** Unix time when the action opens, when it is not open yet. */
@@ -464,13 +501,47 @@ export class InvalidStateError extends SudokuBountyError {
     | "cannot-win"
     | "not-a-winner"
     | "not-creator"
-    | "not-recoverable";
+    | "not-recoverable"
+    | "bounty-full"
+    | "already-won";
   /** The program error this would raise, by name, when there is one. */
   readonly programError: string | null;
   constructor(reason: InvalidStateError["reason"], message: string, programError: string | null) {
     super("invalid-state", message);
     this.reason = reason;
     this.programError = programError;
+  }
+}
+
+/**
+ * No prover registered with the client proves for the bounty's scheme and board size (spec 7.5
+ * "solve"). Nothing was proved or sent.
+ */
+export class ProverRequiredError extends SudokuBountyError {
+  readonly scheme: number;
+  readonly boxSide: number;
+  constructor(scheme: number, boxSide: number) {
+    super(
+      "prover-required",
+      `No prover for scheme ${scheme} and box side ${boxSide} is registered with this client: pass one in sudokuBounty({ provers }).`,
+    );
+    this.scheme = scheme;
+    this.boxSide = boxSide;
+  }
+}
+
+/**
+ * The prover failed: a module or key that did not load, a key whose hash is not the one the
+ * prover carries, or a failure while proving. The prover's own error is the `cause`. Nothing was
+ * sent for this proof.
+ */
+export class ProverError extends SudokuBountyError {
+  readonly scheme: number;
+  readonly boxSide: number;
+  constructor(scheme: number, boxSide: number, message: string, options?: { cause?: unknown }) {
+    super("prover", message, options);
+    this.scheme = scheme;
+    this.boxSide = boxSide;
   }
 }
 

@@ -79,7 +79,7 @@ export async function putBounty(
     claimed: options.claimed ?? 0,
     refunded: options.refunded ? 1 : 0,
     mode: 0,
-    schemes: 0,
+    scheme: 0,
     creator: options.creator,
     mint: options.mint ?? ZERO_ADDRESS,
     vault: options.vault ?? ZERO_ADDRESS,

@@ -7,7 +7,7 @@ use solana_program_error::ProgramError;
 use sudoku_bounty_client::errors::SudokuBountyError as E;
 
 /// The table of spec 5.7, code by code.
-const TABLE: [(u32, E); 32] = [
+const TABLE: [(u32, E); 40] = [
     (6000, E::UnsupportedVersion),
     (6001, E::UnsupportedMode),
     (6002, E::InvalidBoard),
@@ -40,6 +40,14 @@ const TABLE: [(u32, E); 32] = [
     (6029, E::DuplicateAccounts),
     (6030, E::MintMismatch),
     (6031, E::InvalidVault),
+    (6032, E::UnsupportedScheme),
+    (6033, E::BountyExpired),
+    (6034, E::BountyFull),
+    (6035, E::AlreadyWon),
+    (6036, E::InvalidProofLength),
+    (6037, E::InvalidProofPoint),
+    (6038, E::InvalidProof),
+    (6039, E::InvalidVerifyingKey),
 ];
 
 /// An exhaustive match without a wildcard: a variant added to the enum stops
@@ -78,6 +86,14 @@ fn name(e: &E) -> &'static str {
         E::DuplicateAccounts => "DuplicateAccounts",
         E::MintMismatch => "MintMismatch",
         E::InvalidVault => "InvalidVault",
+        E::UnsupportedScheme => "UnsupportedScheme",
+        E::BountyExpired => "BountyExpired",
+        E::BountyFull => "BountyFull",
+        E::AlreadyWon => "AlreadyWon",
+        E::InvalidProofLength => "InvalidProofLength",
+        E::InvalidProofPoint => "InvalidProofPoint",
+        E::InvalidProof => "InvalidProof",
+        E::InvalidVerifyingKey => "InvalidVerifyingKey",
     }
 }
 
@@ -93,10 +109,10 @@ fn the_table_lists_every_variant_once() {
     let mut names: Vec<&str> = TABLE.iter().map(|(_, e)| name(e)).collect();
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 32);
-    // Codes are 6000..=6031, each once.
+    assert_eq!(names.len(), 40);
+    // Codes are 6000..=6039, each once.
     let codes: Vec<u32> = TABLE.iter().map(|(c, _)| *c).collect();
-    assert_eq!(codes, (6000..6032).collect::<Vec<u32>>());
+    assert_eq!(codes, (6000..6040).collect::<Vec<u32>>());
 }
 
 #[test]
@@ -105,7 +121,7 @@ fn a_number_converts_back_to_its_variant_and_nothing_else_converts() {
         assert_eq!(E::from_u32(*code).as_ref(), Some(e), "{code}");
         assert_eq!(E::from_u64(u64::from(*code)).as_ref(), Some(e));
     }
-    for code in [0, 1, 5999, 6032, 6033, 7000, u32::MAX] {
+    for code in [0, 1, 5999, 6040, 6041, 7000, u32::MAX] {
         assert_eq!(E::from_u32(code), None, "{code}");
     }
 }
@@ -123,5 +139,23 @@ fn every_error_has_its_own_message() {
     assert!(messages.iter().all(|m| !m.is_empty()));
     messages.sort();
     messages.dedup();
-    assert_eq!(messages.len(), 32);
+    assert_eq!(messages.len(), 40);
+}
+
+#[test]
+fn the_proof_mode_errors_carry_their_names() {
+    let expected = [
+        (6032, "UnsupportedScheme"),
+        (6033, "BountyExpired"),
+        (6034, "BountyFull"),
+        (6035, "AlreadyWon"),
+        (6036, "InvalidProofLength"),
+        (6037, "InvalidProofPoint"),
+        (6038, "InvalidProof"),
+        (6039, "InvalidVerifyingKey"),
+    ];
+    for (code, n) in expected {
+        let e = E::from_u32(code).expect("known code");
+        assert_eq!(name(&e), n);
+    }
 }

@@ -24,7 +24,7 @@ vi.setConfig({ testTimeout: 30_000 });
 
 const SYSTEMS = [
   ["groth16-arkworks", "groth16", "Groth16"],
-  ["plonk-circom", "plonk", "PLONK"],
+  ["plonk-gnark", "plonk", "PLONK"],
   ["stark-plonky3", "stark", "STARK"],
 ] as const;
 
@@ -74,7 +74,7 @@ describe("the proof operation's entry in the view of on-chain activity", () => {
     const root = createRootRoute({
       component: () => (
         <>
-          <ProofPipeline op={op("plonk-circom")} />
+          <ProofPipeline op={op("plonk-gnark")} />
           <Outlet />
         </>
       ),

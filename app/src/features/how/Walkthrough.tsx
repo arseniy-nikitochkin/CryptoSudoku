@@ -6,7 +6,7 @@
  */
 
 import { Suspense, useEffect, useState, useSyncExternalStore } from "react";
-import { type ModeName, maskOf, SCHEMES, schemeById } from "../../chain/index.ts";
+import { type ModeName, schemeById, schemeByKey } from "../../chain/index.ts";
 import { cn } from "../../lib/cn.ts";
 import { formatSol } from "../../lib/format.ts";
 import { usePreloadOnIdle } from "../../lib/preload.ts";
@@ -35,6 +35,7 @@ import type { LiveBoard } from "../hood/model.ts";
 import { hasHoodTrack } from "../hood/registry.ts";
 import { TheatreSkeleton } from "../hood/TheatreSkeleton.tsx";
 import { ModeSwitch } from "../proof/ModeSwitch.tsx";
+import { canSolveHere, offeredSchemes } from "../proof/offered.ts";
 import { ProveWithMenu } from "../proof/ProveWithMenu.tsx";
 import { SchemePicker } from "../proof/SchemePicker.tsx";
 import {
@@ -346,7 +347,7 @@ function Stage({
             <h2 className="font-medium text-ink text-lg">{step.title}</h2>
             {proof ? (
               <Badge appearance="outline" className="h-5 px-2 text-2xs">
-                Preview · provisional
+                Simulation · stub prover
               </Badge>
             ) : null}
             <StatusBadge status={run.status} />
@@ -359,9 +360,11 @@ function Stage({
       {proof && step.id === "create" ? (
         run.status === "todo" ? (
           <SchemePicker
+            schemes={offeredSchemes("simulation")}
             value={state.accepted[0] ?? null}
             onChange={(id) => controller.setAccepted([id])}
             boxSide={2}
+            canProve={(id) => canSolveHere("simulation", id, 2)}
           />
         ) : (
           <AcceptedLine ids={state.accepted} />
@@ -369,12 +372,7 @@ function Stage({
       ) : null}
 
       {proof && step.id === "prove" && run.status === "todo" ? (
-        <ProveWithMenu
-          accepted={maskOf(state.accepted)}
-          value={state.scheme}
-          onChange={(id) => controller.setScheme(id)}
-          boxSide={2}
-        />
+        <ProveWithMenu scheme={state.scheme} boxSide={2} network="simulation" />
       ) : null}
 
       {step.id === "reveal" && state.bounty && run.status !== "todo" ? (
@@ -475,7 +473,7 @@ function Stage({
       !state.busy &&
       !state.autoplay &&
       (run.status === "done" || run.status === "failed") ? (
-        <NextBar controller={controller} state={state} step={nextStep} />
+        <NextBar controller={controller} step={nextStep} />
       ) : null}
 
       {over && !state.busy && index === state.steps.length - 1 && run.status !== "todo" ? (
@@ -487,33 +485,14 @@ function Stage({
   );
 }
 
-/**
- * What comes next, at the end of a finished step. A step with choices to make
- * first (the scheme the bounty accepts, the scheme to prove with) is opened; any other runs.
- */
-function NextBar({
-  controller,
-  state,
-  step,
-}: {
-  controller: Controller;
-  state: WalkState;
-  step: WalkStep;
-}) {
-  const index = state.steps.findIndex((s) => s.id === step.id);
-  const choose = state.mode === "proof" && step.id === "prove";
+/** What comes next, at the end of a finished step: it runs. */
+function NextBar({ controller, step }: { controller: Controller; step: WalkStep }) {
   return (
     <div className="flex flex-wrap items-center gap-3 border-line border-t pt-5 animate-enter">
       <span className="eyebrow">Next</span>
-      {choose ? (
-        <Button variant="primary" onClick={() => controller.select(index)}>
-          Choose a scheme to prove with
-        </Button>
-      ) : (
-        <Button variant="primary" onClick={() => void controller.runNext()}>
-          {step.action}
-        </Button>
-      )}
+      <Button variant="primary" onClick={() => void controller.runNext()}>
+        {step.action}
+      </Button>
       <span className="text-ink-muted text-xs">{step.title}</span>
     </div>
   );
@@ -547,7 +526,7 @@ function StatusBadge({ status }: { status: StepRun["status"] }) {
 function AcceptedLine({ ids }: { ids: readonly number[] }) {
   return (
     <p className="flex flex-wrap items-center gap-2 text-ink-muted text-sm">
-      Accepts
+      Scheme
       {ids.map((id) => {
         const scheme = schemeById(id);
         return scheme ? (
@@ -621,7 +600,7 @@ function OperationLive({
 function Summary({ controller, state }: { controller: Controller; state: WalkState }) {
   const proof = state.mode === "proof";
   const used = schemeById(state.scheme);
-  const others = SCHEMES.filter((s) => s.id === 0 || s.id === 5).filter(
+  const others = [schemeByKey("groth16-arkworks"), schemeByKey("stark-plonky3")].filter(
     (s) => !proof || s.id !== state.scheme,
   );
   return (

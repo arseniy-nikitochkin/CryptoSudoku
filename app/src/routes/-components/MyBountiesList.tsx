@@ -56,7 +56,7 @@ function Row({ view }: { view: BountyView }) {
         </span>
       </Link>
       <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <PhaseBadge phase={status.phase} />
+        <PhaseBadge phase={status.phase} proof={status.schedule.kind === "proof"} />
         <PreviewMark view={view} />
         <span className="tabular font-mono text-ink-muted text-xs">
           {proof ? "" : `${status.commits} commit${status.commits === 1 ? "" : "s"} · `}

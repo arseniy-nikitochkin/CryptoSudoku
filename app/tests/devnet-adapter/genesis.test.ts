@@ -100,16 +100,21 @@ describe.each(["other-cluster", "unreadable"] as const)("the endpoint is %s", (w
     else expect(detail.reason).toBe("unreachable");
   });
 
-  it("proveAndSubmit is not wired and sends nothing either", async () => {
+  it("proveAndSubmit reads and signs nothing either: it says why, as a network error (spec 8 'Genesis hash')", async () => {
     const a = await arrange(which);
     const error = await rejection(
       a.fresh.proveAndSubmit(
-        { bounty: a.created.bounty, solution: SOLUTION, scheme: 1 },
+        { bounty: a.created.bounty, solution: SOLUTION },
         { signer: a.solver.signer },
       ),
     );
-    expect((error as ChainError).detail.kind).toBe("not-wired");
+    const detail = (error as ChainError).detail;
+    expect(detail.kind).toBe("network");
+    if (detail.kind !== "network") throw new Error("expected a network error");
+    if (which === "other-cluster") expect(detail.raw).toContain(OTHER_GENESIS);
+    else expect(detail.reason).toBe("unreachable");
     expect(a.w.net.total()).toBe(0);
+    expect(a.w.appReads.clock).toBe(0);
   });
 
   it("listAssets does not read the program", async () => {

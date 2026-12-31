@@ -16,7 +16,9 @@
  * - after an answer that limits the request rate, no read starts before the
  *   time it names, or for 10 seconds; a read that cannot start fails, so a
  *   screen keeps what it shows and says that it is not up to date.
- * Winners' solvers are read only for one bounty's page.
+ * Winners' solvers are read only for one bounty's page: the unpaid winners'
+ * Submissions in commit-reveal, the winner records in proof mode (spec 8
+ * "Where the data comes from").
  *
  * Slots: once an action of this gateway landed on a bounty at a slot, every
  * later read of that bounty, of its solvers and of the lists is answered at or
@@ -107,6 +109,8 @@ export class DevnetReads {
   private readonly statusRuns = new Runs<SdkStatus | null>();
   private readonly winners = new Map<string, Kept<UnpaidWinner[]>>();
   private readonly winnerRuns = new Runs<UnpaidWinner[]>();
+  private readonly recordWinners = new Map<string, Kept<Address[]>>();
+  private readonly recordRuns = new Runs<Address[]>();
   private readonly solverReads: SolverReads;
   /** The deadlines last seen crossed, by bounty, deadline and the clock of the read: each invalidates once. */
   private crossings = new Set<string>();
@@ -166,6 +170,7 @@ export class DevnetReads {
       const read = s.clock.now;
       const { commitDeadline, revealOpens, revealDeadline } = s.deadlines;
       for (const at of [commitDeadline, revealOpens, revealDeadline]) {
+        if (at === null) continue;
         if (read < at && at <= clock.unixTimestamp) crossed.add(`${s.bounty}/${at}/${read}`);
       }
     };
@@ -367,7 +372,7 @@ export class DevnetReads {
   }
 
   private async unpaidWinners(status: SdkStatus): Promise<UnpaidWinner[]> {
-    if (status.unpaidWinners === 0) return [];
+    if (status.mode === "proof" || status.unpaidWinners === 0) return [];
     const bounty = status.bounty;
     const kept = this.winners.get(bounty);
     if (usable(kept, this.epoch, this.floorOf(bounty))) return kept.value;
@@ -393,10 +398,34 @@ export class DevnetReads {
     });
   }
 
+  /** The wallets of a proof-mode bounty's winner records of this instance, read for its page. */
+  private async proofWinners(status: SdkStatus): Promise<Address[] | null> {
+    if (status.mode !== "proof") return null;
+    if (status.winnersLen === 0) return [];
+    const bounty = status.bounty;
+    const kept = this.recordWinners.get(bounty);
+    if (usable(kept, this.epoch, this.floorOf(bounty)) && kept.value.length === status.winnersLen)
+      return kept.value;
+    return this.recordRuns.run(bounty, this.epoch, async () => {
+      const epoch = this.epoch;
+      const at = Date.now();
+      const floor = later(this.floorOf(bounty), this.recordWinners.get(bounty)?.slot ?? 0n);
+      this.assertNotBlocked();
+      try {
+        const listed = await this.deps.session.readerAt(floor).listWinnerRecords({ bounty });
+        const value = listed.map((l) => l.record.solver);
+        return keep(this.recordWinners, bounty, { at, epoch, slot: floor, value }).value;
+      } catch (error) {
+        throw this.deps.mapError(error, bounty, null);
+      }
+    });
+  }
+
   private async view(
     status: SdkStatus,
     listing: Listing,
     unpaid: readonly UnpaidWinner[] | null,
+    records: readonly Address[] | null = null,
   ): Promise<BountyView> {
     const [asset, base] = await Promise.all([this.assetOf(status), this.deps.clock()]);
     const at = listing.byAddress.get(status.bounty) === status ? listing.at : Date.now();
@@ -406,7 +435,7 @@ export class DevnetReads {
       statusClock(status, base, at),
       sameBoardInCommit(status.account, listing.statuses),
     );
-    return toBountyView(shown, status.account, winnerEntries(status, unpaid));
+    return toBountyView(shown, status.account, winnerEntries(status, unpaid, records));
   }
 
   // ---------------------------------------------------------------- what the gateway offers
@@ -416,12 +445,15 @@ export class DevnetReads {
     const listing = await this.getListing();
     const status = await this.status(bounty);
     if (status === null) return null;
-    return this.view(status, listing, await this.unpaidWinners(status));
+    const [unpaid, records] = await Promise.all([
+      this.unpaidWinners(status),
+      this.proofWinners(status),
+    ]);
+    return this.view(status, listing, unpaid, records);
   }
 
   async listBounties(filter: BountyFilter = {}): Promise<readonly BountyView[]> {
     await this.deps.gate();
-    if (filter.mode !== undefined && filter.mode !== 0) return [];
     const listing = await this.getListing();
     let statuses: readonly SdkStatus[] = listing.statuses.map((s) => this.newest(s, listing.slot));
     if (filter.solver !== undefined) {
@@ -442,6 +474,7 @@ export class DevnetReads {
     const phases = filter.phase === undefined ? null : ([] as string[]).concat(filter.phase);
     const wanted = statuses.filter((s) => {
       const a = s.account;
+      if (filter.mode !== undefined && a.mode !== filter.mode) return false;
       if (filter.creator !== undefined && a.creator !== filter.creator) return false;
       if (filter.boxSide !== undefined && a.boxSide !== filter.boxSide) return false;
       if (

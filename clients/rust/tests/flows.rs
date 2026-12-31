@@ -27,7 +27,7 @@ struct Opts {
     box_side: u8,
     max_winners: u8,
     mode: u8,
-    schemes: u16,
+    scheme: u16,
     prize: u64,
     commit_deadline: i64,
     reveal_deadline: i64,
@@ -41,7 +41,7 @@ impl Default for Opts {
             box_side: BOX,
             max_winners: 2,
             mode: 0,
-            schemes: 0,
+            scheme: 0,
             prize: PRIZE,
             commit_deadline: COMMIT_DEADLINE,
             reveal_deadline: REVEAL_DEADLINE,
@@ -63,7 +63,7 @@ fn create_sol(creator: &Address, o: &Opts) -> (Instruction, Address) {
         .box_side(o.box_side)
         .max_winners(o.max_winners)
         .mode(o.mode)
-        .schemes(o.schemes)
+        .scheme(o.scheme)
         .prize_per_winner(o.prize)
         .commit_deadline(o.commit_deadline)
         .reveal_deadline(o.reveal_deadline)
@@ -141,7 +141,7 @@ fn fresh_bounty(creator: &Address, o: &Opts, asset: u8, mint: Address, vault: Ad
         claimed: 0,
         refunded: 0,
         mode: 0,
-        schemes: 0,
+        scheme: 0,
         creator: *creator,
         mint,
         vault,
@@ -376,7 +376,24 @@ fn sol_a_committed_submission_is_closed_while_the_bounty_is_open() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn create_bounty_sol_mode_other_than_zero_is_unsupported_mode() {
+fn create_bounty_sol_mode_other_than_zero_or_one_is_unsupported_mode() {
+    let mut env = Env::new();
+    let creator = env.wallet(10 * SOL);
+    let (ix, bounty) = create_sol(
+        &creator.pubkey(),
+        &Opts {
+            mode: 2,
+            ..Opts::default()
+        },
+    );
+    env.send_err(&[ix], &[&creator], E::UnsupportedMode);
+    assert!(!env.exists(&bounty));
+}
+
+// Spec 5.3 and 15.10: mode 1 with scheme 0 is a scheme error, not a mode error
+// (the default build has no key for any scheme).
+#[test]
+fn create_bounty_sol_mode_one_without_a_scheme_is_unsupported_scheme() {
     let mut env = Env::new();
     let creator = env.wallet(10 * SOL);
     let (ix, bounty) = create_sol(
@@ -386,7 +403,7 @@ fn create_bounty_sol_mode_other_than_zero_is_unsupported_mode() {
             ..Opts::default()
         },
     );
-    env.send_err(&[ix], &[&creator], E::UnsupportedMode);
+    env.send_err(&[ix], &[&creator], E::UnsupportedScheme);
     assert!(!env.exists(&bounty));
 }
 
@@ -400,7 +417,7 @@ fn create_bounty_sol_other_creation_errors_carry_their_own_names() {
     let cases = [
         (
             Opts {
-                schemes: 1,
+                scheme: 1,
                 ..Opts::default()
             },
             E::UnsupportedMode,
@@ -622,7 +639,7 @@ impl TokenWorld {
             .box_side(self.o.box_side)
             .max_winners(self.o.max_winners)
             .mode(self.o.mode)
-            .schemes(self.o.schemes)
+            .scheme(self.o.scheme)
             .prize_per_winner(self.o.prize)
             .commit_deadline(self.o.commit_deadline)
             .reveal_deadline(self.o.reveal_deadline)

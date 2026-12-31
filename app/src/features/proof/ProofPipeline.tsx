@@ -21,9 +21,9 @@ import {
 import { secondsText, stepText } from "../activity/narrator.ts";
 import { StageDots } from "../activity/StageTrack.tsx";
 import { LabLink } from "../hood/LabLink.tsx";
-import { verifyStepTopic } from "./figures.ts";
+import { msText, verifyStepTopic } from "./figures.ts";
 
-/** The prover's local stages, in order (spec 8: placeholders of a stub). */
+/** The stub prover's local stages, in order (spec 8: placeholders of a stub). */
 const LOCAL = ["load-prover", "compute-witness", "prove", "serialise"] as const;
 
 /** Props of {@link ProofPipeline}. */
@@ -33,13 +33,14 @@ export type ProofPipelineProps = {
 };
 
 /**
- * The proof-mode preview of one "prove and submit": the stub prover's local
- * stages with their progress, then how the proof reaches the program. Inline,
- * it is one transaction. Chunked, it is a grid of chunk cells lighting up
- * through queued, sending, written and confirmed, four in flight, then the
- * verification steps with their compute units, then the final submission.
- * Everything here is marked as a preview: a stub prover, placeholder timings,
- * a provisional design (spec 8, 15).
+ * The compact view of one "prove and submit": the prover's local stages,
+ * then how the proof reaches the program. On the simulation the prover is a
+ * stub with placeholder timings, and so marked; on devnet a real prover
+ * reports only its start and its end (7.5). Inline, the proof is one
+ * transaction. Chunked (the simulation's STARK preview), it is a grid of
+ * chunk cells lighting up through queued, sending, written and confirmed,
+ * four in flight, then the verification steps with their compute units, then
+ * the final submission.
  */
 export function ProofPipeline({ op, className }: ProofPipelineProps) {
   const proof = op.proof;
@@ -54,7 +55,7 @@ export function ProofPipeline({ op, className }: ProofPipelineProps) {
   const openTx = txs.find((t) => t.label === "open-proof-buffer");
   return (
     <section
-      aria-label="Proof pipeline, preview"
+      aria-label={op.simulated ? "Proof pipeline, stub prover" : "Proof pipeline"}
       data-scheme={scheme?.key ?? "unknown"}
       className={cn(
         "@container/proof flex flex-col gap-5 rounded-lg border border-line border-dashed bg-surface p-4",
@@ -71,31 +72,48 @@ export function ProofPipeline({ op, className }: ProofPipelineProps) {
           <span className="truncate font-medium text-ink text-sm">{scheme?.label ?? "Proof"}</span>
         </span>
         <span className="flex items-center gap-1.5">
-          <Badge appearance="outline" className="h-5 px-2 text-2xs">
-            Preview
-          </Badge>
-          <Badge appearance="outline" className="h-5 px-2 text-2xs">
-            Stub prover
-          </Badge>
+          {op.simulated ? (
+            <>
+              {scheme?.built === false ? (
+                <Badge appearance="outline" className="h-5 px-2 text-2xs">
+                  Preview
+                </Badge>
+              ) : null}
+              <Badge appearance="outline" className="h-5 px-2 text-2xs">
+                Stub prover
+              </Badge>
+            </>
+          ) : (
+            <Badge appearance="outline" className="h-5 px-2 text-2xs">
+              Real proof
+            </Badge>
+          )}
         </span>
       </header>
       <p className="text-ink-muted text-xs">
-        No prover or verifier exists yet. The stub checks the solution, waits through placeholder
-        times and writes random bytes; the delivery below illustrates a provisional design (spec 8,
-        15.2).
+        {op.simulated
+          ? `On the simulation a stub stands in for the prover and the verifier: it checks the solution, waits through placeholder times and writes random bytes.${scheme?.built === false ? " This scheme is a preview: it is not built, and its delivery below illustrates the design of spec 15.2." : ""}`
+          : "The proof is made in this browser and checked by the program. The prover reports only when it starts and when it ends."}
       </p>
 
-      <ol aria-label="Prover stages" className="grid grid-cols-2 gap-3 @[28rem]/proof:grid-cols-4">
-        {LOCAL.map((kind, i) => (
-          <LocalStep
-            key={kind}
-            index={i}
-            label={stepText(kind)}
-            step={steps[kind] ?? null}
-            scheme={scheme}
-          />
-        ))}
-      </ol>
+      {op.simulated ? (
+        <ol
+          aria-label="Prover stages"
+          className="grid grid-cols-2 gap-3 @[28rem]/proof:grid-cols-4"
+        >
+          {LOCAL.map((kind, i) => (
+            <LocalStep
+              key={kind}
+              index={i}
+              label={stepText(kind)}
+              step={steps[kind] ?? null}
+              scheme={scheme}
+            />
+          ))}
+        </ol>
+      ) : (
+        <RealProver step={steps.prove ?? null} system={scheme?.system ?? null} />
+      )}
 
       {proof.generated ? (
         <p className="flex flex-wrap items-baseline gap-x-2 text-sm animate-enter">
@@ -103,9 +121,11 @@ export function ProofPipeline({ op, className }: ProofPipelineProps) {
             {formatInteger(proof.generated.bytes)} B
           </span>
           <span className="text-ink-muted">
-            {proof.generated.delivery === "inline"
-              ? "of stub bytes: it fits one transaction next to the accounts."
-              : `of stub bytes: over the 1,232-byte limit, so ${proof.generated.chunks} chunks.`}
+            {!proof.generated.stub
+              ? `of proof${proof.generated.provingMs !== null ? `, made in ${msText(proof.generated.provingMs)}` : ""}: it fits one transaction next to the accounts.`
+              : proof.generated.delivery === "inline"
+                ? "of stub bytes: it fits one transaction next to the accounts."
+                : `of stub bytes: over the 1,232-byte limit, so ${proof.generated.chunks} chunks.`}
           </span>
         </p>
       ) : null}
@@ -181,6 +201,43 @@ function LocalStep({
         tone={failed ? "danger" : (scheme?.system ?? "accent")}
       />
     </li>
+  );
+}
+
+/** A real prover's one stage: running until the proof is there; the time measured for the board size beside it. */
+function RealProver({
+  step,
+  system,
+}: {
+  step: StepView | null;
+  system: SchemeInfo["system"] | null;
+}) {
+  const failed = step?.finished?.ok === false;
+  const done = step?.finished?.ok === true;
+  const measured = typeof step?.detail.measuredMs === "number" ? step.detail.measuredMs : null;
+  return (
+    <div
+      data-step="prove"
+      data-state={failed ? "failed" : done ? "done" : step ? "running" : "waiting"}
+      className="flex flex-col gap-1.5"
+    >
+      <span className="flex items-baseline justify-between gap-2">
+        <span className={cn("text-xs", failed ? "font-medium text-danger" : "text-ink")}>
+          Prove, in this browser
+        </span>
+        <span className="tabular font-mono text-[0.625rem] text-ink-faint">
+          {measured !== null ? `measured ${msText(measured)}` : ""}
+        </span>
+      </span>
+      <Meter
+        value={failed || done ? 1 : 0}
+        max={1}
+        role="progressbar"
+        label="Prove, in this browser"
+        valueText={failed ? "failed" : done ? "done" : step ? "running" : "not started"}
+        tone={failed ? "danger" : (system ?? "accent")}
+      />
+    </div>
   );
 }
 

@@ -297,24 +297,26 @@ export async function proofRun(
     const made = await gw.createBounty(
       createInput(p, {
         mode: "proof",
-        schemes: [scheme.id],
+        scheme: scheme.id,
         winners: 2,
         schedule: { expiresIn: 3_600 },
       }),
       { signer: creator },
     );
     if (options.again) {
-      await gw.proveAndSubmit(
-        { bounty: made.bounty, solution: p.solution, scheme: scheme.id },
-        { signer: solver },
-      );
+      await gw.proveAndSubmit({ bounty: made.bounty, solution: p.solution }, { signer: solver });
     }
     if (options.expire) await gw.simulation.jumpTo(made.bounty, "expiry");
     const solution = options.wrong ? wrongOf(p.solution, p.givens) : p.solution;
     const startedAt = raw.length;
     let error: unknown = null;
     await gw
-      .proveAndSubmit({ bounty: made.bounty, solution, scheme: scheme.id }, { signer: solver })
+      // A refusal by a check before the verifier reaches the program only when the gateway's own
+      // early checks (7.5) are skipped; a wrong solution is refused before anything is sent.
+      .proveAndSubmit(
+        { bounty: made.bounty, solution },
+        { signer: solver, unchecked: options.expire === true || options.again === true },
+      )
       .catch((e: unknown) => {
         error = e;
       });

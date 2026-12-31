@@ -2,11 +2,12 @@
  * A solver's reads on devnet (spec 8 "What a closed account no longer tells").
  *
  * A solver's status is one SDK `getStatus`: the clock, the Bounty and the
- * Submission in one answer, at or after the slot at which this browser last
- * saw that Submission and the slot of the answer kept. When the Bounty is
- * closed, the Bounty and the Submission are read again in one answer: a
- * Submission still there did not win and its rent can be recovered; one that
- * is gone is decided by the record (`views.ts`). When that answer holds the
+ * Submission or winner record in one answer, at or after the slot at which
+ * this browser last saw that Submission and the slot of the answer kept. When
+ * the Bounty is closed, the Bounty, the Submission and the winner record are
+ * read again in one answer: a Submission still there did not win and its rent
+ * can be recovered; a winner record still there won and its rent can be
+ * recovered; a Submission that is gone is decided by the record (`views.ts`). When that answer holds the
  * Bounty after all, nothing is decided on it: the status is read again, and
  * when the answers keep disagreeing, what was last known is shown, or the read
  * fails.
@@ -19,13 +20,15 @@ import type { Address } from "@solana/kit";
 import {
   decodeBounty,
   decodeSubmission,
+  decodeWinnerRecord,
   InvalidAccountError,
   NetworkError,
-  type SolverStatus as SdkSolver,
   type BountyStatus as SdkStatus,
   type SubmissionAccount as SdkSubmission,
+  type WinnerRecordAccount as SdkWinnerRecord,
+  type WinnerRecordListing,
 } from "@sudoku-bounty/sdk";
-import { findSubmissionAddress } from "../addresses.ts";
+import { findSubmissionAddress, findWinnerRecordAddress } from "../addresses.ts";
 import type { SolverStatus } from "../types.ts";
 import { type Kept, keep, type Listing, later, mapLimited, Runs, usable } from "./read-cache.ts";
 import type { ReadsDeps } from "./reads.ts";
@@ -36,13 +39,15 @@ const PARALLEL_READS = 3;
 /** Status reads whose answer the closed-bounty read contradicts, before nothing is decided. */
 const ROUNDS = 2;
 
-type WithSolver = SdkStatus & { readonly solver: SdkSolver };
+type WithSolver = SdkStatus & { readonly solver: NonNullable<SdkStatus["solver"]> };
 
 /** What a solver read found. */
 type SolverRead =
   | { readonly kind: "status"; readonly status: WithSolver }
   /** The Bounty is closed and the solver's Submission is still there. */
   | { readonly kind: "closed"; readonly submission: SdkSubmission }
+  /** The Bounty is closed and the solver's winner record is still there. */
+  | { readonly kind: "record-left"; readonly record: SdkWinnerRecord }
   /** No Bounty, and no Submission of the solver. */
   | { readonly kind: "gone" };
 
@@ -118,6 +123,7 @@ export class SolverReads {
           solver,
           ...(floor > 0n ? { minContextSlot: floor } : {}),
         });
+        // A status read with a solver has the solver's side.
         status = read as WithSolver;
       } catch (error) {
         const gone =
@@ -132,7 +138,7 @@ export class SolverReads {
       }
       const slot = status.contextSlot ?? floor;
       this.host.keepStatus(status, slot, epoch, at);
-      const submission = status.solver.submission;
+      const submission = status.solver.mode === "commit-reveal" ? status.solver.submission : null;
       if (submission !== null && status.solver.belongsToThisInstance) {
         this.deps.session.submissions.seen(
           solver,
@@ -154,8 +160,9 @@ export class SolverReads {
   }
 
   /**
-   * The Bounty and the solver's Submission in one answer at or after `floor`,
-   * when the Bounty is not there; null when an account of the program is.
+   * The Bounty, the solver's Submission and winner record in one answer at or
+   * after `floor`, when the Bounty is not there; null when an account of the
+   * program is.
    */
   private async closedBounty(
     bounty: Address,
@@ -163,21 +170,28 @@ export class SolverReads {
     floor: bigint,
   ): Promise<{ readonly slot: bigint; readonly value: SolverRead } | null> {
     const program = this.deps.session.program;
-    const address = (await findSubmissionAddress(bounty, solver, program)).address;
+    const [address, recordAddress] = await Promise.all([
+      findSubmissionAddress(bounty, solver, program).then((found) => found.address),
+      findWinnerRecordAddress(bounty, solver, program).then((found) => found.address),
+    ]);
     let answer: Awaited<ReturnType<ReadsDeps["session"]["readTogether"]>>;
     try {
-      answer = await this.deps.session.readTogether([bounty, address], floor);
+      answer = await this.deps.session.readTogether([bounty, address, recordAddress], floor);
     } catch (error) {
       throw this.deps.mapError(error, bounty, solver);
     }
-    const [bountyAccount = null, submissionAccount = null] = answer.value;
+    const [bountyAccount = null, submissionAccount = null, recordAccount = null] = answer.value;
     const found = decodeBounty(bounty, bountyAccount, program);
     if (found.ok || found.error.reason !== "not-found") return null;
     const slot = answer.contextSlot;
     const decoded = decodeSubmission(address, submissionAccount, program);
     if (!decoded.ok) {
-      if (decoded.error.reason === "not-found") return { slot, value: { kind: "gone" } };
-      throw this.deps.mapError(decoded.error, bounty, solver);
+      if (decoded.error.reason !== "not-found")
+        throw this.deps.mapError(decoded.error, bounty, solver);
+      const left = decodeWinnerRecord(recordAddress, recordAccount, program);
+      if (left.ok) return { slot, value: { kind: "record-left", record: left.account } };
+      if (left.error.reason === "not-found") return { slot, value: { kind: "gone" } };
+      throw this.deps.mapError(left.error, bounty, solver);
     }
     const submission = decoded.account;
     this.deps.session.submissions.seen(
@@ -206,6 +220,7 @@ export class SolverReads {
       solver,
       status,
       left: read.kind === "closed" ? read.submission : null,
+      leftRecord: read.kind === "record-left" ? read.record : null,
       record: this.deps.session.submissions.get(solver, bounty),
       anyStored,
       sameBoard: status === null ? [] : sameBoardInCommit(status.account, listing.statuses),
@@ -218,14 +233,21 @@ export class SolverReads {
     this.host.assertNotBlocked();
     const epoch = this.host.epoch();
     const at = Date.now();
+    const floor = this.host.globalFloor();
     let listed: Awaited<ReturnType<ReadsDeps["session"]["listBountiesAt"]>>;
+    // Winner records whose bounty instance is gone: their rent can be recovered (7.5).
+    let records: WinnerRecordListing[];
     try {
-      listed = await this.deps.session.listBountiesAt({ solver }, this.host.globalFloor());
+      [listed, records] = await Promise.all([
+        this.deps.session.listBountiesAt({ solver }, floor),
+        this.deps.session.readerAt(floor).listWinnerRecords({ solver }),
+      ]);
     } catch (error) {
       throw this.deps.mapError(error, null, solver);
     }
     for (const status of listed.statuses) this.host.keepStatus(status, listed.slot, epoch, at);
     const bounties = new Set<Address>(listed.statuses.map((s) => s.bounty));
+    for (const listing of records) bounties.add(listing.record.bounty);
     for (const record of this.deps.session.submissions.list(solver)) bounties.add(record.bounty);
     const all = await mapLimited([...bounties], PARALLEL_READS, (bounty) =>
       this.getSolverStatus(bounty, solver),

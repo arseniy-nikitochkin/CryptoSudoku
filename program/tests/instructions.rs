@@ -189,8 +189,9 @@ fn create_with_a_wrong_system_program_fails() {
 }
 
 #[test]
-fn create_with_a_nonzero_mode_fails() {
-    for mode in [1u8, 2, 255] {
+fn create_with_an_unknown_mode_fails() {
+    // Modes 0 and 1 exist (spec 5.1); the next is the first unknown one.
+    for mode in [2u8, 3, 255] {
         create_fails(
             &CreateArgs {
                 mode,
@@ -202,11 +203,11 @@ fn create_with_a_nonzero_mode_fails() {
 }
 
 #[test]
-fn create_with_nonzero_schemes_fails() {
-    for schemes in [1u16, 0x0100, 0x8000, u16::MAX] {
+fn create_with_nonzero_scheme_in_mode_0_fails() {
+    for scheme in [1u16, 0x0100, 0x8000, u16::MAX] {
         create_fails(
             &CreateArgs {
-                schemes,
+                scheme,
                 ..CreateArgs::new(1)
             },
             code::UNSUPPORTED_MODE,
@@ -215,15 +216,32 @@ fn create_with_nonzero_schemes_fails() {
 }
 
 #[test]
-fn create_with_mode_and_schemes_both_set_fails() {
+fn create_with_an_unknown_mode_and_a_scheme_fails() {
     create_fails(
         &CreateArgs {
-            mode: 1,
-            schemes: 1,
+            mode: 2,
+            scheme: 1,
             ..CreateArgs::new(1)
         },
         code::UNSUPPORTED_MODE,
     );
+}
+
+#[test]
+fn create_with_mode_1_in_the_default_build_fails_with_unsupported_scheme() {
+    // The build without `devnet-test-keys` verifies no scheme (spec 15.6), so a
+    // proof-mode bounty cannot be created: for any scheme, `0` included.
+    for scheme in [0u16, 1, 2, u16::MAX] {
+        create_fails(
+            &CreateArgs {
+                mode: 1,
+                scheme,
+                commit_deadline: 0,
+                ..CreateArgs::new(1)
+            },
+            code::UNSUPPORTED_SCHEME,
+        );
+    }
 }
 
 #[test]
@@ -619,7 +637,8 @@ fn create_with_too_few_accounts_fails() {
 fn an_unknown_discriminator_and_empty_data_fail() {
     let m = mollusk();
     let creator = unique();
-    for data in [vec![], vec![9u8], vec![255u8]] {
+    // 0 to 11 are instructions (spec 5.3); 12 is the first unknown byte.
+    for data in [vec![], vec![12u8], vec![255u8]] {
         let res = create_case(&creator, &CreateArgs::new(1))
             .data(data)
             .run(&m);
@@ -915,10 +934,13 @@ fn commit_rejects_a_bad_bounty_account() {
 
 #[test]
 fn commit_on_a_bounty_in_another_mode_fails() {
-    let (mut fx, c) = commit_fixture();
-    fx.bounty.mode = 1;
-    let res = commit_case(&fx.bounty, &fx.solver, &c, None).run(&mollusk_at(T_COMMIT));
-    assert_custom(&res, code::UNSUPPORTED_MODE);
+    // Mode 1 is known (proof mode) and 2 and 255 are not: `commit` accepts mode 0 only.
+    for mode in [1u8, 2, 255] {
+        let (mut fx, c) = commit_fixture();
+        fx.bounty.mode = mode;
+        let res = commit_case(&fx.bounty, &fx.solver, &c, None).run(&mollusk_at(T_COMMIT));
+        assert_custom(&res, code::UNSUPPORTED_MODE);
+    }
 }
 
 #[test]
@@ -1261,10 +1283,13 @@ fn reveal_rejects_a_bad_submission_account() {
 
 #[test]
 fn reveal_on_a_bounty_in_another_mode_fails() {
-    let (mut fx, sub) = reveal_fixture();
-    fx.bounty.mode = 1;
-    let res = reveal_case(&fx.bounty, &sub, &fx.solver, &fx.solution).run(&mollusk_at(T_REVEAL));
-    assert_custom(&res, code::UNSUPPORTED_MODE);
+    for mode in [1u8, 2, 255] {
+        let (mut fx, sub) = reveal_fixture();
+        fx.bounty.mode = mode;
+        let res =
+            reveal_case(&fx.bounty, &sub, &fx.solver, &fx.solution).run(&mollusk_at(T_REVEAL));
+        assert_custom(&res, code::UNSUPPORTED_MODE);
+    }
 }
 
 #[test]
@@ -1626,10 +1651,12 @@ fn claim_rejects_a_bad_submission_account() {
 
 #[test]
 fn claim_on_a_bounty_in_another_mode_fails() {
-    let (mut fx, sub) = claim_fixture();
-    fx.bounty.mode = 1;
-    let res = claim_case(&fx.bounty, &sub, &fx.solver).run(&mollusk_at(T_REVEAL));
-    assert_custom(&res, code::UNSUPPORTED_MODE);
+    for mode in [1u8, 2, 255] {
+        let (mut fx, sub) = claim_fixture();
+        fx.bounty.mode = mode;
+        let res = claim_case(&fx.bounty, &sub, &fx.solver).run(&mollusk_at(T_REVEAL));
+        assert_custom(&res, code::UNSUPPORTED_MODE);
+    }
 }
 
 #[test]
@@ -1935,9 +1962,9 @@ fn close_on_a_bounty_of_another_asset_fails() {
 
 #[test]
 fn close_on_a_bounty_in_another_mode_fails() {
-    // Whether the winners list is final depends on the mode, and only mode 0
-    // is implemented: a Bounty in any other mode cannot be closed.
-    for mode in [1u8, 2, 255] {
+    // Whether the winners list is final depends on the mode, and only modes 0
+    // and 1 are implemented: a Bounty in any other mode cannot be closed.
+    for mode in [2u8, 3, 255] {
         let (fx, mut b, lamports) = close_fixture(vec![], 0, false);
         b.mode = mode;
         let case = close_case_with(&fx, &b, lamports);
@@ -2051,11 +2078,13 @@ fn close_submission_of_a_winner_is_refused() {
 
 #[test]
 fn close_submission_of_a_verified_submission_on_a_bounty_in_another_mode_fails() {
-    let (mut fx, sub) = cs_fixture();
-    let sub = sub.verified();
-    fx.bounty.mode = 1;
-    let case = cs_case(&fx, &sub, fx.bounty.account());
-    assert_custom(&case.run(&mollusk_at(T_REVEAL)), code::UNSUPPORTED_MODE);
+    for mode in [1u8, 2, 255] {
+        let (mut fx, sub) = cs_fixture();
+        let sub = sub.verified();
+        fx.bounty.mode = mode;
+        let case = cs_case(&fx, &sub, fx.bounty.account());
+        assert_custom(&case.run(&mollusk_at(T_REVEAL)), code::UNSUPPORTED_MODE);
+    }
 }
 
 #[test]

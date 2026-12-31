@@ -1,0 +1,17 @@
+[package]
+name = "groth16-4x4-web"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Prototype of milestone M11: the 4x4 prover for the browser"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+ark-bls12-381 = "=0.6.0"
+ark-groth16 = { version = "=0.6.0", default-features = false }
+ark-serialize = "=0.6.0"
+ark-std = "=0.6.0"
+groth16-4x4 = { path = ".." }
+wasm-bindgen = "=0.2.130"

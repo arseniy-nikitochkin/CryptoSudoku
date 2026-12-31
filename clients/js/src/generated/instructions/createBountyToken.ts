@@ -109,7 +109,7 @@ export type CreateBountyTokenInstructionData = {
   boxSide: number;
   maxWinners: number;
   mode: number;
-  schemes: number;
+  scheme: number;
   prizePerWinner: bigint;
   commitDeadline: bigint;
   revealDeadline: bigint;
@@ -121,7 +121,7 @@ export type CreateBountyTokenInstructionDataArgs = {
   boxSide: number;
   maxWinners: number;
   mode: number;
-  schemes: number;
+  scheme: number;
   prizePerWinner: number | bigint;
   commitDeadline: number | bigint;
   revealDeadline: number | bigint;
@@ -136,7 +136,7 @@ export function getCreateBountyTokenInstructionDataEncoder(): Encoder<CreateBoun
       ["boxSide", getU8Encoder()],
       ["maxWinners", getU8Encoder()],
       ["mode", getU8Encoder()],
-      ["schemes", getU16Encoder()],
+      ["scheme", getU16Encoder()],
       ["prizePerWinner", getU64Encoder()],
       ["commitDeadline", getI64Encoder()],
       ["revealDeadline", getI64Encoder()],
@@ -153,7 +153,7 @@ export function getCreateBountyTokenInstructionDataDecoder(): Decoder<CreateBoun
     ["boxSide", getU8Decoder()],
     ["maxWinners", getU8Decoder()],
     ["mode", getU8Decoder()],
-    ["schemes", getU16Decoder()],
+    ["scheme", getU16Decoder()],
     ["prizePerWinner", getU64Decoder()],
     ["commitDeadline", getI64Decoder()],
     ["revealDeadline", getI64Decoder()],
@@ -205,7 +205,7 @@ export type CreateBountyTokenInput<
   boxSide: CreateBountyTokenInstructionDataArgs["boxSide"];
   maxWinners: CreateBountyTokenInstructionDataArgs["maxWinners"];
   mode: CreateBountyTokenInstructionDataArgs["mode"];
-  schemes: CreateBountyTokenInstructionDataArgs["schemes"];
+  scheme: CreateBountyTokenInstructionDataArgs["scheme"];
   prizePerWinner: CreateBountyTokenInstructionDataArgs["prizePerWinner"];
   commitDeadline: CreateBountyTokenInstructionDataArgs["commitDeadline"];
   revealDeadline: CreateBountyTokenInstructionDataArgs["revealDeadline"];

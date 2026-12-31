@@ -72,7 +72,7 @@ describe("the How it works page", () => {
   async function acceptPlonk() {
     const box = await waitFor(() => {
       const el = document.querySelector(
-        'section[data-step="create"] [data-scheme="plonk-circom"] input',
+        'section[data-step="create"] [data-scheme="plonk-gnark"] input',
       );
       if (!el) throw new Error("PLONK is not offered to the creator");
       return el as HTMLInputElement;
@@ -86,7 +86,7 @@ describe("the How it works page", () => {
       fireEvent.click(await screen.findByRole("button", { name: /^Step 2: Prove and submit/ }));
     });
     const plonk = await waitFor(() => {
-      const el = document.querySelector('[data-scheme="plonk-circom"] input');
+      const el = document.querySelector('[data-scheme="plonk-gnark"] input');
       if (!el) throw new Error("PLONK is not offered to prove with");
       return el as HTMLInputElement;
     });

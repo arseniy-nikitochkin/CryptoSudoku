@@ -1,22 +1,25 @@
-//! Account layouts (spec 5.1).
+//! Account layouts (spec 5.1, 15.10).
 //!
-//! Both layouts are `#[repr(C)]` structs whose fields are bytes, byte arrays and
+//! The layouts are `#[repr(C)]` structs whose fields are bytes, byte arrays and
 //! addresses, so they have alignment 1, no padding, and every byte pattern is a
 //! valid value. Multi-byte integers are stored little-endian as byte arrays.
 //! Account data is read in place: its length is checked, then it is cast.
 //!
-//! What enforces access to a Bounty or a Submission account:
+//! What enforces access to a Bounty, a Submission or a WinnerRecord account:
 //!
-//! - The compiler. The typed views (`&Bounty`, `&mut Bounty`, `&Submission`,
-//!   `&mut Submission`) of an account come only from [`BountyAccount`] and
-//!   [`SubmissionAccount`], whose fields are private and whose constructors run
+//! - The compiler. The typed views (`&Bounty`, `&mut Bounty`, and the same for
+//!   the other two) of an account come only from [`BountyAccount`],
+//!   [`SubmissionAccount`] and [`WinnerRecordAccount`], whose fields are private and whose constructors run
 //!   the account checks. `cast` and `cast_mut` are private to this module and
-//!   its handles. `Bounty::from_bytes` and `Submission::from_bytes` view plain
-//!   bytes, exist only for the host layout test, and are not compiled for the
-//!   SBF target. A Bounty is created only through a `NewBountyAddress`.
-//!   `Bounty::initialize` and `Submission::record_commit` are private to this
-//!   module and its handles; their callers are `BountyAccount::create` and
-//!   `SubmissionAccount::create_or_overwrite`.
+//!   its handles. The `from_bytes` of each layout views plain
+//!   bytes, exists only for the host layout test, and is not compiled for the
+//!   SBF target. A Bounty is created only through a `NewBountyAddress`
+//!   and a WinnerRecord only through a `NewWinnerRecord`.
+//!   `Bounty::initialize`, `Submission::record_commit` and
+//!   `WinnerRecord::initialize` are private to this module and its handles;
+//!   their callers are `BountyAccount::create`,
+//!   `SubmissionAccount::create_or_overwrite` and
+//!   `WinnerRecordAccount::create_or_overwrite`.
 //! - Clippy (`program/clippy.toml`, run with `-D warnings`). The raw data
 //!   borrows of `AccountView` (`try_borrow`, `try_borrow_mut`, and the
 //!   unchecked and raw-pointer accessors) are refused except in the handles'
@@ -50,19 +53,23 @@ use sudoku_core::board_side;
 
 use crate::{constants::MAX_WINNERS, error::SudokuBountyError};
 
-pub(crate) use account::NewBountyAddress;
-pub use account::{BountyAccount, SubmissionAccount};
+pub use account::{BountyAccount, SubmissionAccount, WinnerRecordAccount};
+pub(crate) use account::{NewBountyAddress, NewWinnerRecord};
 
 /// `discriminator` of a Bounty.
 pub const BOUNTY_DISCRIMINATOR: u8 = 1;
 /// `discriminator` of a Submission.
 pub const SUBMISSION_DISCRIMINATOR: u8 = 2;
-/// `version` of both layouts.
+/// `discriminator` of a WinnerRecord.
+pub const WINNER_RECORD_DISCRIMINATOR: u8 = 3;
+/// `version` of every layout.
 pub const LAYOUT_VERSION: u8 = 1;
 /// First seed of a Bounty address: `["bounty", creator, id]`.
 pub const BOUNTY_SEED: &[u8] = b"bounty";
 /// First seed of a Submission address: `["submission", bounty, solver]`.
 pub const SUBMISSION_SEED: &[u8] = b"submission";
+/// First seed of a WinnerRecord address: `["winner", bounty, solver]`.
+pub const WINNER_RECORD_SEED: &[u8] = b"winner";
 /// Bytes reserved for the givens: a 16x16 board.
 pub const MAX_CELLS: usize = 256;
 
@@ -134,7 +141,7 @@ pub struct Bounty {
     claimed: u8,
     refunded: u8,
     mode: u8,
-    schemes: [u8; 2],
+    scheme: [u8; 2],
     creator: Address,
     mint: Address,
     vault: Address,
@@ -164,7 +171,7 @@ pub(crate) struct NewBounty<'a> {
     pub box_side: u8,
     pub max_winners: u8,
     pub mode: u8,
-    pub schemes: u16,
+    pub scheme: u16,
     pub mint: Address,
     pub vault: Address,
     pub prize_per_winner: u64,
@@ -230,8 +237,8 @@ impl Bounty {
         self.mode
     }
 
-    pub fn schemes(&self) -> u16 {
-        u16::from_le_bytes(self.schemes)
+    pub fn scheme(&self) -> u16 {
+        u16::from_le_bytes(self.scheme)
     }
 
     pub fn creator(&self) -> &Address {
@@ -316,7 +323,7 @@ impl Bounty {
         self.claimed = 0;
         self.refunded = 0;
         self.mode = new.mode;
-        self.schemes = new.schemes.to_le_bytes();
+        self.scheme = new.scheme.to_le_bytes();
         self.creator = *creator;
         self.mint = new.mint;
         self.vault = new.vault;
@@ -333,6 +340,12 @@ impl Bounty {
 
     pub(crate) fn set_commit_count(&mut self, commit_count: u32) {
         self.commit_count = commit_count.to_le_bytes();
+    }
+
+    /// Proof mode counts its winners without listing them: each has a
+    /// WinnerRecord (spec 15.10).
+    pub(crate) fn set_winners_len(&mut self, winners_len: u8) {
+        self.winners_len = winners_len;
     }
 
     pub(crate) fn set_claimed(&mut self, claimed: u8) {
@@ -456,5 +469,79 @@ impl Submission {
 
     pub(crate) fn set_state(&mut self, state: SubmissionState) {
         self.state = state as u8;
+    }
+}
+
+/// One wallet's win of one proof-mode bounty.
+#[repr(C)]
+pub struct WinnerRecord {
+    discriminator: u8,
+    version: u8,
+    bump: u8,
+    bounty: Address,
+    solver: Address,
+    bounty_created_slot: [u8; 8],
+}
+
+// SAFETY: `WinnerRecord` is `#[repr(C)]` and its fields are `u8`, `[u8; N]` and
+// `Address` only. The assertions below confirm alignment 1 and the 75 bytes of
+// spec 15.10, the sum of the field sizes, so there is no padding.
+unsafe impl InPlace for WinnerRecord {}
+
+const _: () = assert!(size_of::<WinnerRecord>() == WinnerRecord::LEN);
+const _: () = assert!(align_of::<WinnerRecord>() == 1);
+
+impl WinnerRecord {
+    /// Size of a WinnerRecord account (spec 15.10).
+    pub const LEN: usize = 75;
+
+    /// Views bytes as a WinnerRecord. Fails with `InvalidAccountSize` unless they
+    /// are exactly [`WinnerRecord::LEN`] bytes. The account type and version are
+    /// not checked here. It exists only so that host tests can check the layout,
+    /// and is not compiled for the SBF target: program code must go through
+    /// [`WinnerRecordAccount`].
+    #[cfg(not(target_os = "solana"))]
+    pub fn from_bytes(data: &[u8]) -> Result<&Self, ProgramError> {
+        cast(data)
+    }
+
+    pub fn discriminator(&self) -> u8 {
+        self.discriminator
+    }
+
+    pub fn version(&self) -> u8 {
+        self.version
+    }
+
+    pub fn bump(&self) -> u8 {
+        self.bump
+    }
+
+    pub fn bounty(&self) -> &Address {
+        &self.bounty
+    }
+
+    pub fn solver(&self) -> &Address {
+        &self.solver
+    }
+
+    pub fn bounty_created_slot(&self) -> u64 {
+        u64::from_le_bytes(self.bounty_created_slot)
+    }
+
+    /// Writes every field of a new or replaced record.
+    fn initialize(
+        &mut self,
+        bump: u8,
+        bounty: &Address,
+        solver: &Address,
+        bounty_created_slot: u64,
+    ) {
+        self.discriminator = WINNER_RECORD_DISCRIMINATOR;
+        self.version = LAYOUT_VERSION;
+        self.bump = bump;
+        self.bounty = *bounty;
+        self.solver = *solver;
+        self.bounty_created_slot = bounty_created_slot.to_le_bytes();
     }
 }

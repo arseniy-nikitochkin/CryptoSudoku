@@ -104,7 +104,9 @@ export type TxLabel =
   | "reveal-and-claim"
   | "claim"
   | "close-bounty"
-  | "close-submission";
+  | "close-submission"
+  | "submit-proof"
+  | "close-winner-record";
 
 /**
  * One report of the progress callback (spec 7.2 "Progress"). Reports of one
@@ -170,13 +172,30 @@ export type ProgressReport =
       readonly error: TransactionFailure | null;
       readonly message: string;
     }
+  /** `solve` in proof mode started proving (spec 7.5). No transaction exists yet. */
+  | {
+      readonly type: "proving";
+      readonly action: string;
+      readonly scheme: number;
+      readonly boxSide: 2 | 3 | 4;
+    }
+  /** Proving ended: the time it took, in milliseconds, and the size of the proof in bytes. */
+  | {
+      readonly type: "proved";
+      readonly action: string;
+      readonly scheme: number;
+      readonly boxSide: 2 | 3 | 4;
+      readonly provingMs: number;
+      readonly proofBytes: number;
+    }
   /** The last report of an action. */
   | {
       readonly type: "outcome";
       readonly action: string;
       /**
        * `landed`: the action's transaction landed. `failed`: it ended with an error. `unknown`: it was
-       * signed but it is not known whether it landed. `not-sent`: nothing was sent because nothing was needed.
+       * signed but it is not known whether it landed. `not-sent`: nothing was sent because nothing was
+       * needed, or a win was found that the action did not land itself (`solve`'s `alreadyWon`).
        */
       readonly outcome: "landed" | "failed" | "unknown" | "not-sent";
       readonly signatures: readonly Signature[];
@@ -276,6 +295,14 @@ function report(callback: ProgressCallback | undefined, value: ProgressReport): 
   } catch {
     // A failing callback must not change what the call does.
   }
+}
+
+/** Reports the start or the end of proving. */
+export function reportProving(
+  callback: ProgressCallback | undefined,
+  value: Extract<ProgressReport, { type: "proving" | "proved" }>,
+): void {
+  report(callback, value);
 }
 
 /** Reports the outcome that ends an action. */

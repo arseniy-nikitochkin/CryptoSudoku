@@ -102,7 +102,7 @@ describe("the solver page", () => {
     const p = puzzle(boxSide, 9);
     const scheme = schemeByKey("stark-plonky3");
     const made = await gw.createBounty(
-      createInput(p, { mode: "proof", schemes: [scheme.id], schedule: { expiresIn: 3_600 } }),
+      createInput(p, { mode: "proof", scheme: scheme.id, schedule: { expiresIn: 3_600 } }),
       { signer: creator },
     );
     const view = await gw.getBounty(made.bounty);

@@ -69,7 +69,7 @@ export type Bounty = {
   claimed: number;
   refunded: number;
   mode: number;
-  schemes: number;
+  scheme: number;
   creator: Address;
   mint: Address;
   vault: Address;
@@ -93,7 +93,7 @@ export type BountyArgs = {
   claimed: number;
   refunded: number;
   mode: number;
-  schemes: number;
+  scheme: number;
   creator: Address | HasAddress;
   mint: Address | HasAddress;
   vault: Address | HasAddress;
@@ -121,7 +121,7 @@ export function getBountyEncoder(): FixedSizeEncoder<BountyArgs> {
       ["claimed", getU8Encoder()],
       ["refunded", getU8Encoder()],
       ["mode", getU8Encoder()],
-      ["schemes", getU16Encoder()],
+      ["scheme", getU16Encoder()],
       ["creator", getAddressEncoder()],
       ["mint", getAddressEncoder()],
       ["vault", getAddressEncoder()],
@@ -151,7 +151,7 @@ export function getBountyDecoder(): FixedSizeDecoder<Bounty> {
     ["claimed", getU8Decoder()],
     ["refunded", getU8Decoder()],
     ["mode", getU8Decoder()],
-    ["schemes", getU16Decoder()],
+    ["scheme", getU16Decoder()],
     ["creator", getAddressDecoder()],
     ["mint", getAddressDecoder()],
     ["vault", getAddressDecoder()],

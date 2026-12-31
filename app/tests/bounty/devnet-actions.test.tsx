@@ -1,8 +1,8 @@
 /**
  * The bounty screens' controls on devnet (spec 8 "Devnet"): with the endpoint
  * confirmed as devnet's they act through the gateway, for the account that was
- * chosen; the proof-mode controls, the clock controls and the simulated actors
- * are not offered, and Create sends commit-reveal; puzzle generation and
+ * chosen; the clock controls and the simulated actors are not offered, and a
+ * Create in commit-reveal sends no scheme; puzzle generation and
  * auto-fill stay available. The gateway is a fake devnet one.
  */
 
@@ -63,7 +63,7 @@ describe("the solver's page", () => {
     expect(options.signer.address).toBe(SOLVER);
   });
 
-  it("offers no clock control, no skip button and no proof control", async () => {
+  it("offers no clock control, no skip button and, on a commit-reveal bounty, no proof control", async () => {
     await open();
     expect(document.querySelector("[data-testing-aid-clock]")).toBeNull();
     expect(screen.queryByRole("button", { name: /Skip to/ })).toBeNull();
@@ -92,16 +92,14 @@ describe("the creator's form", () => {
     return opened;
   }
 
-  it("offers no admission switch and no scheme choice, and says that proof mode is not offered", async () => {
+  it("offers the admission switch, in commit-reveal at first, and no scheme choice until proof mode is chosen", async () => {
     await open();
     await until(() =>
-      expect(document.querySelector("[data-admission=commit-reveal]")).not.toBeNull(),
+      expect(screen.queryByRole("radiogroup", { name: "Admission mode" })).not.toBeNull(),
     );
-    expect(screen.queryByRole("radio", { name: /proof/i })).toBeNull();
-    expect(document.querySelector("[data-admission]")?.textContent).toMatch(
-      /Proof mode is not offered on devnet/,
-    );
-    expect(screen.queryByText(/Groth16|PLONK|STARK/)).toBeNull();
+    expect(document.querySelector("[data-mode=commit-reveal]")).not.toBeNull();
+    expect(document.querySelector("fieldset[data-selected]")).toBeNull();
+    expect(body()).not.toMatch(/not offered on devnet/i);
   });
 
   it("Generate stays available", async () => {
@@ -110,7 +108,7 @@ describe("the creator's form", () => {
     expect(isOff(screen.getByRole("button", { name: /Generate/ }))).toBe(false);
   });
 
-  it("sends a commit-reveal create, with no schemes, for the account that was chosen", async () => {
+  it("sends a commit-reveal create, with no scheme, for the account that was chosen", async () => {
     const { fake } = await open();
     const cells = new Uint8Array(16);
     cells[0] = 1;
@@ -122,7 +120,7 @@ describe("the creator's form", () => {
     if (!first) throw new Error("no createBounty call");
     const [input, options] = first.args as [CreateBountyInput, { signer: { address: string } }];
     expect(input.mode ?? "commit-reveal").toBe("commit-reveal");
-    expect(input.schemes ?? []).toEqual([]);
+    expect(input.scheme ?? 0).toBe(0);
     expect(input.boxSide).toBe(2);
     expect(options.signer.address).toBe(CREATOR);
     // A landed create leads to the bounty's page, which reads that bounty.

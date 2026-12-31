@@ -3,8 +3,8 @@
  *
  * An account counts only when it is owned by the program, has the right size
  * and discriminator, and its `version` is 1. A Bounty must also have a `mode`
- * this SDK knows (spec 7.2 "Mode-aware"). Anything else is reported with a
- * reason; actions throw it, listings leave the account out.
+ * this SDK knows, commit-reveal or proof mode (spec 7.2 "Mode-aware"). Anything
+ * else is reported with a reason; actions throw it, listings leave the account out.
  */
 
 import {
@@ -17,8 +17,10 @@ import { findAssociatedTokenPda } from "@solana-program/token";
 import {
   findBountyPda,
   findSubmissionPda,
+  findWinnerRecordPda,
   getBountyDecoder,
   getSubmissionDecoder,
+  getWinnerRecordDecoder,
 } from "@sudoku-bounty/client";
 import { type BoxSide, boardSide, isBoxSide } from "./board.ts";
 import {
@@ -26,10 +28,13 @@ import {
   BOUNTY_SIZE,
   LAYOUT_VERSION,
   MODE_COMMIT_REVEAL,
+  MODE_PROOF,
   STATE_COMMITTED,
   STATE_VERIFIED,
   SUBMISSION_DISCRIMINATOR,
   SUBMISSION_SIZE,
+  WINNER_RECORD_DISCRIMINATOR,
+  WINNER_RECORD_SIZE,
 } from "./constants.ts";
 import { InvalidAccountError } from "./errors.ts";
 import { SPL_TOKEN_PROGRAM, TOKEN_2022_PROGRAM } from "./programs.ts";
@@ -43,6 +48,14 @@ export type AssetKind = "sol" | "spl-token" | "token-2022";
 /** The kind for an asset code. */
 export function assetKindOf(code: AssetCode): AssetKind {
   return code === 0 ? "sol" : code === 1 ? "spl-token" : "token-2022";
+}
+
+/** A bounty's admission method (spec 5.1 `mode`): `0` commit-reveal, `1` proof mode. */
+export type BountyMode = "commit-reveal" | "proof";
+
+/** The mode name of a `mode` value this SDK knows. */
+export function modeName(mode: 0 | 1): BountyMode {
+  return mode === MODE_PROOF ? "proof" : "commit-reveal";
 }
 
 /** The token program for a token asset code (1 or 2). */
@@ -61,8 +74,10 @@ export interface BountyAccount {
   readonly claimed: number;
   /** True once the unwon prizes have gone back to the creator. */
   readonly refunded: boolean;
-  readonly mode: number;
-  readonly schemes: number;
+  /** `0` commit-reveal, `1` proof mode; the decoder refuses any other value. */
+  readonly mode: 0 | 1;
+  /** The one proof scheme a proof-mode bounty accepts (spec 15.2); `0` in commit-reveal. */
+  readonly scheme: number;
   readonly creator: Address;
   /** The token mint; the all-zero address for SOL. */
   readonly mint: Address;
@@ -72,12 +87,12 @@ export interface BountyAccount {
   readonly prizePerWinner: bigint;
   /** The slot of creation; ties submissions to this instance of the bounty. */
   readonly createdSlot: bigint;
-  /** Unix seconds. */
+  /** Unix seconds; `0` in proof mode. */
   readonly commitDeadline: number;
-  /** Unix seconds. */
+  /** Unix seconds; in proof mode the expiry (spec 15.10). */
   readonly revealDeadline: number;
   readonly commitCount: number;
-  /** Sequence numbers, ascending; `winnersLen` of them. */
+  /** Sequence numbers, ascending; `winnersLen` of them, or none in proof mode (spec 15.10). */
   readonly winners: readonly number[];
   /** The givens, `n * n` cells. */
   readonly cells: Uint8Array;
@@ -94,6 +109,20 @@ export interface SubmissionAccount {
   readonly commitment: Uint8Array;
   readonly seq: number;
   /** The Bounty's `created_slot` at commit time. */
+  readonly bountyCreatedSlot: bigint;
+  /** Lamports held, the rent returned when it closes. */
+  readonly lamports: bigint;
+}
+
+/** A decoded WinnerRecord account (spec 15.10). */
+export interface WinnerRecordAccount {
+  readonly address: Address;
+  readonly bump: number;
+  /** The bounty that was won. */
+  readonly bounty: Address;
+  /** The wallet that won. */
+  readonly solver: Address;
+  /** The Bounty's `created_slot` when it was won. */
   readonly bountyCreatedSlot: bigint;
   /** Lamports held, the rent returned when it closes. */
   readonly lamports: bigint;
@@ -117,7 +146,8 @@ function refuse<T>(
  * The one account reader (spec 5.3 "Existence"). Absent (`not-found`): no
  * account, or one not owned by the program. Otherwise typed errors, never
  * "absent". Decodes a Bounty: owned by `program`, 536 bytes, have
- * discriminator 1, `version` 1, a known `asset` and a `mode` this SDK handles.
+ * discriminator 1, `version` 1, a known `asset` and a `mode` this SDK handles
+ * (0 or 1).
  */
 export function decodeBounty(
   address: Address,
@@ -149,7 +179,7 @@ export function decodeBounty(
     );
   }
   const raw = getBountyDecoder().decode(data);
-  if (raw.mode !== MODE_COMMIT_REVEAL) {
+  if (raw.mode !== MODE_COMMIT_REVEAL && raw.mode !== MODE_PROOF) {
     return refuse(
       address,
       "unsupported-mode",
@@ -181,8 +211,8 @@ export function decodeBounty(
       winnersLen: raw.winnersLen,
       claimed: raw.claimed,
       refunded: raw.refunded !== 0,
-      mode: raw.mode,
-      schemes: raw.schemes,
+      mode: raw.mode as 0 | 1,
+      scheme: raw.scheme,
       creator: raw.creator,
       mint: raw.mint,
       vault: raw.vault,
@@ -192,7 +222,7 @@ export function decodeBounty(
       commitDeadline: Number(raw.commitDeadline),
       revealDeadline: Number(raw.revealDeadline),
       commitCount: raw.commitCount,
-      winners: raw.winners.slice(0, raw.winnersLen),
+      winners: raw.mode === MODE_PROOF ? [] : raw.winners.slice(0, raw.winnersLen),
       cells: Uint8Array.from(raw.cells.subarray(0, cellTotal)),
     },
   };
@@ -254,6 +284,69 @@ export function decodeSubmission(
   };
 }
 
+/**
+ * Decodes a WinnerRecord, with the rules of a Submission (spec 15.10): owned by `program`,
+ * 75 bytes, discriminator 3 and `version` 1.
+ */
+export function decodeWinnerRecord(
+  address: Address,
+  snapshot: AccountSnapshot | null,
+  program: Address,
+): AccountResult<WinnerRecordAccount> {
+  if (snapshot === null || snapshot.owner !== program) {
+    return refuse(address, "not-found", `No winner record exists at ${address}.`);
+  }
+  const data = snapshot.data;
+  if (data[0] !== WINNER_RECORD_DISCRIMINATOR) {
+    return refuse(address, "wrong-discriminator", `${address} is not a WinnerRecord account.`);
+  }
+  if (data.length !== WINNER_RECORD_SIZE) {
+    return refuse(
+      address,
+      "wrong-size",
+      `${address} has ${data.length} bytes, not ${WINNER_RECORD_SIZE}.`,
+    );
+  }
+  if (data[1] !== LAYOUT_VERSION) {
+    return refuse(
+      address,
+      "unsupported-version",
+      `The WinnerRecord at ${address} has layout version ${data[1]}, which this SDK does not read.`,
+      data[1] ?? null,
+    );
+  }
+  const raw = getWinnerRecordDecoder().decode(data);
+  return {
+    ok: true,
+    account: {
+      address,
+      bump: raw.bump,
+      bounty: raw.bounty,
+      solver: raw.solver,
+      bountyCreatedSlot: raw.bountyCreatedSlot,
+      lamports: snapshot.lamports,
+    },
+  };
+}
+
+/**
+ * Refuses an action of one mode on a bounty of the other (spec 7.2 "Mode-aware"), with the
+ * error that refuses an unknown mode, before anything is sent.
+ *
+ * @throws InvalidAccountError "unsupported-mode", carrying the bounty's mode.
+ */
+export function requireMode(bounty: BountyAccount, mode: 0 | 1, action: string): void {
+  if (bounty.mode === mode) return;
+  throw new InvalidAccountError(
+    bounty.address,
+    "unsupported-mode",
+    bounty.mode === MODE_PROOF
+      ? `The Bounty at ${bounty.address} is in proof mode: ${action} is a commit-reveal action. Use solve.`
+      : `The Bounty at ${bounty.address} is in commit-reveal mode: ${action} is a proof-mode action.`,
+    bounty.mode,
+  );
+}
+
 /** The value of a result, or the error thrown. @throws InvalidAccountError. */
 export function unwrapAccount<T>(result: AccountResult<T>): T {
   if (!result.ok) throw result.error;
@@ -289,6 +382,15 @@ export async function deriveSubmission(
   return toDerived(await findSubmissionPda({ bounty, solver }, { programAddress: program }));
 }
 
+/** The WinnerRecord address for `(bounty, solver)`. */
+export async function deriveWinnerRecord(
+  bounty: Address,
+  solver: Address,
+  program: Address,
+): Promise<Derived> {
+  return toDerived(await findWinnerRecordPda({ bounty, solver }, { programAddress: program }));
+}
+
 /** The associated token account of `owner` for `mint` under `tokenProgram`. */
 export async function deriveAssociatedToken(
   owner: Address,
@@ -317,4 +419,9 @@ export const BOUNTY_OFFSET = {
 export const SUBMISSION_OFFSET = {
   bounty: 4,
   solver: 36,
+} as const;
+/** Byte offsets in a WinnerRecord (spec 15.10). */
+export const WINNER_RECORD_OFFSET = {
+  bounty: 3,
+  solver: 35,
 } as const;

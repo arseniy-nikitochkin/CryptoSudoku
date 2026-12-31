@@ -1,4 +1,4 @@
-//! Instruction bytes and account lists of the nine instructions, built by hand
+//! Instruction bytes and account lists of the twelve instructions, built by hand
 //! from spec 5.3: discriminator, field order and width, little-endian integers,
 //! the `u32` length prefix of byte arguments, and the signer and writable flags
 //! of the account tables. No chain is involved.
@@ -21,7 +21,7 @@ fn create_args() -> CreateBountySolInstructionArgs {
         box_side: 4,
         max_winners: 7,
         mode: 9,
-        schemes: 0xA1B2,
+        scheme: 0xA1B2,
         prize_per_winner: 0x1112_1314_1516_1718,
         commit_deadline: 0x2122_2324_2526_2728,
         // A negative value: two's complement, little-endian.
@@ -37,7 +37,7 @@ fn token_create_args() -> CreateBountyTokenInstructionArgs {
         box_side: a.box_side,
         max_winners: a.max_winners,
         mode: a.mode,
-        schemes: a.schemes,
+        scheme: a.scheme,
         prize_per_winner: a.prize_per_winner,
         commit_deadline: a.commit_deadline,
         reveal_deadline: a.reveal_deadline,
@@ -52,7 +52,7 @@ fn create_data(discriminator: u8) -> Vec<u8> {
     d.push(4); // box_side
     d.push(7); // max_winners
     d.push(9); // mode
-    d.extend_from_slice(&[0xB2, 0xA1]); // schemes
+    d.extend_from_slice(&[0xB2, 0xA1]); // scheme
     d.extend_from_slice(&[0x18, 0x17, 0x16, 0x15, 0x14, 0x13, 0x12, 0x11]); // prize
     d.extend_from_slice(&[0x28, 0x27, 0x26, 0x25, 0x24, 0x23, 0x22, 0x21]); // commit_deadline
     d.extend_from_slice(&[0xF8, 0xF8, 0xF9, 0xFA, 0xFB, 0xFC, 0xFD, 0xFE]); // reveal_deadline
@@ -219,6 +219,147 @@ fn discriminator_constants_follow_the_table_of_spec_5_3() {
     assert_eq!(CLOSE_BOUNTY_SOL_DISCRIMINATOR, 6);
     assert_eq!(CLOSE_BOUNTY_TOKEN_DISCRIMINATOR, 7);
     assert_eq!(CLOSE_SUBMISSION_DISCRIMINATOR, 8);
+    // Spec 15.10.
+    assert_eq!(SUBMIT_PROOF_SOL_DISCRIMINATOR, 9);
+    assert_eq!(SUBMIT_PROOF_TOKEN_DISCRIMINATOR, 10);
+    assert_eq!(CLOSE_WINNER_RECORD_DISCRIMINATOR, 11);
+}
+
+// ---------------------------------------------------------------------------
+// Proof mode (spec 15.10)
+// ---------------------------------------------------------------------------
+
+fn proof_bytes() -> Vec<u8> {
+    (0..192u32).map(|i| (i * 13 % 253 + 1) as u8).collect()
+}
+
+#[test]
+fn submit_proof_sol_bytes_and_accounts() {
+    let proof = proof_bytes();
+    let ix = SubmitProofSol {
+        solver: distinct(1),
+        bounty: distinct(2),
+        winner_record: distinct(3),
+        system_program: system_program(),
+    }
+    .instruction(SubmitProofSolInstructionArgs {
+        proof: proof.clone(),
+    });
+    // Discriminator 9, then the proof with a u32 little-endian length prefix.
+    let mut expected = vec![9u8];
+    expected.extend_from_slice(&192u32.to_le_bytes());
+    expected.extend_from_slice(&proof);
+    assert_eq!(ix.data, expected);
+    assert_eq!(ix.program_id, program_id());
+    assert_eq!(
+        ix.accounts,
+        vec![
+            flags(&distinct(1), true, true),
+            flags(&distinct(2), false, true),
+            flags(&distinct(3), false, true),
+            flags(&system_program(), false, false),
+        ]
+    );
+}
+
+#[test]
+fn submit_proof_token_bytes_and_accounts() {
+    let proof = proof_bytes();
+    let ix = SubmitProofToken {
+        solver: distinct(1),
+        bounty: distinct(2),
+        winner_record: distinct(3),
+        mint: distinct(4),
+        vault: distinct(5),
+        solver_token_account: distinct(6),
+        token_program: token_2022_program(),
+        system_program: system_program(),
+    }
+    .instruction(SubmitProofTokenInstructionArgs {
+        proof: proof.clone(),
+    });
+    let mut expected = vec![10u8];
+    expected.extend_from_slice(&192u32.to_le_bytes());
+    expected.extend_from_slice(&proof);
+    assert_eq!(ix.data, expected);
+    assert_eq!(
+        ix.accounts,
+        vec![
+            flags(&distinct(1), true, true),
+            flags(&distinct(2), false, true),
+            flags(&distinct(3), false, true),
+            flags(&distinct(4), false, false),
+            flags(&distinct(5), false, true),
+            flags(&distinct(6), false, true),
+            flags(&token_2022_program(), false, false),
+            flags(&system_program(), false, false),
+        ]
+    );
+}
+
+#[test]
+fn submit_proof_prefixes_the_length_of_proofs_of_other_sizes() {
+    for len in [0usize, 1, 191, 192, 193, 65_536] {
+        let ix = SubmitProofSolBuilder::new()
+            .solver(distinct(1))
+            .bounty(distinct(2))
+            .winner_record(distinct(3))
+            .proof(vec![7; len])
+            .instruction();
+        assert_eq!(ix.data[0], 9);
+        assert_eq!(ix.data[1..5], (len as u32).to_le_bytes(), "len {len}");
+        assert_eq!(ix.data.len(), 5 + len);
+        assert!(ix.data[5..].iter().all(|b| *b == 7));
+    }
+}
+
+#[test]
+fn close_winner_record_bytes_and_accounts() {
+    let ix = CloseWinnerRecord {
+        solver: distinct(1),
+        winner_record: distinct(2),
+        bounty: distinct(3),
+    }
+    .instruction();
+    assert_eq!(ix.data, [11]);
+    assert_eq!(ix.program_id, program_id());
+    assert_eq!(
+        ix.accounts,
+        vec![
+            flags(&distinct(1), true, true),
+            flags(&distinct(2), false, true),
+            flags(&distinct(3), false, false),
+        ]
+    );
+}
+
+#[test]
+fn proof_builders_default_the_system_program_and_agree_with_the_structs() {
+    let sol = SubmitProofSolBuilder::new()
+        .solver(distinct(1))
+        .bounty(distinct(2))
+        .winner_record(distinct(3))
+        .proof(proof_bytes())
+        .instruction();
+    assert_eq!(sol.accounts[3], flags(&system_program(), false, false));
+    let token = SubmitProofTokenBuilder::new()
+        .solver(distinct(1))
+        .bounty(distinct(2))
+        .winner_record(distinct(3))
+        .mint(distinct(4))
+        .vault(distinct(5))
+        .solver_token_account(distinct(6))
+        .token_program(token_program())
+        .proof(proof_bytes())
+        .instruction();
+    assert_eq!(token.accounts[7], flags(&system_program(), false, false));
+    assert_eq!(token.accounts[6], flags(&token_program(), false, false));
+    let close = CloseWinnerRecordBuilder::new()
+        .solver(distinct(1))
+        .winner_record(distinct(2))
+        .bounty(distinct(3))
+        .instruction();
+    assert_eq!(close.data, [11]);
 }
 
 // ---------------------------------------------------------------------------
@@ -256,7 +397,7 @@ fn create_bounty_sol_accounts() {
         .box_side(2)
         .max_winners(1)
         .mode(0)
-        .schemes(0)
+        .scheme(0)
         .prize_per_winner(1)
         .commit_deadline(1)
         .reveal_deadline(1)
@@ -285,7 +426,7 @@ fn create_bounty_token_accounts() {
         .box_side(2)
         .max_winners(1)
         .mode(0)
-        .schemes(0)
+        .scheme(0)
         .prize_per_winner(1)
         .commit_deadline(1)
         .reveal_deadline(1)
@@ -470,7 +611,7 @@ fn constant_programs_default_and_can_be_overridden() {
             .box_side(2)
             .max_winners(1)
             .mode(0)
-            .schemes(0)
+            .scheme(0)
             .prize_per_winner(1)
             .commit_deadline(1)
             .reveal_deadline(1)
@@ -498,7 +639,7 @@ fn constant_programs_default_and_can_be_overridden() {
             .box_side(2)
             .max_winners(1)
             .mode(0)
-            .schemes(0)
+            .scheme(0)
             .prize_per_winner(1)
             .commit_deadline(1)
             .reveal_deadline(1)
@@ -555,7 +696,7 @@ fn create_bounty_token_has_no_default_token_program() {
         .box_side(2)
         .max_winners(1)
         .mode(0)
-        .schemes(0)
+        .scheme(0)
         .prize_per_winner(1)
         .commit_deadline(1)
         .reveal_deadline(1)
@@ -607,7 +748,7 @@ fn a_missing_argument_panics_and_names_it() {
         .box_side(2)
         .max_winners(1)
         .mode(0)
-        .schemes(0)
+        .scheme(0)
         .prize_per_winner(1)
         .commit_deadline(1)
         .reveal_deadline(1)
@@ -635,7 +776,7 @@ fn builders_and_structs_agree() {
             .box_side(a.box_side)
             .max_winners(a.max_winners)
             .mode(a.mode)
-            .schemes(a.schemes)
+            .scheme(a.scheme)
             .prize_per_winner(a.prize_per_winner)
             .commit_deadline(a.commit_deadline)
             .reveal_deadline(a.reveal_deadline)
@@ -661,7 +802,7 @@ fn builders_and_structs_agree() {
             .box_side(t.box_side)
             .max_winners(t.max_winners)
             .mode(t.mode)
-            .schemes(t.schemes)
+            .scheme(t.scheme)
             .prize_per_winner(t.prize_per_winner)
             .commit_deadline(t.commit_deadline)
             .reveal_deadline(t.reveal_deadline)
@@ -805,7 +946,7 @@ fn builders_write_the_bytes_of_the_spec() {
         .box_side(a.box_side)
         .max_winners(a.max_winners)
         .mode(a.mode)
-        .schemes(a.schemes)
+        .scheme(a.scheme)
         .prize_per_winner(a.prize_per_winner)
         .commit_deadline(a.commit_deadline)
         .reveal_deadline(a.reveal_deadline)
@@ -823,7 +964,7 @@ fn builders_write_the_bytes_of_the_spec() {
         .box_side(a.box_side)
         .max_winners(a.max_winners)
         .mode(a.mode)
-        .schemes(a.schemes)
+        .scheme(a.scheme)
         .prize_per_winner(a.prize_per_winner)
         .commit_deadline(a.commit_deadline)
         .reveal_deadline(a.reveal_deadline)

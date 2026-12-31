@@ -1,6 +1,6 @@
 //! How a command ends badly, and the text of each error of the SDK.
 
-use sudoku_bounty_sdk::{Error, FailureStage, OutcomeUnknown};
+use sudoku_bounty_sdk::{AccountReason, Error, FailureStage, OutcomeUnknown};
 
 use crate::cluster::Endpoint;
 use crate::values::hex;
@@ -89,7 +89,17 @@ pub fn from_sdk(error: &Error, endpoint: &Endpoint) -> Fail {
             usage(endpoint.scrub_line(&error.to_string()))
         }
         Error::InvalidInput { .. } => failed(endpoint.scrub_line(&error.to_string())),
-        Error::InvalidSchedule(_) => usage(endpoint.scrub_line(&error.to_string())),
+        Error::InvalidSchedule(_) | Error::UnsupportedScheme { .. } => {
+            usage(endpoint.scrub_line(&error.to_string()))
+        }
+        // A commit-reveal action on a proof-mode bounty (spec 7.2 "Mode-aware").
+        Error::InvalidAccount(refused) if refused.reason == AccountReason::UnsupportedMode(1) => {
+            failed(format!(
+                "{}\nthe bounty is in proof mode, which takes no commit, reveal or claim: run \
+                 `sudoku-bounty solve`",
+                endpoint.scrub_line(&error.to_string())
+            ))
+        }
         Error::Aborted => failed("the call was aborted"),
         Error::Network { .. } => failed(endpoint.scrub_line(&error.to_string())),
         Error::TransactionFailed(failure) => {
@@ -98,8 +108,13 @@ pub fn from_sdk(error: &Error, endpoint: &Endpoint) -> Fail {
                 FailureStage::Execution => "the transaction landed with an error and paid its fee",
                 FailureStage::Expiry => "no version of the transaction landed",
             };
+            // The runtime gives a program's error as a number; this is its name (spec 5.7).
+            let name = failure
+                .program_error()
+                .map(|error| format!("\nprogram error: {error:?}"))
+                .unwrap_or_default();
             failed(format!(
-                "{}\n{stage}\nsignature: {}",
+                "{}{name}\n{stage}\nsignature: {}",
                 endpoint.scrub_line(&failure.message),
                 failure.signature
             ))

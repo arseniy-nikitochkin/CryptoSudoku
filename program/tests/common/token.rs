@@ -89,7 +89,21 @@ fn elfs() -> &'static Elfs {
 
 /// Mollusk with this program and the real token programs and ATA program.
 pub fn mollusk_tokens() -> Mollusk {
-    let mut m = mollusk();
+    with_token_programs(mollusk())
+}
+
+/// As [`mollusk_tokens`], with the build that has the devnet test keys.
+pub fn mollusk_tokens_devnet() -> Mollusk {
+    with_token_programs(mollusk_devnet())
+}
+
+pub fn mollusk_tokens_devnet_at(unix_timestamp: i64) -> Mollusk {
+    let mut m = mollusk_tokens_devnet();
+    m.sysvars.clock.unix_timestamp = unix_timestamp;
+    m
+}
+
+fn with_token_programs(mut m: Mollusk) -> Mollusk {
     let e = elfs();
     m.add_program_with_loader_and_elf(&token_program(), &loader_v3(), &e.token);
     m.add_program_with_loader_and_elf(&token_2022_program(), &loader_v3(), &e.token_2022);
@@ -687,7 +701,17 @@ impl TokenWorld {
         max_winners: u8,
         solvers: usize,
     ) -> Self {
-        let mut env = Env::new();
+        Self::prepare_in(Env::new(), program, mint_account, max_winners, solvers)
+    }
+
+    /// As [`TokenWorld::prepare`], in a given runtime.
+    pub fn prepare_in(
+        mut env: Env,
+        program: Address,
+        mint_account: Account,
+        max_winners: u8,
+        solvers: usize,
+    ) -> Self {
         let mint = unique();
         env.put(&mint, mint_account);
         let creator = env.wallet(10 * SOL);

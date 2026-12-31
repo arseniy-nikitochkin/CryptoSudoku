@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
-members = ["program", "crates/sudoku-core", "clients/rust", "sdk/rust", "cli"]
+members = ["program", "program/tests/verifier-harness", "crates/sudoku-core", "circuits/arkworks", "circuits/arkworks-wasm", "clients/rust", "sdk/rust", "cli"]
+# A record of milestone M11 with its own lock file.
+exclude = ["prototypes"]
 
 [workspace.package]
 edition = "2021"
@@ -34,3 +36,35 @@ all = "warn"
 # unchecked overflow that slips through abort instead of wrapping.
 [profile.release]
 overflow-checks = true
+
+# The browser prover (`pnpm build:prover`). Speed matters more than size here.
+[profile.wasm]
+inherits = "release"
+lto = true
+codegen-units = 1
+panic = "abort"
+
+# Proving is far too slow without optimization, and tests make many proofs. The
+# rest of a test build stays unoptimized.
+[profile.dev.package."sudoku-circuit-arkworks"]
+opt-level = 3
+[profile.dev.package."ark-bls12-381@0.6.0"]
+opt-level = 3
+[profile.dev.package."ark-ec@0.6.0"]
+opt-level = 3
+[profile.dev.package."ark-ff@0.6.0"]
+opt-level = 3
+[profile.dev.package."ark-groth16@0.6.0"]
+opt-level = 3
+[profile.dev.package."ark-poly@0.6.0"]
+opt-level = 3
+[profile.dev.package."ark-r1cs-std@0.6.0"]
+opt-level = 3
+[profile.dev.package."ark-relations@0.6.0"]
+opt-level = 3
+[profile.dev.package."ark-serialize@0.6.0"]
+opt-level = 3
+[profile.dev.package."ark-snark@0.6.0"]
+opt-level = 3
+[profile.dev.package."ark-std@0.6.0"]
+opt-level = 3

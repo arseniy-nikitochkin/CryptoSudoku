@@ -107,9 +107,9 @@ describe("a live run is drawn, not computed", () => {
     expect(line).toMatch(/stub prover and the stub verifier perform none of them/);
     expect(line).toMatch(/placeholder/);
     expect(line).toMatch(/proving time divides among the prover's stages/);
-    // It is the stub that is shown, and the view is marked as a preview.
+    // It is the stub that is shown. Scheme 1 is built (15.2), so the view is not marked as a preview.
     expect(root.textContent).toContain("Stub prover");
-    expect(root.textContent).toContain("Preview");
+    expect(root.textContent).not.toContain("Preview");
   });
 
   it("no stage is labelled as computed with toy parameters in a live run: the values are drawn", async () => {
@@ -135,13 +135,14 @@ describe("a live run is drawn, not computed", () => {
     }
   });
 
-  it("the placeholders are marked as such: the stub's compute is a placeholder, beside the spec's estimate", async () => {
+  it("a built scheme's compute is the measured figure, beside the spec's estimate, and no placeholder", async () => {
     show(good);
     await ready();
     await click(railButton("pairing"));
     const texts = honestyTexts();
     expect(texts).toContain("Spec 15.4: about 80,000 to 120,000 compute units");
-    expect(texts.some((t) => t === "Placeholder: the stub verifier's compute")).toBe(true);
+    expect(texts.some((t) => t === "Placeholder: the stub verifier's compute")).toBe(false);
+    expect(document.body.textContent).toContain("Compute, measured on the devnet build");
     await click(railButton("delivery"));
     expect(honestyTexts().find((t) => t.startsWith("Placeholder:"))).toContain("stub's proof");
   });

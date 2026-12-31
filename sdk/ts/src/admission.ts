@@ -1,15 +1,22 @@
 /**
- * The admission method (plan 2.5, spec 7.2 "Mode-aware"): what decides who
- * wins and when. Phase 1 ships one, commit-reveal (mode 0). This module holds
- * the pure rules: phase from the clock and the deadlines (5.4), and the
- * solver's and creator's next action. Nothing here reads the chain.
+ * The admission methods (plan 2.5, spec 7.2 "Mode-aware"): what decides who
+ * wins and when. Two ship: commit-reveal (mode 0) and proof mode (mode 1).
+ * This module holds the pure rules: phase from the clock and the deadlines
+ * (5.4, 7.5 "Status"), and the solver's and creator's next action. Nothing
+ * here reads the chain.
  */
 
-import type { BountyAccount, SubmissionAccount } from "./accounts.ts";
-import { MODE_COMMIT_REVEAL, REVEAL_GAP } from "./constants.ts";
+import type { BountyAccount, SubmissionAccount, WinnerRecordAccount } from "./accounts.ts";
+import { MODE_COMMIT_REVEAL, MODE_PROOF, REVEAL_GAP } from "./constants.ts";
 
 /** Commit-reveal phases from the clock (spec 5.4). */
-export type BountyPhase = "commit" | "gap" | "reveal" | "settlement" | "closed";
+export type CommitRevealPhase = "commit" | "gap" | "reveal" | "settlement" | "closed";
+
+/** Proof-mode phases (spec 7.5 "Status"). */
+export type ProofPhase = "open" | "settlement" | "closed";
+
+/** The phase of a bounty of either mode. */
+export type BountyPhase = CommitRevealPhase | ProofPhase;
 
 /**
  * The solver's result (spec 8 "Solver mode"). A paid winner's submission is
@@ -17,8 +24,11 @@ export type BountyPhase = "commit" | "gap" | "reveal" | "settlement" | "closed";
  */
 export type SolverOutcome = "none" | "pending" | "won-unpaid" | "not-a-winner" | "missed";
 
-/** The solver's next allowed action and when it opens; times are unix seconds. */
-export type SolverNextAction =
+/** Proof mode: the solver's result. A winner is paid in the transaction that wins (spec 15.10). */
+export type ProofSolverOutcome = "none" | "won-paid";
+
+/** A commit-reveal solver's next allowed action and when it opens; times are unix seconds. */
+export type CommitRevealNextAction =
   | { readonly kind: "commit"; readonly closesAt: number }
   | { readonly kind: "reveal"; readonly closesAt: number; readonly alsoClaims: boolean }
   | { readonly kind: "claim"; readonly reason: "seq-below-n" | "reveal-deadline-passed" }
@@ -38,6 +48,17 @@ export type SolverNextAction =
       readonly reason: "commit-closed" | "paid" | "bounty-closed";
     };
 
+/** A proof-mode solver's next allowed action (spec 7.5 "Status"); times are unix seconds. */
+export type ProofNextAction =
+  /** Prove and submit, before the expiry, while a slot is free. */
+  | { readonly kind: "solve"; readonly closesAt: number }
+  /** A winner record of an earlier instance of the bounty: its rent can be recovered. */
+  | { readonly kind: "recover-rent"; readonly reason: "stale" }
+  | { readonly kind: "nothing"; readonly reason: "paid" | "bounty-full" | "bounty-expired" };
+
+/** The solver's next allowed action, in either mode. */
+export type SolverNextAction = CommitRevealNextAction | ProofNextAction;
+
 /** What the creator can do now (spec 5.3 `close_bounty_*`). */
 export type CreatorAction =
   | { readonly kind: "close"; readonly refund: bigint; readonly closesAccounts: boolean }
@@ -46,25 +67,34 @@ export type CreatorAction =
   | { readonly kind: "nothing" };
 
 /**
- * One admission method. Phase 1 has `commitReveal` only; a later mode adds
- * another implementation without touching this one.
+ * One admission method. Each mode has its own implementation, so adding a
+ * mode does not touch the others. The type parameters are the solver's own
+ * account (a Submission, a winner record), the next actions and the phases;
+ * the defaults are those of commit-reveal.
  */
-export interface AdmissionMethod {
+export interface AdmissionMethod<
+  TOwn = SubmissionAccount,
+  TNext extends SolverNextAction = CommitRevealNextAction,
+  TPhase extends BountyPhase = CommitRevealPhase,
+> {
   /** The `mode` value it handles. */
   readonly mode: number;
   /** The phase at `now`. */
-  phase(bounty: BountyAccount, now: number): BountyPhase;
+  phase(bounty: BountyAccount, now: number): TPhase;
   /** Whether the winners list can no longer change, so the refund and close may run. */
   winnersFinal(bounty: BountyAccount, now: number): boolean;
-  /** The solver's next action; `submission` null when the solver has none. */
-  solverAction(
-    bounty: BountyAccount,
-    submission: SubmissionAccount | null,
-    now: number,
-  ): SolverNextAction;
+  /** The solver's next action; `own` null when the solver has no account of this mode. */
+  solverAction(bounty: BountyAccount, own: TOwn | null, now: number): TNext;
   /** The creator's next action. */
   creatorAction(bounty: BountyAccount, now: number): CreatorAction;
 }
+
+/** The proof-mode admission method's type. */
+export type ProofAdmissionMethod = AdmissionMethod<
+  WinnerRecordAccount,
+  ProofNextAction,
+  ProofPhase
+>;
 
 /** Whether `seq` is in the winners list. */
 export function isWinner(bounty: BountyAccount, seq: number): boolean {
@@ -160,9 +190,56 @@ export const commitReveal: AdmissionMethod = {
   },
 };
 
+/** Whether a winner record shows that its wallet won this instance of the bounty. */
+export function wonThisInstance(
+  bounty: BountyAccount,
+  record: WinnerRecordAccount | null,
+): boolean {
+  return record !== null && record.bountyCreatedSlot === bounty.createdSlot;
+}
+
+/** Whether a proof-mode bounty takes proofs now: before the expiry, not refunded, a slot free (spec 15.10). */
+export function proofOpen(bounty: BountyAccount, now: number): boolean {
+  return now < bounty.revealDeadline && !bounty.refunded && bounty.winnersLen < bounty.maxWinners;
+}
+
+/**
+ * The proof-mode admission method (mode 1, spec 7.5 "Status", 15.10). A verified proof takes the
+ * next free slot and is paid at once, so `winnersLen` and `claimed` rise together and one close
+ * refunds and closes. `revealDeadline` is the expiry.
+ */
+export const proofMode: ProofAdmissionMethod = {
+  mode: MODE_PROOF,
+
+  phase(bounty, now) {
+    // All N won, or the unwon prizes went back: nothing more can be won or returned.
+    if (bounty.winnersLen >= bounty.maxWinners || bounty.refunded) return "closed";
+    return now < bounty.revealDeadline ? "open" : "settlement";
+  },
+
+  winnersFinal(bounty, now) {
+    return now >= bounty.revealDeadline || bounty.claimed === bounty.maxWinners;
+  },
+
+  solverAction(bounty, record, now) {
+    if (wonThisInstance(bounty, record)) return { kind: "nothing", reason: "paid" };
+    if (proofOpen(bounty, now)) return { kind: "solve", closesAt: bounty.revealDeadline };
+    if (record !== null) return { kind: "recover-rent", reason: "stale" };
+    return {
+      kind: "nothing",
+      reason: bounty.winnersLen >= bounty.maxWinners ? "bounty-full" : "bounty-expired",
+    };
+  },
+
+  creatorAction(bounty, now) {
+    // The rule of `close_bounty_*` is the same in both modes (spec 15.10); no winner is unpaid.
+    return commitReveal.creatorAction(bounty, now);
+  },
+};
+
 /** The admission method for a mode, or null for one this SDK does not know. */
-export function admissionFor(mode: number): AdmissionMethod | null {
-  return mode === commitReveal.mode ? commitReveal : null;
+export function admissionFor(mode: number): AdmissionMethod | ProofAdmissionMethod | null {
+  return mode === commitReveal.mode ? commitReveal : mode === proofMode.mode ? proofMode : null;
 }
 
 /** The result of a solver's submission (spec 8). */

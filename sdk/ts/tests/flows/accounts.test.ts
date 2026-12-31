@@ -307,35 +307,45 @@ describe("accounts that are not what the program writes", () => {
 });
 
 describe("mode (spec 9 'Mode')", () => {
-  async function inMode1() {
+  async function inMode(mode: number) {
     const { s, c, sub } = await live();
     s.world.setUnix(BigInt(CD) + GAP);
-    mutate(s.world, c.bounty, (d) => Uint8Array.from(d, (v, i) => (i === 9 ? 1 : v)));
+    mutate(s.world, c.bounty, (d) => Uint8Array.from(d, (v, i) => (i === 9 ? mode : v)));
     return { s, c, sub };
   }
 
-  it("a Bounty with mode 1 is missing from every listing", async () => {
-    const { s, c } = await inMode1();
+  // Mode 1 is proof mode (spec 7.5): listed, readable, closable. The commit-reveal actions refuse it.
+  it("a Bounty with mode 1 is listed as a proof-mode bounty by every filter that fits it", async () => {
+    const { s, c } = await inMode(1);
     const api = s.reader.sudokuBounty;
-    expect(await api.listBounties()).toEqual([]);
+    for (const filter of [
+      {},
+      { creator: s.creator.address },
+      { asset: "SOL" as const },
+      { mode: "proof" as const },
+    ]) {
+      const listed = await api.listBounties(filter);
+      expect(
+        listed.map((b) => [b.bounty, b.mode]),
+        JSON.stringify(filter),
+      ).toEqual([[c.bounty, "proof"]]);
+    }
+    expect(await api.listBounties({ mode: "commit-reveal" })).toEqual([]);
+    // A proof-mode status has no reveal phase: a phase filter of commit-reveal finds nothing.
     expect(await api.listBounties({ phase: "reveal" })).toEqual([]);
-    expect(await api.listBounties({ creator: s.creator.address })).toEqual([]);
-    expect(await api.listBounties({ solver: addr(s, 0) })).toEqual([]);
-    expect(await api.listBounties({ asset: "SOL" })).toEqual([]);
-    expect(c.bounty).toBeDefined();
   });
 
-  it("every action and read refuses it with a typed error naming the mode", async () => {
-    const { s, c } = await inMode1();
+  it("every read and the close work on a Bounty with mode 1; the commit-reveal actions refuse it", async () => {
+    const { s, c } = await inMode(1);
     const bounty = c.bounty;
-    const calls: [string, () => Promise<unknown>][] = [
-      ["getStatus", () => s.reader.sudokuBounty.getStatus(bounty)],
+    const status = await s.reader.sudokuBounty.getStatus(bounty);
+    expect(status.mode).toBe("proof");
+    await s.creatorClient.sudokuBounty.instructions.closeBounty({ bounty });
+    const refused: [string, () => Promise<unknown>][] = [
       ["listSubmissions", () => s.reader.sudokuBounty.listSubmissions({ bounty })],
       ["commit", () => sdk(s, 1).commit({ bounty, solution: s.solution })],
       ["reveal", () => sdk(s, 0).reveal({ bounty })],
       ["claim", () => sdk(s, 0).claim({ bounty })],
-      ["closeBounty", () => s.creatorClient.sudokuBounty.closeBounty({ bounty })],
-      ["recoverRent", () => sdk(s, 0).recoverRent({ bounty })],
       [
         "instructions.commit",
         () => sdk(s, 1).instructions.commit({ bounty, solution: s.solution }),
@@ -345,20 +355,68 @@ describe("mode (spec 9 'Mode')", () => {
         () => sdk(s, 0).instructions.reveal({ bounty, solution: s.solution }),
       ],
       ["instructions.claim", () => sdk(s, 0).instructions.claim({ bounty })],
-      [
-        "instructions.closeBounty",
-        () => s.creatorClient.sudokuBounty.instructions.closeBounty({ bounty }),
-      ],
-      ["instructions.recoverRent", () => sdk(s, 0).instructions.recoverRent({ bounty })],
     ];
     s.world.sent.length = 0;
-    for (const [name, call] of calls) {
+    for (const [name, call] of refused) {
       const e = await rejectsWith(call(), InvalidAccountError, name);
       expect(e.reason, name).toBe("unsupported-mode");
       expect(e.value, name).toBe(1);
     }
     expect(s.world.sent).toHaveLength(0);
   });
+
+  // Modes above 1 are unknown to the SDK: left out of listings, refused by everything.
+  for (const mode of [2, 255]) {
+    it(`a Bounty with mode ${mode} is missing from every listing`, async () => {
+      const { s, c } = await inMode(mode);
+      const api = s.reader.sudokuBounty;
+      expect(await api.listBounties()).toEqual([]);
+      expect(await api.listBounties({ phase: "reveal" })).toEqual([]);
+      expect(await api.listBounties({ creator: s.creator.address })).toEqual([]);
+      expect(await api.listBounties({ solver: addr(s, 0) })).toEqual([]);
+      expect(await api.listBounties({ asset: "SOL" })).toEqual([]);
+      expect(await api.listBounties({ mode: "proof" })).toEqual([]);
+      expect(await api.listBounties({ mode: "commit-reveal" })).toEqual([]);
+      expect(c.bounty).toBeDefined();
+    });
+
+    it(`every action and read refuses mode ${mode} with a typed error naming the mode`, async () => {
+      const { s, c } = await inMode(mode);
+      const bounty = c.bounty;
+      const calls: [string, () => Promise<unknown>][] = [
+        ["getStatus", () => s.reader.sudokuBounty.getStatus(bounty)],
+        ["listSubmissions", () => s.reader.sudokuBounty.listSubmissions({ bounty })],
+        ["listWinnerRecords", () => s.reader.sudokuBounty.listWinnerRecords({ bounty })],
+        ["commit", () => sdk(s, 1).commit({ bounty, solution: s.solution })],
+        ["solve", () => sdk(s, 1).solve({ bounty, solution: s.solution })],
+        ["reveal", () => sdk(s, 0).reveal({ bounty })],
+        ["claim", () => sdk(s, 0).claim({ bounty })],
+        ["closeBounty", () => s.creatorClient.sudokuBounty.closeBounty({ bounty })],
+        ["recoverRent", () => sdk(s, 0).recoverRent({ bounty })],
+        [
+          "instructions.commit",
+          () => sdk(s, 1).instructions.commit({ bounty, solution: s.solution }),
+        ],
+        [
+          "instructions.reveal",
+          () => sdk(s, 0).instructions.reveal({ bounty, solution: s.solution }),
+        ],
+        ["instructions.claim", () => sdk(s, 0).instructions.claim({ bounty })],
+        [
+          "instructions.closeBounty",
+          () => s.creatorClient.sudokuBounty.instructions.closeBounty({ bounty }),
+        ],
+        ["instructions.recoverRent", () => sdk(s, 0).instructions.recoverRent({ bounty })],
+      ];
+      s.world.sent.length = 0;
+      for (const [name, call] of calls) {
+        const e = await rejectsWith(call(), InvalidAccountError, name);
+        expect(e.reason, name).toBe("unsupported-mode");
+        expect(e.value, name).toBe(mode);
+      }
+      expect(s.world.sent).toHaveLength(0);
+    });
+  }
 });
 void board;
 void solution;

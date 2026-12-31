@@ -29,6 +29,7 @@ import {
   SUDOKU_BOUNTY_ERROR__REVEAL_NOT_OPEN,
   SUDOKU_BOUNTY_ERROR__UNSUPPORTED_MINT_EXTENSION,
   SUDOKU_BOUNTY_ERROR__UNSUPPORTED_MODE,
+  SUDOKU_BOUNTY_ERROR__UNSUPPORTED_SCHEME,
   SUDOKU_BOUNTY_ERROR__WRONG_ASSET,
   SUDOKU_BOUNTY_PROGRAM_ADDRESS,
   type SudokuBountyError,
@@ -87,7 +88,7 @@ type CreateOptions = {
   maxWinners?: number;
   prize?: bigint;
   mode?: number;
-  schemes?: number;
+  scheme?: number;
   cells?: Uint8Array;
   boxSide?: number;
   commitDeadline?: bigint;
@@ -100,7 +101,7 @@ function createArgs(o: CreateOptions = {}) {
     boxSide: o.boxSide ?? BOX,
     maxWinners: o.maxWinners ?? WINNERS,
     mode: o.mode ?? 0,
-    schemes: o.schemes ?? 0,
+    scheme: o.scheme ?? 0,
     prizePerWinner: o.prize ?? PRIZE,
     commitDeadline: o.commitDeadline ?? COMMIT_DEADLINE,
     revealDeadline: o.revealDeadline ?? REVEAL_DEADLINE,
@@ -188,7 +189,7 @@ describe("SOL bounty: the lifecycle through the generated client", () => {
       claimed: 0,
       refunded: 0,
       mode: 0,
-      schemes: 0,
+      scheme: 0,
       creator: creator.address,
       mint: ZERO_ADDRESS,
       vault: ZERO_ADDRESS,
@@ -361,10 +362,20 @@ describe("SOL bounty: the lifecycle through the generated client", () => {
 });
 
 describe("one failing call per instruction names its program error (SOL)", () => {
-  test("create_bounty_sol: a mode other than 0 is UnsupportedMode", async () => {
+  test("create_bounty_sol: mode 1 with scheme 0 is UnsupportedScheme (spec 15.10)", async () => {
     const w = await createWorld();
     const creator = await w.actor();
     const { ix } = createSol(w, creator, { mode: 1 });
+    await w.expectError(ix, SUDOKU_BOUNTY_ERROR__UNSUPPORTED_SCHEME);
+    expect(
+      getSudokuBountyErrorMessage(SUDOKU_BOUNTY_ERROR__UNSUPPORTED_SCHEME),
+    ).toMatch(/scheme/i);
+  });
+
+  test("create_bounty_sol: a mode other than 0 or 1 is UnsupportedMode", async () => {
+    const w = await createWorld();
+    const creator = await w.actor();
+    const { ix } = createSol(w, creator, { mode: 2 });
     await w.expectError(ix, SUDOKU_BOUNTY_ERROR__UNSUPPORTED_MODE);
     expect(
       getSudokuBountyErrorMessage(SUDOKU_BOUNTY_ERROR__UNSUPPORTED_MODE),
@@ -601,7 +612,7 @@ describe.each(TOKEN_PROGRAMS)("token bounty on %s", (_name, tokenProgram) => {
       claimed: 0,
       refunded: 0,
       mode: 0,
-      schemes: 0,
+      scheme: 0,
       creator: creator.address,
       mint: mint.address,
       vault,

@@ -66,12 +66,14 @@ export interface LiveBoard {
 /** Facts of a live run that a drawing may show. Null fields are not known (yet). */
 export interface LiveFacts {
   readonly scheme: SchemeInfo | null;
-  /** Bytes of the stub's proof. */
+  /** True on the simulation, where a stub prover and verifier stand in; false for a real proof (devnet). */
+  readonly stub: boolean;
+  /** Bytes of the proof: the stub's on the simulation. */
   readonly proofBytes: number | null;
   /** The transaction that carries the proof, inline: its size and the limit. */
   readonly txBytes: number | null;
   readonly txMaxBytes: number | null;
-  /** Placeholder compute units the stub verifier reported. */
+  /** Compute units the proof's transaction used: the simulation's figure, or the one read on devnet. */
   readonly computeUnits: number | null;
   /** Chunked delivery: chunks confirmed of the total. */
   readonly chunks: { readonly confirmed: number; readonly total: number } | null;

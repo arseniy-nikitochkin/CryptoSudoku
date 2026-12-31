@@ -19,7 +19,7 @@ use solana_instruction::{error::InstructionError, AccountMeta, Instruction as Ix
 use sudoku_bounty::{
     error::SudokuBountyError,
     instruction::Instruction,
-    state::{Bounty, Submission},
+    state::{Bounty, Submission, WinnerRecord},
 };
 
 fn idl() -> Value {
@@ -55,7 +55,7 @@ fn instruction_discriminants_match_the_program_both_ways() {
             accepted.push((format!("{instruction:?}"), u64::from(byte)));
         }
     }
-    assert_eq!(accepted.len(), 9);
+    assert_eq!(accepted.len(), 12);
     let mut listed_sorted = listed.clone();
     listed_sorted.sort();
     let mut accepted_sorted = accepted.clone();
@@ -65,7 +65,7 @@ fn instruction_discriminants_match_the_program_both_ways() {
 
 /// Every variant, listed once. The `match` makes the compiler refuse a new
 /// variant that is missing from this test.
-const ALL_ERRORS: [SudokuBountyError; 32] = {
+const ALL_ERRORS: [SudokuBountyError; 40] = {
     use SudokuBountyError::*;
     [
         UnsupportedVersion,
@@ -100,6 +100,14 @@ const ALL_ERRORS: [SudokuBountyError; 32] = {
         DuplicateAccounts,
         MintMismatch,
         InvalidVault,
+        UnsupportedScheme,
+        BountyExpired,
+        BountyFull,
+        AlreadyWon,
+        InvalidProofLength,
+        InvalidProofPoint,
+        InvalidProof,
+        InvalidVerifyingKey,
     ]
 };
 
@@ -138,7 +146,15 @@ fn every_variant_is_in_the_list(e: SudokuBountyError) {
         | BountyMismatch
         | DuplicateAccounts
         | MintMismatch
-        | InvalidVault => {}
+        | InvalidVault
+        | UnsupportedScheme
+        | BountyExpired
+        | BountyFull
+        | AlreadyWon
+        | InvalidProofLength
+        | InvalidProofPoint
+        | InvalidProof
+        | InvalidVerifyingKey => {}
     }
 }
 
@@ -161,10 +177,10 @@ fn error_names_and_codes_match_the_program_both_ways() {
     listed.sort();
     program.sort();
     assert_eq!(listed, program);
-    // The codes are the consecutive run 6000..=6031 of spec 5.7.
+    // The codes are the consecutive run 6000..=6039 of spec 5.7.
     let mut codes: Vec<u64> = program.iter().map(|(_, c)| *c).collect();
     codes.sort();
-    assert_eq!(codes, (6000..6032).collect::<Vec<u64>>());
+    assert_eq!(codes, (6000..6040).collect::<Vec<u64>>());
 }
 
 fn width(ty: &Value) -> usize {
@@ -248,7 +264,7 @@ fn bounty_layout_matches_the_program_accessors() {
             ("claimed", vec![b.claimed()]),
             ("refunded", vec![u8::from(b.refunded())]),
             ("mode", vec![b.mode()]),
-            ("schemes", le(u64::from(b.schemes()), 2)),
+            ("scheme", le(u64::from(b.scheme()), 2)),
             ("creator", b.creator().as_ref().to_vec()),
             ("mint", b.mint().as_ref().to_vec()),
             ("vault", b.vault().as_ref().to_vec()),
@@ -295,7 +311,37 @@ fn submission_layout_matches_the_program_accessors() {
 }
 
 #[test]
+fn winner_record_layout_matches_the_program_accessors() {
+    let idl = idl();
+    let (fields, size) = layout(&idl, "WinnerRecord");
+    assert_eq!(size, WinnerRecord::LEN);
+    assert_eq!(size, 75, "spec 15.10");
+    let mut data = pattern(size);
+    data[0] = 100;
+    let w = WinnerRecord::from_bytes(&data).expect("exact size");
+    let le = |v: u64, n: usize| v.to_le_bytes()[..n].to_vec();
+    compare(
+        &fields,
+        &data,
+        vec![
+            ("discriminator", vec![w.discriminator()]),
+            ("version", vec![w.version()]),
+            ("bump", vec![w.bump()]),
+            ("bounty", w.bounty().as_ref().to_vec()),
+            ("solver", w.solver().as_ref().to_vec()),
+            ("bountyCreatedSlot", le(w.bounty_created_slot(), 8)),
+        ],
+    );
+}
+
+#[test]
 fn the_program_refuses_data_of_another_size() {
+    for len in [WinnerRecord::LEN - 1, WinnerRecord::LEN + 1] {
+        assert!(
+            WinnerRecord::from_bytes(&vec![0; len]).is_err(),
+            "winner record of {len}"
+        );
+    }
     for len in [Bounty::LEN - 1, Bounty::LEN + 1] {
         assert!(
             Bounty::from_bytes(&vec![0; len]).is_err(),
@@ -334,6 +380,10 @@ fn valid_data(name: &str) -> Vec<u8> {
         "CloseBountySol" => vec![6],
         "CloseBountyToken" => vec![7],
         "CloseSubmission" => vec![8],
+        // An empty proof: discriminator and a zero length prefix.
+        "SubmitProofSol" => vec![9, 0, 0, 0, 0],
+        "SubmitProofToken" => vec![10, 0, 0, 0, 0],
+        "CloseWinnerRecord" => vec![11],
         other => panic!("unknown instruction {other}"),
     }
 }
@@ -369,6 +419,9 @@ fn each_instruction_needs_exactly_the_accounts_the_idl_lists() {
         ("CloseBountySol", 2),
         ("CloseBountyToken", 6),
         ("CloseSubmission", 3),
+        ("SubmitProofSol", 4),
+        ("SubmitProofToken", 8),
+        ("CloseWinnerRecord", 3),
     ];
     for (name, count) in expected {
         let listed = array(&idl, "instructions")

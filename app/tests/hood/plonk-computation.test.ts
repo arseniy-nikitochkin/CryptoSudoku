@@ -111,7 +111,7 @@ describe("the gate table on the lab sample", () => {
         BigInt(g.q.M) * g.a * g.b +
         BigInt(g.q.C) +
         g.pi;
-      // The wallet's two rows hold over BN254's scalar field; every other row over the integers.
+      // The wallet's two rows hold over BLS12-381's scalar field; every other row over the integers.
       const modulus = g.kind === "wallet" || g.where === "wallet" ? R : null;
       expect(modulus ? md(sum, R) : sum, `gate ${i + 1} (${g.where})`).toBe(0n);
       expect(g.ok).toBe(true);
@@ -119,9 +119,9 @@ describe("the gate table on the lab sample", () => {
     expect(data.firstBroken).toBeNull();
   });
 
-  it("in the toy field F_65537 every row holds too, except the wallet's product, whose wires are reduced from BN254's field", () => {
+  it("in the toy field F_65537 every row holds too, except the wallet's product, whose wires are reduced from BLS12-381's field", () => {
     const failing = ref.gates.flatMap((g, i) => (gateResultToy(g) === 0n ? [] : [i]));
-    // The wallet's own rows are checked over BN254; in F_65537 only the product row can fail.
+    // The wallet's own rows are checked over BLS12-381; in F_65537 only the product row can fail.
     expect(failing.every((i) => ref.gates[i]?.modR)).toBe(true);
     for (const [i, g] of ref.gates.entries())
       if (!g.modR) expect(gateResult(g), `gate ${i + 1}`).toBe(0n);
@@ -276,7 +276,7 @@ describe("the grand product z and the transcript's challenges on the lab sample"
     expect(data.z.map(BigInt)).toEqual(z);
   });
 
-  it("the transcript's challenges follow the documented order: β from the public inputs and [a], [b], [c]; γ from β; α from β, γ and [z]; ζ outside the domain from α and the quotient's parts; v from ζ and the six evaluations; u from the opening proofs", () => {
+  it("the transcript's challenges follow the order of spec 15.16: γ from the key, the public inputs and [a], [b], [c]; β from γ; α from β and [z]; ζ outside the domain from α and the quotient's parts; v from ζ and the six evaluations; u from ζ, v, [z] and the opening proofs", () => {
     const mine = replayTranscript(
       128,
       ref.publicInputs,
@@ -296,17 +296,17 @@ describe("the grand product z and the transcript's challenges on the lab sample"
   });
 
   it("the challenges are the first bytes of the SHA-256 the page shows: each hash's hex starts the challenge's value", () => {
-    for (const name of ["beta", "gamma", "alpha", "zeta", "v", "u"] as const) {
+    for (const name of ["gamma", "beta", "alpha", "zeta", "v", "u"] as const) {
       const hex = data.prover.hex[name];
       expect(hex).toMatch(/^[0-9a-f]{8}$/);
     }
     // The value is the first three bytes, mod p, whenever the first hash was usable.
-    const h = data.prover.hex.beta;
+    const h = data.prover.hex.gamma;
     const value = BigInt(`0x${h.slice(0, 6)}`) % P;
-    expect(BigInt(data.prover.beta)).toBe(value);
+    expect(BigInt(data.prover.gamma)).toBe(value);
   });
 
-  it("a challenge changes when anything absorbed before it changes: another commitment moves β, and everything drawn after it", () => {
+  it("a challenge changes when anything absorbed before it changes: another wire commitment moves γ, and everything drawn after it, u included", () => {
     const base = replayTranscript(
       128,
       ref.publicInputs,
@@ -319,12 +319,35 @@ describe("the grand product z and the transcript's challenges on the lab sample"
       { ...data.drawn.commitments, a: flipFirst(data.drawn.commitments.a) },
       toBig(data.evaluations),
     );
-    expect(other.beta).not.toBe(base.beta);
-    expect(other.gamma).not.toBe(base.gamma);
-    expect(other.alpha).not.toBe(base.alpha);
-    expect(other.zeta).not.toBe(base.zeta);
-    // u hears only the opening proofs.
-    expect(other.u).toBe(base.u);
+    for (const k of ["gamma", "beta", "alpha", "zeta", "v", "u"] as const)
+      expect(other[k], k).not.toBe(base[k]);
+  });
+
+  it("γ is drawn before β, and each is drawn from what the spec says: [z] moves α onward but not γ or β; the opening proofs move u alone", () => {
+    const base = replayTranscript(
+      128,
+      ref.publicInputs,
+      data.drawn.commitments,
+      toBig(data.evaluations),
+    );
+    const otherZ = replayTranscript(
+      128,
+      ref.publicInputs,
+      { ...data.drawn.commitments, z: flipFirst(data.drawn.commitments.z) },
+      toBig(data.evaluations),
+    );
+    expect(otherZ.gamma).toBe(base.gamma);
+    expect(otherZ.beta).toBe(base.beta);
+    for (const k of ["alpha", "zeta", "u"] as const) expect(otherZ[k], k).not.toBe(base[k]);
+    const otherW = replayTranscript(
+      128,
+      ref.publicInputs,
+      { ...data.drawn.commitments, wzetaw: flipFirst(data.drawn.commitments.wzetaw) },
+      toBig(data.evaluations),
+    );
+    for (const k of ["gamma", "beta", "alpha", "zeta", "v"] as const)
+      expect(otherW[k], k).toBe(base[k]);
+    expect(otherW.u).not.toBe(base.u);
   });
 
   it("σ₁(ζ) and σ₂(ζ) are the permutation columns' polynomials at ζ, recomputed by Lagrange interpolation here", () => {
@@ -372,11 +395,11 @@ describe("ζ lies outside the domain, whatever the inputs", () => {
   }
 
   /**
-   * Wallets, by index into `address`, found by scanning 4,000 of them with the reference: for these
+   * Wallets, by index into `address`, found by scanning 3,000 of them with the reference: for these
    * the first hash drawn for ζ lies inside the 128-row domain, so the rule that ζ lies outside it
    * decides the value. Fixed here so the test is cheap and does not depend on a scan.
    */
-  const IN_DOMAIN_FIRST = [905, 1134, 1192, 1691, 2516, 2868, 3912];
+  const IN_DOMAIN_FIRST = [334, 538, 635, 803, 1354, 1864, 2663];
   const ORDINARY = [0, 1, 2, 3, 4, 5];
 
   for (const [name, wallets, retries] of [
@@ -460,16 +483,15 @@ describe("a copied proof: the verifier's replayed challenges and PI(ζ) differ",
     const forA = replayTranscript(128, ref.publicInputs, data.drawn.commitments, evals);
     const inputsB = [...ref.publicInputs.slice(0, -1), walletOf(SAMPLE_WALLET_B)];
     const forB = replayTranscript(128, inputsB, data.drawn.commitments, evals);
-    for (const k of ["beta", "gamma", "alpha", "zeta", "v", "u"] as const) {
+    for (const k of ["gamma", "beta", "alpha", "zeta", "v", "u"] as const) {
       expect(BigInt(data.prover[k]), `prover ${k}`).toBe(forA[k]);
       expect(BigInt(data.verifier[k]), `verifier ${k}`).toBe(forB[k]);
     }
   });
 
-  it("every challenge but u differs, because the public inputs are absorbed first and u hears only the opening proofs", () => {
-    for (const k of ["beta", "gamma", "alpha", "zeta", "v"] as const)
+  it("every challenge differs, because the public inputs are absorbed first and u hears everything before it, ζ and v included", () => {
+    for (const k of ["gamma", "beta", "alpha", "zeta", "v", "u"] as const)
       expect(data.verifier[k], k).not.toBe(data.prover[k]);
-    expect(data.verifier.u).toBe(data.prover.u);
   });
 
   it("PI(ζ) differs, and each is the one for its own ζ and inputs", () => {
@@ -574,7 +596,7 @@ describe("boards with more givens: the table is padded to 256 rows", () => {
           data.drawn.commitments,
           toBig(data.evaluations),
         );
-        for (const k of ["beta", "gamma", "alpha", "zeta", "v", "u"] as const)
+        for (const k of ["gamma", "beta", "alpha", "zeta", "v", "u"] as const)
           expect(BigInt(data.prover[k]), k).toBe(mine[k]);
         expect(pow(mine.zeta, BigInt(domain))).not.toBe(1n);
         expect(BigInt(data.atZeta.prover.pi)).toBe(

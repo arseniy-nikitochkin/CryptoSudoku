@@ -14,6 +14,12 @@ import {
   getBountySize,
   getSubmissionDecoder,
   getSubmissionSize,
+  decodeWinnerRecord,
+  fetchWinnerRecord,
+  getWinnerRecordDecoder,
+  getWinnerRecordEncoder,
+  getWinnerRecordSize,
+  WINNER_RECORD_DISCRIMINATOR,
   SUDOKU_BOUNTY_PROGRAM_ADDRESS,
 } from "../src/generated/index.ts";
 import { b58encode, i64le, u16le, u32le, u64le } from "./support/encoding.ts";
@@ -39,7 +45,7 @@ const BOUNTY = {
   claimed: 7,
   refunded: 5,
   mode: 3,
-  schemes: 0x0a0b,
+  scheme: 0x0a0b,
   creator: addressBytes(0x01),
   mint: addressBytes(0x51),
   vault: addressBytes(0xa1),
@@ -64,7 +70,7 @@ const BOUNTY_OFFSETS = {
   claimed: 7,
   refunded: 8,
   mode: 9,
-  schemes: 10,
+  scheme: 10,
   creator: 12,
   mint: 44,
   vault: 76,
@@ -92,7 +98,7 @@ function bountyBytes(): Uint8Array {
   data[o.claimed] = BOUNTY.claimed;
   data[o.refunded] = BOUNTY.refunded;
   data[o.mode] = BOUNTY.mode;
-  data.set(u16le(BOUNTY.schemes), o.schemes);
+  data.set(u16le(BOUNTY.scheme), o.scheme);
   data.set(BOUNTY.creator, o.creator);
   data.set(BOUNTY.mint, o.mint);
   data.set(BOUNTY.vault, o.vault);
@@ -181,7 +187,7 @@ describe("Bounty", () => {
     expect(b.claimed).toBe(7);
     expect(b.refunded).toBe(5);
     expect(b.mode).toBe(3);
-    expect(b.schemes).toBe(0x0a0b);
+    expect(b.scheme).toBe(0x0a0b);
     expect(b.creator).toBe(b58encode(BOUNTY.creator));
     expect(b.mint).toBe(b58encode(BOUNTY.mint));
     expect(b.vault).toBe(b58encode(BOUNTY.vault));
@@ -319,6 +325,87 @@ describe("Submission", () => {
     const fetched = await fetchSubmission(world.client.rpc, address);
     expect(fetched.data.seq).toBe(0xcafe_f00d);
     expect(fetched.data.solver).toBe(b58encode(SUBMISSION.solver));
+  });
+});
+
+describe("WinnerRecord (spec 15.10)", () => {
+  const WINNER = {
+    version: 0x13,
+    bump: 0x24,
+    bounty: addressBytes(0x31),
+    solver: addressBytes(0x71),
+    bountyCreatedSlot: 0x1807_f6e5_d4c3_b2a1n,
+  };
+  const OFFSETS = { discriminator: 0, version: 1, bump: 2, bounty: 3, solver: 35, bounty_created_slot: 67, end: 75 };
+
+  function winnerBytes(): Uint8Array {
+    const data = new Uint8Array(OFFSETS.end);
+    data[OFFSETS.discriminator] = 3;
+    data[OFFSETS.version] = WINNER.version;
+    data[OFFSETS.bump] = WINNER.bump;
+    data.set(WINNER.bounty, OFFSETS.bounty);
+    data.set(WINNER.solver, OFFSETS.solver);
+    data.set(u64le(WINNER.bountyCreatedSlot), OFFSETS.bounty_created_slot);
+    return data;
+  }
+
+  test("the layout adds up to 75 bytes, the discriminator is 3 and the client agrees", () => {
+    expect([1, 1, 1, 32, 32, 8].reduce((a, b) => a + b, 0)).toBe(75);
+    expect(getWinnerRecordSize()).toBe(75);
+    expect(WINNER_RECORD_DISCRIMINATOR).toBe(3);
+  });
+
+  test("every field decodes to the value placed at its offset", () => {
+    const w = getWinnerRecordDecoder().decode(winnerBytes());
+    expect(w.discriminator).toBe(3);
+    expect(w.version).toBe(0x13);
+    expect(w.bump).toBe(0x24);
+    expect(w.bounty).toBe(b58encode(WINNER.bounty));
+    expect(w.solver).toBe(b58encode(WINNER.solver));
+    expect(w.bountyCreatedSlot).toBe(0x1807_f6e5_d4c3_b2a1n);
+    expect(b58encode(WINNER.bounty)).not.toBe(b58encode(WINNER.solver));
+  });
+
+  test("encoding writes the discriminator and the same 75 bytes back", () => {
+    const encoded75 = getWinnerRecordEncoder().encode({
+      version: WINNER.version,
+      bump: WINNER.bump,
+      bounty: b58encode(WINNER.bounty) as Address,
+      solver: b58encode(WINNER.solver) as Address,
+      bountyCreatedSlot: WINNER.bountyCreatedSlot,
+    });
+    expect(Array.from(encoded75)).toEqual(Array.from(winnerBytes()));
+  });
+
+  test("a field's bytes change only that field", () => {
+    const reference = getWinnerRecordDecoder().decode(winnerBytes()) as Record<string, unknown>;
+    for (const [name, offset] of Object.entries(OFFSETS)) {
+      if (name === "end") continue;
+      const data = winnerBytes();
+      data[offset] = (data[offset]! + 1) & 0xff;
+      const changed = getWinnerRecordDecoder().decode(data) as Record<string, unknown>;
+      const different = Object.keys(reference).filter(
+        (key) => JSON.stringify(reference[key], bigintReplacer) !== JSON.stringify(changed[key], bigintReplacer),
+      );
+      expect(different, `offset ${offset} (${name})`).toHaveLength(1);
+    }
+  });
+
+  test("one byte short is refused; the decoder does not check the discriminator", () => {
+    expect(() => getWinnerRecordDecoder().decode(winnerBytes().subarray(0, 74))).toThrow();
+    const wrong = winnerBytes();
+    wrong[0] = 2;
+    expect(getWinnerRecordDecoder().decode(wrong).discriminator).toBe(2);
+  });
+
+  test("decodeWinnerRecord keeps the address; fetchWinnerRecord reads the account from the chain", async () => {
+    const address = b58encode(addressBytes(0x66)) as Address;
+    expect(decodeWinnerRecord(encoded(address, winnerBytes())).address).toBe(address);
+    const world = await createWorld();
+    world.svm.setAccount(encoded(address, winnerBytes()));
+    const fetched = await fetchWinnerRecord(world.client.rpc, address);
+    expect(fetched.data.solver).toBe(b58encode(WINNER.solver));
+    expect(fetched.data.bountyCreatedSlot).toBe(0x1807_f6e5_d4c3_b2a1n);
   });
 });
 

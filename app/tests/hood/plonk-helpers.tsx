@@ -43,29 +43,31 @@ export async function plonkRun(options: PlonkRunOptions = {}): Promise<ProofRun>
     gw.subscribe((e) => raw.push(e));
     const creator = await gw.simulation.addDemoSigner("creator");
     const solver = await gw.simulation.addDemoSigner("solver");
-    const scheme = schemeByKey("plonk-circom");
+    const scheme = schemeByKey("plonk-gnark");
     const p = puzzle(boxSide, 9);
     const made = await gw.createBounty(
       createInput(p, {
         mode: "proof",
-        schemes: [scheme.id],
+        scheme: scheme.id,
         winners: 2,
         schedule: { expiresIn: 3_600 },
       }),
       { signer: creator },
     );
     if (options.again) {
-      await gw.proveAndSubmit(
-        { bounty: made.bounty, solution: p.solution, scheme: scheme.id },
-        { signer: solver },
-      );
+      await gw.proveAndSubmit({ bounty: made.bounty, solution: p.solution }, { signer: solver });
     }
     if (options.expire) await gw.simulation.jumpTo(made.bounty, "expiry");
     const solution = options.wrong ? repeated(p.solution, p.givens) : p.solution;
     const startedAt = raw.length;
     let error: unknown = null;
     await gw
-      .proveAndSubmit({ bounty: made.bounty, solution, scheme: scheme.id }, { signer: solver })
+      // A refusal by a check before the verifier reaches the program only when the gateway's own
+      // early checks (7.5) are skipped; a wrong solution is refused before anything is sent.
+      .proveAndSubmit(
+        { bounty: made.bounty, solution },
+        { signer: solver, unchecked: options.expire === true || options.again === true },
+      )
       .catch((e: unknown) => {
         error = e;
       });
@@ -105,7 +107,7 @@ export function submitTx(run: ProofRun): string {
 /**
  * The run cut so that the verifier refuses the proof: every event up to the
  * submit transaction being sent, then the verifier's check `verify` failing
- * with `ProofRejected`, the transaction failed and the operation failed. The
+ * with `InvalidProof`, the transaction failed and the operation failed. The
  * simulation does not refuse an honest proof on its own, so this is the shape
  * a real refusal takes (a failed program check, a landed transaction), written
  * out.
@@ -134,7 +136,7 @@ export function withRejectedProof(run: ProofRun): ChainEvent[] {
   };
   const error = {
     kind: "program",
-    error: "ProofRejected",
+    error: "InvalidProof",
     code: null,
     instruction: "submit_proof_sol",
     instructionIndex: 2,
@@ -155,7 +157,7 @@ export function withRejectedProof(run: ProofRun): ChainEvent[] {
       checkId: "verify",
       kind: "state",
       status: "fail",
-      error: "ProofRejected",
+      error: "InvalidProof",
     }),
     next({
       type: "tx.failed",

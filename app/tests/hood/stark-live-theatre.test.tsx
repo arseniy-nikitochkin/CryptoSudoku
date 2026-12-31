@@ -332,7 +332,7 @@ describe("a step the program refuses", () => {
     expect(shownStage()).toBe("verdict");
     expect(view()).toContain("Rejected");
     expect(summary().length).toBeGreaterThan(20);
-    expect(summary()).toMatch(/rejected|refused|ProofRejected|verifier/i);
+    expect(summary()).toMatch(/rejected|refused|InvalidProof|verifier/i);
   });
 
   it("step 1 refused fails the first verification stage, and nothing of the later stages is reached", async () => {

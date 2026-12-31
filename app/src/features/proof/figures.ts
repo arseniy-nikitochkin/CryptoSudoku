@@ -1,11 +1,15 @@
 /**
- * Words and numbers for the proof-mode preview's figures (spec 8, 15.4, 15.5,
- * 15.7). Two kinds, never mixed: the spec's estimates, with their source, and
- * the stub provers' placeholders, which are not figures of any scheme.
+ * Words and numbers for the schemes' figures (spec 8 "Figures", 15.4, 15.7,
+ * 15.12, 15.14, `docs/compute.md`). Each figure is one of three, never mixed:
+ * a measurement, marked as measured and on what; else the spec's estimate,
+ * with its source; else the stub prover's placeholder, which is not a figure
+ * of any scheme.
  */
 
 import type { Figure, FigureUnit, SchemeInfo } from "../../chain/index.ts";
+import { measuredFor } from "../../chain/index.ts";
 import { formatInteger } from "../../lib/format.ts";
+import type { BoxSide } from "../../sudoku/index.ts";
 
 /** Bytes as the spec writes them: 1,024 or 1,000 as "1 KB", 100,000 as "100 KB", else exact. */
 function bytesText(value: number): string {
@@ -14,6 +18,7 @@ function bytesText(value: number): string {
   return `${formatInteger(value)} B`;
 }
 
+/** A value in its unit; times are given in milliseconds. */
 function unitText(value: number, unit: FigureUnit): string {
   switch (unit) {
     case "bytes":
@@ -23,13 +28,12 @@ function unitText(value: number, unit: FigureUnit): string {
     case "transactions":
       return value === 1 ? "1 transaction" : `${formatInteger(value)} transactions`;
     case "seconds":
-      return `${formatInteger(value)} s`;
+      return msText(value);
   }
 }
 
-/** A spec estimate in words: "192 B to 384 B", "under 1 KB", "about 968,000 CU", "none in the spec". */
-export function estimateText(figure: Figure): string {
-  if (!figure.known) return "none in the spec";
+/** A spec estimate in words: "192 B to 384 B", "under 1 KB", "over 148,000 CU". */
+function estimateText(figure: Extract<Figure, { measured: false; known: true }>): string {
   const about = figure.approximate ? "about " : "";
   const { min, max, unit } = figure;
   if (min !== null && max !== null) {
@@ -39,11 +43,6 @@ export function estimateText(figure: Figure): string {
   if (max !== null) return `${figure.approximate ? "up to about" : "under"} ${unitText(max, unit)}`;
   if (min !== null) return `over ${unitText(min, unit)}`;
   return "none in the spec";
-}
-
-/** Where an estimate comes from: "spec 15.4", or the reason there is none. */
-export function estimateSource(figure: Figure): string {
-  return figure.known ? figure.source : figure.note;
 }
 
 /** Transactions the stub sends for one proof: one inline; buffer, chunks, verify steps and the final one, chunked. */
@@ -84,59 +83,80 @@ export function msText(ms: number): string {
   return `${(ms / 1_000).toFixed(1)} s`;
 }
 
-/** One row of the comparison: the spec's estimate and the stub's placeholder. */
+/** How a figure is marked (spec 8 "Figures"). */
+export type FigureMark = "measured" | "estimate" | "placeholder";
+
+/** One figure of a scheme for one board size, with its mark. */
 export interface FigureRow {
   readonly key: "proof" | "time" | "verify" | "transactions";
   readonly label: string;
-  readonly estimate: string;
+  readonly value: string;
+  readonly mark: FigureMark;
+  /** The mark in a few words: "Measured", "Spec 15.4 estimate", "Placeholder". */
+  readonly markText: string;
+  /** Where it was measured, the estimate's note, or what the placeholder is. */
   readonly source: string;
-  /** The estimate with its section, "Spec 15.4: 192 B to 384 B", or "Spec: none". */
-  readonly cited: string;
-  readonly placeholder: string;
 }
 
-function cited(figure: Figure): string {
-  if (!figure.known) return "Spec: none";
-  return `Spec ${figure.source.replace("spec ", "")}: ${estimateText(figure)}`;
+function row(
+  key: FigureRow["key"],
+  label: string,
+  figure: Figure,
+  boxSide: BoxSide,
+  placeholder: string,
+): FigureRow {
+  if (figure.measured) {
+    const value = measuredFor(figure, boxSide);
+    return {
+      key,
+      label,
+      value: value === null ? "" : unitText(value, figure.unit),
+      mark: "measured",
+      markText: "Measured",
+      source:
+        figure.note === null
+          ? `Measured: ${figure.where}.`
+          : `Measured: ${figure.where}. ${figure.note}`,
+    };
+  }
+  if (figure.known) {
+    return {
+      key,
+      label,
+      value: estimateText(figure),
+      mark: "estimate",
+      markText: `${figure.source.replace("spec", "Spec")} estimate`,
+      source:
+        figure.note === null
+          ? `Estimate from ${figure.source}.`
+          : `Estimate from ${figure.source}: ${figure.note}.`,
+    };
+  }
+  return {
+    key,
+    label,
+    value: placeholder,
+    mark: "placeholder",
+    markText: "Placeholder",
+    source: `Placeholder: the stub prover's value, not a figure of this scheme. ${figure.note}`,
+  };
 }
 
-/** The four figures the menus show, each as estimate and placeholder. */
-export function figureRows(scheme: SchemeInfo): readonly FigureRow[] {
+/** The four figures the menus show for a board size, each with its mark. */
+export function figureRows(scheme: SchemeInfo, boxSide: BoxSide): readonly FigureRow[] {
   const f = scheme.figures;
   const txs = stubTransactions(scheme);
   return [
-    {
-      key: "proof",
-      label: "Proof size",
-      estimate: estimateText(f.proofSize),
-      source: estimateSource(f.proofSize),
-      cited: cited(f.proofSize),
-      placeholder: `${formatInteger(scheme.stub.proofBytes)} B`,
-    },
-    {
-      key: "time",
-      label: "Proving",
-      estimate: estimateText(f.browserProvingTime),
-      source: estimateSource(f.browserProvingTime),
-      cited: cited(f.browserProvingTime),
-      placeholder: msText(stubProveMs(scheme)),
-    },
-    {
-      key: "verify",
-      label: "Verify",
-      estimate: estimateText(f.verifyCompute),
-      source: estimateSource(f.verifyCompute),
-      cited: cited(f.verifyCompute),
-      placeholder: `${formatInteger(scheme.stub.verifyComputeUnits)} CU`,
-    },
-    {
-      key: "transactions",
-      label: "Transactions",
-      estimate: estimateText(f.transactions),
-      source: estimateSource(f.transactions),
-      cited: cited(f.transactions),
-      placeholder: txs === 1 ? "1" : formatInteger(txs),
-    },
+    row("proof", "Proof size", f.proofSize, boxSide, `${formatInteger(scheme.stub.proofBytes)} B`),
+    row("time", "Proving", f.browserProvingTime, boxSide, msText(stubProveMs(scheme))),
+    row(
+      "verify",
+      "Compute",
+      f.verifyCompute,
+      boxSide,
+      `${formatInteger(scheme.stub.verifyComputeUnits)} CU`,
+    ),
+    row("transactions", "Transactions", f.transactions, boxSide, formatInteger(txs)),
   ];
 }
 

@@ -6,7 +6,7 @@
 
 This file says which files are created, how the code is divided into swappable modules, the order of work, who writes and reviews each part, and what counts as proof that a part is done. Section numbers without a file name refer to `spec.md`. Sections of this file are written as "plan section N".
 
-The work has two phases. Phase 1 ships commit-reveal. Phase 2 adds zero-knowledge proof schemes beside it and starts only after phase 1 is delivered.
+The work has two phases. Phase 1 ships commit-reveal. Phase 2 adds zero-knowledge proof schemes beside it.
 
 ## 1. Files that change
 
@@ -26,11 +26,14 @@ The work has two phases. Phase 1 ships commit-reveal. Phase 2 adds zero-knowledg
 | `app/` | Web app: TanStack Start, and `wrangler.jsonc` for the Cloudflare Worker that renders it | M9 |
 | `README.md` | Build, test and deploy instructions | M0, completed in M10 |
 | `docs/spec.md` | Change log (16), limitations and pre-mainnet list (14) | Throughout, completed in M10 |
-| `prototype/`, `circuits/`, `circuits/convert/`, `program/src/admission/proof/`, `sdk/*/provers/` | Phase 2: the M11 prototype, circuits and setup scripts, key and proof converters, proof admission, prover modules. Paths are a sketch until M12 | M11 to M17 |
+| `prototypes/groth16-4x4/` | The measured prototype: 4x4 circuit, browser prover, verifier program. Not part of the product | M11 |
+| `circuits/arkworks/`, `circuits/vectors/` | The first scheme's circuit, prover, key converter and test-key setup, its proving keys, and the shared vectors of the public-input encoding | M13 |
+| `program/src/admission/proof/` | `submit_proof_*`, `close_winner_record`, the scheme table, the public inputs, the Groth16 verifier and the verifying keys | M13 |
+| `sdk/*/provers/`, further circuits and verifiers | Prover modules and the later schemes. Paths are a sketch | M14 to M17 |
 
 ## 2. Modular architecture and how modules are swapped
 
-This section is the build-level view of sections 4 and 15.2. Solid lines are phase 1 and are built as drawn. Dashed lines are phase 2 and are a sketch: milestone M12 fixes their names in the spec before any phase 2 code is written. Where this section and the spec differ, the spec governs.
+This section is the build-level view of sections 4 and 15.2. Solid lines are phase 1 and are built as drawn. Dashed lines are phase 2. Those of the program follow spec 15.10 to 15.12; those of the clients are a sketch until M14. Where this section and the spec differ, the spec governs.
 
 ### 2.1 The program's modules
 
@@ -41,12 +44,12 @@ flowchart TD
   IX["Instruction: the first byte selects the handler"] --> DISPATCH["Entrypoint and dispatch"]
   DISPATCH --> SETTLE["settlement/<br/>create_bounty_*, close_bounty_*"]
   DISPATCH --> CR["admission/commit_reveal/<br/>commit, reveal, claim_*, close_submission<br/>and the hooks of mode 0"]
-  DISPATCH -.-> PROOF["admission/proof/ (phase 2)<br/>submit_proof_sol, submit_proof_token,<br/>closing a winner record, and the hooks of mode 1"]
+  DISPATCH -.-> PROOF["admission/proof/ (phase 2)<br/>submit_proof_sol, submit_proof_token,<br/>close_winner_record, and the hooks of mode 1"]
   SETTLE -- "mode 0 hooks: creation checks,<br/>are the winners final?" --> CR
   SETTLE -. "mode 1 hooks" .-> PROOF
   PROOF -. "mode 1, scheme accepted:<br/>select verifier and key" .-> TABLE["Scheme table<br/>id to verifier, one key per board size"]
   TABLE -.-> G16["Groth16 verifier<br/>our own, BLS12-381, step 1"]
-  TABLE -.-> PLONK["PLONK verifier<br/>mosaic-plonk, step 2"]
+  TABLE -.-> PLONK["PLONK verifier<br/>our own, step 2"]
   TABLE -.-> STARK["Hash-based STARK verifier<br/>to be written, step 3"]
   SETTLE -- "deposit, refund, close" --> ROUTINES
   CR -- "claim_*: pay one prize" --> ROUTINES
@@ -70,10 +73,10 @@ flowchart TD
   CR --> CRIX["commit, reveal, claim_*"]
   ADM -. "mode 1" .-> PR["proof<br/>load the prover for the bounty's scheme<br/>from the provers registered in this SDK"]
   PR -.-> PROVE["SolutionProver.prove<br/>givens, solution, wallet"]
-  PROVE -.-> G["Groth16, step 1<br/>arkworks, Circom, gnark"]
-  PROVE -.-> P["PLONK, step 2<br/>Circom with snarkjs, devnet only"]
+  PROVE -.-> G["Groth16, step 1<br/>arkworks, gnark, Circom"]
+  PROVE -.-> P["PLONK, step 2<br/>gnark, devnet only"]
   PROVE -.-> S["Hash-based STARK, step 3<br/>Plonky3 in hiding mode, believed post-quantum"]
-  G -. "proof fits one transaction" .-> SUBMIT["submit_proof_*<br/>scheme id and proof"]
+  G -. "proof fits one transaction" .-> SUBMIT["submit_proof_*<br/>the proof"]
   P -. "expected to fit one transaction,<br/>measured in M16" .-> SUBMIT
   S -. "proof too large for one transaction" .-> CHUNK["Upload in chunks to a temporary account<br/>bound to the signer, then verify<br/>over several transactions"]
 ```
@@ -98,24 +101,24 @@ sequenceDiagram
   SDK->>Prover: ★ load the module for the bounty's scheme, first use only
   SDK->>Prover: ★ prove(givens, solution, wallet)
   Prover-->>SDK: proof bytes
-  SDK->>Program: submit_proof_* with ★ the scheme id and the proof
-  Note over SDK,Program: The program checks, in order:<br/>1. bounty.mode == 1, the bounty has not expired,<br/>and refunded is not set<br/>2. a winner slot is free<br/>3. the scheme id in the instruction is the bounty's scheme<br/>4. no winner record exists for this wallet<br/>and this bounty instance<br/>5. public inputs = givens + signer, built by the program<br/>6. ★ the scheme's verifier accepts the proof<br/>under its key for this board size<br/>7. create the winner record and pay one prize<br/>through the settlement routine
+  SDK->>Program: submit_proof_* with the proof
+  Note over SDK,Program: The program checks, in order:<br/>1. bounty.asset matches and bounty.mode == 1<br/>2. the bounty has not expired and is not refunded<br/>3. a winner slot is free<br/>4. ★ this build has a key for the bounty's scheme<br/>and board size<br/>5. no winner record exists for this wallet<br/>and this bounty instance<br/>6. for tokens: mint, vault and destination<br/>7. public inputs = signer + givens, built by the program<br/>8. ★ the scheme's verifier accepts the proof<br/>Then it creates the winner record and pays one prize<br/>through the settlement routine (15.10)
   Program-->>SDK: paid
   SDK-->>App: result
 ```
 
-This is the path for Groth16 and PLONK. For a STARK the proof first arrives through an upload bound to the signer, verification is spread over several transactions, and checks 1 to 4 are made again in the final one.
+This is the path for Groth16 and PLONK. For a STARK the proof first arrives through an upload bound to the signer, verification is spread over several transactions, and checks 1 to 6 are made again in the final one.
 
 ### 2.4 The two switches
 
 | Switch | Who sets it | Where it lives | What it selects |
 | --- | --- | --- | --- |
 | Mode | The creator, at creation | `mode` byte in the Bounty (5.1) | Which admission module accepts the bounty |
-| Scheme | The creator, at creation | `schemes` in the Bounty (5.1): one scheme, in a form fixed by M12 (15.2) | Which prover the solver's SDK runs, and which verifier and key check every proof sent to the bounty |
+| Scheme | The creator, at creation | `scheme` in the Bounty (5.1): the id of one scheme (15.2) | Which prover the solver's SDK runs, and which verifier and key check every proof sent to the bounty |
 
 ### 2.5 Interfaces
 
-The function and type names below are a sketch. The spec names the same things in words, and M12 fixes the phase 2 names.
+The names of the first block are a sketch of phase 1, and those of the TypeScript block a sketch of M14. The spec names the same things in words.
 
 Program, phase 1:
 
@@ -137,17 +140,19 @@ fn require_mode(bounty: &Bounty, mode: Mode) -> ProgramResult; // fails with Uns
 Program, phase 2:
 
 ```rust
-enum ProofSystem { Groth16, Plonk, Stark }   // selects the verifier
+// Hooks of mode 1, called by the settlement instructions like those of mode 0.
+fn validate_schedule(commit_deadline: i64, reveal_deadline: i64, now: i64) -> ProgramResult;
+fn winners_final(bounty: &Bounty, now: i64) -> bool;
 
-struct Scheme {
-    system: ProofSystem,
-    keys: [Option<&'static [u8]>; 3],    // one verifying key per board size
+// The scheme table: which verifier and key check a bounty's proofs.
+enum Verifier { Groth16(VerifyingKey<'static>) }   // a second proof system adds a variant
+impl Verifier {
+    fn find(scheme: u16, box_side: u8) -> Result<Self, ProgramError>;   // UnsupportedScheme
+    fn verify(&self, inputs: &PublicInputs, proof: &[u8]) -> ProgramResult;
 }
-static SCHEMES: [Option<Scheme>; 16];    // index = the scheme id; its bit in bounty.schemes until M12 fixes the form
 
-// Groth16 and PLONK: one call inside submit_proof_*.
-fn verify(system: ProofSystem, key: &[u8], inputs: &PublicInputs, proof: &[u8]) -> ProgramResult;
-// Stark: verification in several steps over an uploaded proof. Designed only if step 3 starts.
+// Groth16 (15.11). The public inputs are those of 15.3.
+fn verify(key: &VerifyingKey, inputs: &[[u8; 32]], proof: &[u8]) -> ProgramResult;
 ```
 
 TypeScript SDK. The Rust SDK mirrors it with traits.
@@ -159,21 +164,18 @@ interface AdmissionMethod {
   status(bounty: Bounty, solver?: Address): Promise<SolverStatus>;   // includes nextAction
 }
 
-// Phase 2: one per scheme, whatever the proof system.
+// Phase 2: one per scheme, whatever the proof system. Spec 7.5 has its rules.
 interface SolutionProver {
-  scheme: number;                        // the scheme id; its bit in bounty.schemes until M12
-  delivery: "inline" | "chunked";        // inline: Groth16 and PLONK. chunked: STARK
+  scheme: number;                        // the scheme id (15.2)
   supports(boxSide: 2 | 3 | 4): boolean;
-  prove(input: { givens: Uint8Array; solution: Uint8Array; wallet: Address }): Promise<Uint8Array>;
+  prove(input: { boxSide; givens; solution; wallet; signal? }): Promise<Uint8Array>;
 }
 
-sudokuBounty({                           // registration
-  provers: [arkworksGroth16(), circomGroth16(), circomPlonk(), plonky3Stark()],
-});
+sudokuBounty({ provers: [arkworksGroth16()] });   // registration, one entry per scheme
 ```
 
 - **Public actions.** Phase 1 keeps the step actions of 7.3. Phase 2 adds `solve`, which dispatches on the mode. In mode 0 it commits, and reveal and claim follow as `status().nextAction` says. In mode 1 it proves and submits in one step.
-- **Same prover interface.** It is the same for all three proof systems. What differs is how the proof reaches the program, which the SDK picks from `delivery`.
+- **Same prover interface.** It is the same for all three proof systems. What differs is how the proof reaches the program: a scheme whose proof does not fit one transaction adds that to the interface when it comes (M17).
 - **Where a scheme is available.** An SDK offers a scheme when it registers a prover for it. The Rust SDK registers only provers that run natively, and reports the others as unavailable.
 - **The contract.** Between any prover and any verifier the contract is Statement v1 (15.3): one statement, and one public-input encoding per field.
 
@@ -184,11 +186,11 @@ sudokuBounty({                           // registration
 | Try another scheme as a solver | Solve a bounty created under that scheme | Everything else |
 | Create a bounty under another scheme | The creator's choice of scheme when creating the bounty | Everything else |
 | Add a toolchain for a proof system the program already verifies, for example Circom for Groth16 | A circuit that implements Statement v1, and its key; a converter from its key and proof format to the program's layout; one row in the scheme table; one prover module in each SDK that can run it; one line of registration | Settlement, every instruction, the other schemes, the app's screens |
-| Add a proof system whose proof fits one transaction, as PLONK does | The row above, plus one verifier, and a public-input encoding for its field when no scheme on that field exists yet (PLONK: BN254) | The same |
+| Add a proof system whose proof fits one transaction, as PLONK does | The row above, plus one verifier, and a public-input encoding for its field when no scheme on that field exists yet | The same |
 | Add a proof system whose proof does not fit, as the Plonky3 STARK does not | The row above, plus the chunked path (upload instructions, a temporary proof account, a verifier that runs over several transactions) and a public-input encoding for its field | Settlement, commit-reveal, the other schemes. This is the only swap that adds instructions to proof mode |
 | Add an admission method that is not a proof | One module under `admission/` with its instructions and its two hooks; one new `mode` value; one `AdmissionMethod` in each SDK; the app's creator form and listing filter | Settlement routines and the other admission modules |
 | Retire a scheme | Creation stops accepting its scheme id. The id is never reused (15.2) | Bounties that already accept it keep it |
-| Revoke a broken scheme | A program upgrade makes the submit instructions refuse its scheme id as well. What then happens to funded bounties that accept it is question 13.17 | The other schemes |
+| Revoke a broken scheme | A program upgrade removes its keys, so creation and the submit instructions refuse its id. Funded bounties that accept it return their pool at expiry (15.2) | The other schemes |
 
 - **A program upgrade.** Every row that touches the program needs one, because verifiers and keys are compiled in (15.2).
 - **Toolchains that do not fit the first rows.** Those rows assume a verifier compiled into the program and the shared encoding. A toolchain that needs its own verifier program or an extra public input changes the submit instruction's accounts or the encoding; none of 15.5's toolchains does today. It goes through a spec revision first (15.2, 15.5).
@@ -198,7 +200,7 @@ sudokuBounty({                           // registration
   - a second proof from the same wallet;
   - a proof sent after the last slot is taken;
   - a proof sent after expiry, or after the refund;
-  - a proof under a scheme the bounty does not accept, under an unknown scheme id, or to a bounty not in proof mode (until a second scheme exists, the first on a Bounty account built by the test).
+  - a proof for a bounty whose scheme this build does not have, on a Bounty account built by the test, or for a bounty not in proof mode.
 - **Circuit tests.** Each circuit also gets adversarial-witness tests (M13).
 
 ### 2.7 Which milestone builds which seam
@@ -212,7 +214,7 @@ sudokuBounty({                           // registration
 | `submit_proof_*`, the scheme table, the Groth16 verifier, the arkworks key and proof converter, the winner record and the instruction that closes it, the hooks of mode 1 | 2 | M13 |
 | `SolutionProver`, `solve`, the first prover module, the creator's scheme choice and the "Prove with" menu wired to the SDK | 2 | M14 |
 | Groth16 with Circom and gnark: one row, one key and proof converter and one prover module each | 2 | M15 |
-| PLONK: one row, one prover module, one verifier, and the BN254 encoding with its shared test vectors | 2 | M16 |
+| PLONK: one row, one prover module, one verifier | 2 | M16 |
 | Plonky3 STARK: prover module, verifier, the chunked path and its own encoding, as a time-boxed experiment | 2 | M17 |
 
 ## 3. Order of work
@@ -239,19 +241,21 @@ Each milestone names its proof. A milestone is done when the proof exists in the
 
 ### 3.2 Phase 2: proof schemes
 
-Phase 2 starts after M10. M12 comes before any phase 2 program code.
+Phase 2 was planned to start after M10. The developer started it on 2026-12-29, while the last steps of phase 1 were open: the walkthrough of M9 with a real wallet and the steps of M8 and M10 that only the developer can take. M12 comes before any phase 2 program code.
 
 | # | Milestone | Proof |
 | --- | --- | --- |
 | M11 | Prototype: a 4x4 sudoku circuit in arkworks that implements Statement v1 (15.3), proved natively and in a browser over BLS12-381, verified in a local test runtime by a prototype of the program's own verifier over the BLS12-381 syscalls that makes the point checks of 15.4, kept outside `program/src/`. The circuit's public-input encoding is provisional: M12 fixes it, and M13 rebuilds the circuit and the verifier to the M12 revision | Measured compute units, proof size, transaction size, proving time and download size, recorded in the repository. In the same runtime, a valid proof accepted, and refused: a proof with A, B or C altered, one sent by another wallet and one made for other givens. The measured compute is recorded beside the 15.4 estimate, which the spec then replaces |
 | M12 | Phase 2 revision of the spec, replacing section 15. It covers the accounts of `submit_proof_*`; the winner record, the `created_slot` it stores and the instruction that closes it; the public-input encoding; expiry and creation checks for proof mode, including the form of `schemes`, a bitmask with one bit set or a scheme id, with `0` still naming no scheme, and whether `submit_proof_*` still takes a scheme id; section 9's Mode paragraph and REVIEW.md's Mode item for proof mode; how a scheme is revoked; the Groth16 verifier: the one point encoding and proof length the program accepts, which points are checked on-chain and which at conversion, its errors, a section 9 row and a REVIEW.md item for it; and final names for the interfaces of plan section 2 | A reviewed spec diff. Questions 13.12 to 13.17 and 13.20 answered, or kept open with a reason |
-| M13 | Proof mode in the program for Groth16 with arkworks: `submit_proof_sol`, `submit_proof_token`, the scheme table, the verifier, the winner record and its close instruction, devnet test keys | Mollusk and LiteSVM tests or, under the fallback of section 7, tests on `solana-test-validator` 4.4.2. The circuit cross-checked against `sudoku-core` on valid and invalid grids. Adversarial-witness tests: for each sudoku rule, a grid that breaks it leaves the constraints unsatisfied when its grid and helper values are set directly in the constraint system, not by the honest witness generator. The shared scheme tests of plan section 2.6. Creation with `mode = 1` fails for `schemes` naming no scheme, two schemes, an unknown scheme, or a scheme with no key for the board size, each with the error M12 assigns, and succeeds for one known scheme with a key for that size. A test that the mainnet binary contains neither the insecure-setup marker nor the bytes of any devnet test key. Verifier tests, on the verifier function where the instruction cannot build the case: for each of A, B and C, a point off its curve, a point on its curve outside its subgroup, a non-canonical encoding and the point at infinity; a proof one byte short and one byte long; a public-input count that differs from the key's; each failing with the error M12 assigns to its case. Differential tests against `ark-groth16` on the same keys and on valid and invalid proofs, the cases above included. A test that every compiled-in key's points are on their curves and in their subgroups |
-| M14 | `SolutionProver` and `solve` in both SDKs, the first prover module, the creator's scheme choice and the "Prove with" menu in the app | SDK tests. A manual walkthrough of a proof-mode bounty on devnet |
-| M15 | Further Groth16 toolchains, one at a time, 4x4 first: Circom, then gnark. A toolchain that needs its own verifier program or an extra public input gets a spec revision first | For each: the shared scheme tests, adversarial-witness tests, a static analyser where one exists for the toolchain (Circomspect for Circom), and a proof verified on devnet. For Circom, a record of each circomlib template the circuit uses, checked for the BLS12-381 prime, and Circomspect run for that curve if it supports one. For gnark, a test that the key converter refuses a key with a commitment key |
-| M16 | PLONK scheme: Circom circuit, snarkjs prover, `mosaic-plonk` verifier. Devnet only. Starts once 13.20 is answered | The shared scheme tests. The BN254 encoding's test vectors pass in the program and both SDKs, and the Circom circuit packs the same bytes per element under both primes (15.4, step 2). A proof verified on devnet, with compute and transaction size measured, the token accounts included |
+| M13 | Proof mode in the program for Groth16 with arkworks: `submit_proof_sol`, `submit_proof_token`, the scheme table, the verifier, the winner record and its close instruction, the circuit for every board size and the devnet test keys. The field `schemes` becomes `scheme`, so the IDL, both generated clients and both SDKs are updated with it, and the tests of M2 to M7 that asserted the old behaviour of mode 1 are reopened: their author changes them to follow 5.3 | Every level of 15.13, in Mollusk and LiteSVM on both builds of spec 10, which CI makes. Creation with `mode = 1` fails for `scheme` 0, an unknown id, and any scheme in the build without `devnet-test-keys`, and succeeds for a known scheme with a key for the board size. A mutation pass over the proof module. Rows 33 to 42 in `docs/coverage.md` and the proof-mode figures in `docs/compute.md`. Independent reviews of the circuit and of the program |
+| M14 | `SolutionProver` and `solve` in both SDKs, the first prover module, the creator's scheme choice and the "Prove with" menu in the app | SDK tests. Proving measured in a browser on all three board sizes, which decides the form of the proving key (15.12). The CLI's `e2e` for proof mode (15.2), the README, and, by the developer, the devnet redeploy with `devnet-test-keys` and the new IDL. A manual walkthrough of a proof-mode bounty on devnet |
+| M15 | Further Groth16 toolchains, one at a time, 4x4 first: gnark (spec 15.14), then Circom (15.15). A toolchain that needs its own verifier program or an extra public input gets a spec revision first | For each: the shared scheme tests, adversarial-witness tests, a static analyser where one exists for the toolchain (Circomspect for Circom), and a proof verified on devnet. For Circom, Circomspect run for the BLS12-381 prime if it supports it, and a test that the converter refuses a key without a contribution. For gnark, a test that the key converter refuses a key with a commitment key |
+| M16 | PLONK scheme over BLS12-381: the gnark circuit, gnark's prover, the program's own verifier. Devnet only. The design is spec 15.16; it starts once a proof of M13 or M15 has been verified on devnet, with the measurement and the check named there as first steps | The shared scheme tests. The verifier's own tests, as in M13, and a comparison with gnark's verifier on valid and damaged proofs. Row 43 in `docs/coverage.md`. A proof verified on devnet, with compute and transaction size measured, the token accounts and a separate fee payer included |
 | M17 | Time-boxed experiment: a hash-based STARK with Plonky3 in its hiding mode. It starts with a short spec revision for the chunked path and the STARK's field encoding | A 4x4 proof verified on devnet with transactions and compute measured, or a written account of why not |
 
-Circuits for 9x9 and 16x16 follow per scheme once its 4x4 circuit passes. Their order is question 13.15.
+The first scheme has all three board sizes from M13 on, from one circuit (13.15). For the later schemes, circuits for 9x9 and 16x16 follow once the 4x4 one passes.
+
+**Status of phase 2.** M11 was done on 2026-12-30; its measurements are in `prototypes/groth16-4x4/README.md`. M12 followed on the same day as a revision of the spec, and an independent review of it was worked in (16). The developer's gate on it is open. M13's code, tests and reviews are done: the program, the circuit for all three board sizes and the test keys, with reviews of the program, the circuit and the tests by a different model, their findings worked in. M14's code, tests and reviews are done too: both SDKs, the CLI, the app's proof mode and the README. So are M15's: its two toolchains are in the program, the TypeScript SDK and the app, and the Rust SDK and the CLI know them without a prover. Both milestones wait for the devnet redeploy and a proof verified there. The program is upgraded before the app that offers proof mode is deployed. M16 is designed (spec 15.16) and M17 is not started.
 
 ## 4. Who writes and reviews what
 
@@ -283,11 +287,11 @@ Fable 5.2, Opus 5.5, Sonnet 5.5 and Haiku 5.5 are Claude models. Fable orchestra
 | --- | --- | --- | --- |
 | First circuit: 4x4 sudoku in arkworks | Developer | Opus 5.5, hunting for missing constraints | Fable |
 | Prototype harness: browser build of the prover, local verification test, measurements | Opus 5.5 | Fable | Developer |
-| Phase 2 spec revisions: M12, and before M15 or M17 where needed | Fable 5.2 | Opus 5.5, fresh context | Developer |
+| Phase 2 spec revisions: M12, and before M15, M16 or M17 where needed | Fable 5.2 | Opus 5.5, fresh context | Developer |
 | Proof-mode program code: `submit_proof_*`, the winner record and its close, verifier wiring, the chunked path | Opus 5.5 | Fable, against the spec | Developer |
 | Groth16 verifier over the BLS12-381 syscalls | Opus 5.5 | Fable, hunting for missing point, encoding and input checks, against the spec and the verifier tests of M13. An Opus 5.5 red team with fresh context is advisory, as in M5 | Developer |
-| Key and proof converters for each Groth16 toolchain | Opus 5.5 | Fable, against 15.5 and M12: refuses a commitment key, a key over another curve, and points off their curve or outside their subgroup | Developer |
-| Circuits for 9x9 and 16x16, and for other toolchains | Opus 5.5, modelled on the first circuit | Fable, with the adversarial-witness tests and the static analysis of M13 and M15 | Developer |
+| Key and proof converters for each Groth16 toolchain | Opus 5.5 | Fable, against 15.5 and M12: refuses a commitment key, a key over another curve, and points off their curve, outside their subgroup or at infinity | Developer |
+| The circuit for every board size in `circuits/arkworks/`, and circuits for other toolchains | Opus 5.5, modelled on the first circuit | Fable, with the adversarial-witness tests and the static analysis of M13 and M15 | Developer |
 | Phase 2 tests, including the shared scheme tests and the adversarial-witness tests | Sonnet 5.5, from the spec only | Opus 5.5 | Fable |
 | Provers in both SDKs, the creator's scheme choice and the "Prove with" menu in the app (a preview on the simulation exists from M9) | Opus 5.5 | Fable | Developer, manual walkthrough |
 | Devnet test keys for Groth16 | A script in the repository, written by Opus 5.5 and run by an agent | Fable checks the insecure-setup marker in the program binary (15.6) | Developer |
@@ -319,8 +323,8 @@ Every change to the spec during the build, whether it comes from a reviewer or f
 | --- | --- | --- |
 | The development machine is an Intel Mac, and the Solana toolchain is ending Intel Mac builds. Agave 4.5.0 and SBF platform tools v1.58 publish none | The machine cannot follow new releases | Agave 4.4.2 and platform tools v1.57 are pinned locally and in CI. Fallback: build in a Linux container |
 | Libraries pin different versions of the Solana runtime crates. Found in M0: Mollusk 0.18.1 needs the 4.4 runtime crates and LiteSVM 0.18.4 the 4.3 ones, so they cannot share a Cargo workspace | Tests cannot use both libraries | Mollusk is pinned to 0.16.4, which uses the 4.3 crates like LiteSVM 0.18.4. A smoke test in the repository loads both with Pinocchio 0.12.0, so CI catches a broken pairing. Any upgrade of either library repeats the check |
-| Phase 2 on-chain code (the BLS12-381 syscall declarations, `mosaic-plonk`, a Plonky3 verifier) must compile for SBF with the Rust of platform tools v1.57 | A proof system cannot run on-chain from this machine | Checked at the start of M11, before any circuit work |
-| The BLS12-381 syscalls must be on in Mollusk 0.16.4, LiteSVM 0.18.4 and devnet, and their declarations must build with Pinocchio | The Groth16 verifier cannot be tested or run | Devnet checked on 2026-12-28 (active since epoch 1059); the test runtimes and the declarations checked at the start of M11. Fallback: `solana-test-validator` 4.4.2 |
+| Phase 2 on-chain code (the BLS12-381 syscall declarations, a PLONK verifier, a Plonky3 verifier) must compile for SBF with the Rust of platform tools v1.57 | A proof system cannot run on-chain from this machine | The syscall declarations were checked in M11. The PLONK and Plonky3 verifiers are checked at the start of M16 and M17 |
+| The BLS12-381 syscalls must be on in Mollusk 0.16.4, LiteSVM 0.18.4 and devnet, and their declarations must build with Pinocchio | The Groth16 verifier cannot be tested or run | Devnet checked on 2026-12-28 (active since epoch 1059); the test runtimes and the declarations checked in M11: both run them |
 | Library versions move fast (4.2), and Pinocchio renamed core types recently | Examples and model knowledge are out of date | Versions are pinned in lockfiles. The documentation of the pinned version is read before a new API is used |
 | The Shank to Codama path may not describe the hand-written account layouts exactly (13.7) | Generated clients encode or decode wrongly | M6's proof sends every instruction through both clients. Fallback: Codama's Rust macros |
 | Some rejected Token-2022 extensions may not be creatable with the token programs bundled in the test runtimes | Rows of the token matrix cannot be tested | Hand-built mint account bytes as fixtures |

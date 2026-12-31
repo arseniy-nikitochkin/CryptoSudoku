@@ -1,5 +1,5 @@
-//! The subcommands, except `e2e` (spec 7.4). Each reads its arguments, makes sure the endpoint
-//! is not mainnet-beta before it signs, calls the SDK and prints the result.
+//! The subcommands, except `e2e` (spec 7.4, 7.5). Each reads its arguments, makes sure the
+//! endpoint is not mainnet-beta before it signs, calls the SDK and prints the result.
 
 use std::ffi::OsString;
 use std::io::Read;
@@ -14,15 +14,17 @@ use solana_address::Address;
 use solana_keypair::Keypair;
 use solana_signer::Signer;
 use sudoku_bounty_sdk::{
-    split_prize, AbortSignal, Aborted, ActionOptions, AssetDescription, AssetKind, Board,
-    BountyFilter, BountyPhase, BountyStatus, Claim as ClaimInput, ClaimSkipped,
-    Commit as CommitInput, Commitment, CreateBounty, CreatorAction, Error, FileSolutionStore,
-    Landed, Prize, Progress, ProgressCallback, Replace, Request, Reveal as RevealInput,
-    RevealOutcome, Schedule, Scheduler, SolutionFilter, SolverAction, SolverOutcome, StatusOptions,
-    StoreKind, SudokuBountyClient, Waited,
+    proof_scheme, split_prize, AbortSignal, Aborted, ActionOptions, AdmissionMode, ArkworksGroth16,
+    AssetDescription, AssetKind, Board, BountyFilter, BountyPhase, BountyStatus,
+    Claim as ClaimInput, ClaimSkipped, Commit as CommitInput, CommitResult, Commitment,
+    CreateBounty, CreatorAction, Error, FileSolutionStore, Landed, Prize, Progress,
+    ProgressCallback, ProofOutcome, ProofResult, RentAccount, Replace, Request,
+    Reveal as RevealInput, RevealOutcome, Schedule, Scheduler, SolutionFilter, SolutionProver,
+    Solve as SolveInput, SolveResult, SolverAction, SolverOutcome, StatusOptions, StoreKind,
+    SudokuBountyClient, Waited,
 };
 
-use crate::args::{self, Cli, Command, PhaseArg, Signing, Store};
+use crate::args::{self, Cli, Command, ModeArg, PhaseArg, Signing, Store};
 use crate::cluster::{self, Endpoint, MAINNET_GENESIS};
 use crate::fail::{failed, from_sdk, usage, Fail};
 use crate::keys::read_key;
@@ -62,6 +64,7 @@ pub fn execute(args: &[OsString], host: &dyn Host, input: &mut dyn Read, out: &O
     let result = match cli.command {
         Command::Create(a) => create(&run, a),
         Command::Commit(a) => commit(&run, input, a),
+        Command::Solve(a) => solve(&run, input, a),
         Command::Reveal(a) => reveal(&run, input, a),
         Command::Claim(a) => claim(&run, a),
         Command::Close(a) => close(&run, a),
@@ -106,6 +109,7 @@ pub fn report(out: &Out, fail: &Fail) {
 const KEPT_WORDS: &[&str] = &[
     "create",
     "commit",
+    "solve",
     "reveal",
     "claim",
     "close",
@@ -119,6 +123,9 @@ const KEPT_WORDS: &[&str] = &[
     "spl-token",
     "token-2022",
     "settlement",
+    "open",
+    "proof",
+    "commit-reveal",
     "sudoku-bounty",
 ];
 
@@ -316,7 +323,8 @@ pub fn client(
 ) -> Result<SudokuBountyClient, Fail> {
     let mut builder = SudokuBountyClient::builder()
         .transport(run.host.transport(&endpoint.url))
-        .scheduler(run.host.scheduler());
+        .scheduler(run.host.scheduler())
+        .prover(Arc::new(ArkworksGroth16::new()));
     if let Some(wallet) = wallet {
         builder = builder.wallet(Arc::new(wallet));
     }
@@ -366,10 +374,26 @@ pub fn progress(out: &Out, endpoint: &Endpoint, prefix: &str) -> ProgressCallbac
                 format!("{signature} expired; it can no longer land")
             }
             Progress::Failed { message, .. } => format!("failed: {message}"),
+            Progress::ProvingStarted { scheme, box_side } => {
+                format!("proving with scheme {scheme} for a board of box side {box_side}")
+            }
+            Progress::Proved {
+                duration,
+                proof_len,
+                ..
+            } => format!(
+                "proved in {}; the proof is {proof_len} bytes",
+                seconds(*duration)
+            ),
             _ => return,
         };
         out.say(format!("{prefix}{}", endpoint.scrub(&text)));
     })
+}
+
+/// A duration in seconds, to the millisecond.
+pub fn seconds(duration: Duration) -> String {
+    format!("{:.3}s", duration.as_secs_f64())
 }
 
 fn commitment_name(level: Commitment) -> &'static str {
@@ -464,6 +488,19 @@ fn phase_name(phase: BountyPhase) -> &'static str {
         BountyPhase::Reveal => "reveal",
         BountyPhase::Settlement => "settlement",
         BountyPhase::Closed => "closed",
+        BountyPhase::Open => "open",
+    }
+}
+
+/// A scheme id with its name from the table, and a warning about its keys.
+fn scheme_text(id: u16) -> String {
+    match proof_scheme(id) {
+        Some(scheme) if scheme.one_party_setup => format!(
+            "{id} ({}; keys from a one-party test setup, not safe for real funds)",
+            scheme.name
+        ),
+        Some(scheme) => format!("{id} ({})", scheme.name),
+        None => format!("{id} (not a scheme this CLI knows)"),
     }
 }
 
@@ -481,13 +518,32 @@ fn create(run: &Run<'_>, a: args::Create) -> Result<(), Fail> {
     let board = Board::parse(&a.board).map_err(|_| {
         usage("--board: not a board: it needs 16, 81 or 256 cells, `.` or `0` for an empty one")
     })?;
-    let commit_for =
-        parse_duration(&a.commit_for).map_err(|text| usage(format!("--commit-for: {text}")))?;
-    let reveal_for =
-        parse_duration(&a.reveal_for).map_err(|text| usage(format!("--reveal-for: {text}")))?;
+    let schedule = match (&a.scheme, &a.expires_in, &a.commit_for, &a.reveal_for) {
+        (Some(scheme), Some(expires_in), _, _) => {
+            let expires_in = parse_duration(expires_in)
+                .map_err(|text| usage(format!("--expires-in: {text}")))?;
+            let schedule = Schedule::ProofRelative {
+                scheme: *scheme,
+                expires_in,
+            };
+            check_scheme(*scheme, board.box_side())?;
+            schedule
+        }
+        (None, None, Some(commit_for), Some(reveal_for)) => Schedule::Relative {
+            commit_for: parse_duration(commit_for)
+                .map_err(|text| usage(format!("--commit-for: {text}")))?,
+            reveal_for: parse_duration(reveal_for)
+                .map_err(|text| usage(format!("--reveal-for: {text}")))?,
+        },
+        _ => {
+            return Err(usage(
+                "give --commit-for and --reveal-for, or --scheme and --expires-in",
+            ))
+        }
+    };
     // The limits of a schedule are known without the chain: a schedule that breaks one is refused
     // before anything is read.
-    check_schedule(commit_for, reveal_for)?;
+    check_any_schedule(&schedule)?;
     let mint = a
         .mint
         .as_deref()
@@ -546,14 +602,36 @@ fn create(run: &Run<'_>, a: args::Create) -> Result<(), Fail> {
     ));
     out.say("Whether the board can be solved, or has one solution, is not checked.");
     out.say("A bounty cannot be cancelled.");
-    let earliest = commit_for
-        .as_secs()
-        .saturating_add(REVEAL_GAP_SECONDS)
-        .saturating_add(reveal_for.as_secs());
-    out.say(format!(
-        "Prizes nobody wins can be returned to you after the reveal deadline: {} after this create lands.",
-        human_duration(earliest)
-    ));
+    match schedule {
+        Schedule::ProofRelative { scheme, expires_in } => {
+            out.say(format!(
+                "Prizes nobody wins can be returned to you after the expiry: {} after this create lands.",
+                human_duration(expires_in.as_secs())
+            ));
+            out.say(format!("Proofs of scheme {}.", scheme_text(scheme)));
+            if ArkworksGroth16::new().scheme() != scheme {
+                out.say(format!(
+                    "This CLI has no prover for scheme {scheme}: solvers prove it in a browser or \
+                     with the TypeScript SDK."
+                ));
+            }
+        }
+        Schedule::Relative {
+            commit_for,
+            reveal_for,
+        } => {
+            let earliest = commit_for
+                .as_secs()
+                .saturating_add(REVEAL_GAP_SECONDS)
+                .saturating_add(reveal_for.as_secs());
+            out.say(format!(
+                "Prizes nobody wins can be returned to you after the reveal deadline: {} after this create lands.",
+                human_duration(earliest)
+            ));
+        }
+        // The command makes relative schedules only.
+        _ => {}
+    }
     if let Some(mint) = &described {
         say_authorities(out, mint);
     }
@@ -564,10 +642,7 @@ fn create(run: &Run<'_>, a: args::Create) -> Result<(), Fail> {
             board,
             prize,
             winners: a.winners,
-            schedule: Schedule::Relative {
-                commit_for,
-                reveal_for,
-            },
+            schedule,
             id: Some(id),
         },
         &options(out, &endpoint, &a.signing, ""),
@@ -604,9 +679,18 @@ fn create(run: &Run<'_>, a: args::Create) -> Result<(), Fail> {
     }
     out.field("prize_per_winner", units.show(per_winner));
     out.field("winners", a.winners.to_string());
-    out.field("commit_deadline", utc(created.deadlines.commit_deadline));
-    out.field("reveal_opens", utc(created.deadlines.reveal_opens));
-    out.field("reveal_deadline", utc(created.deadlines.reveal_deadline));
+    match schedule.scheme() {
+        Some(scheme) => {
+            out.field("mode", "proof");
+            out.field("scheme", scheme_text(scheme));
+            out.field("expiry", utc(created.deadlines.reveal_deadline));
+        }
+        None => {
+            out.field("commit_deadline", utc(created.deadlines.commit_deadline));
+            out.field("reveal_opens", utc(created.deadlines.reveal_opens));
+            out.field("reveal_deadline", utc(created.deadlines.reveal_deadline));
+        }
+    }
     Ok(())
 }
 
@@ -621,13 +705,33 @@ fn create_fail(error: &Error, endpoint: &Endpoint) -> Fail {
 
 /// The limits of a schedule, which the SDK checks too, before anything is read: a wrong value.
 pub fn check_schedule(commit_for: Duration, reveal_for: Duration) -> Result<(), Fail> {
-    Schedule::Relative {
+    check_any_schedule(&Schedule::Relative {
         commit_for,
         reveal_for,
+    })
+}
+
+/// The limits of a relative schedule of either mode, before anything is read.
+pub fn check_any_schedule(schedule: &Schedule) -> Result<(), Fail> {
+    schedule
+        .resolve(0)
+        .map(|_| ())
+        .map_err(|error| usage(error.to_string()))
+}
+
+/// A scheme in the SDK's table for the board size, which the SDK checks too, before anything is
+/// read: a wrong value.
+pub fn check_scheme(id: u16, box_side: u8) -> Result<(), Fail> {
+    match proof_scheme(id) {
+        None => Err(usage(format!(
+            "--scheme: scheme {id} is not a proof scheme this CLI knows"
+        ))),
+        Some(scheme) if !scheme.supports(box_side) => Err(usage(format!(
+            "--scheme: scheme {id} ({}) has no key for a board of box side {box_side}",
+            scheme.name
+        ))),
+        Some(_) => Ok(()),
     }
-    .resolve(0)
-    .map(|_| ())
-    .map_err(|error| usage(error.to_string()))
 }
 
 /// The address of the bounty of `creator` with `id`: the program derived address of the seeds
@@ -674,19 +778,62 @@ pub fn human_duration(seconds: u64) -> String {
 // ---------------------------------------------------------------------- commit
 
 fn commit(run: &Run<'_>, input: &mut dyn Read, a: args::Commit) -> Result<(), Fail> {
-    let bounty = parse_bounty(&a.bounty)?;
-    let replace = match a.replace.as_deref() {
+    submit(
+        run,
+        input,
+        &Submit {
+            bounty: &a.bounty,
+            signing: &a.signing,
+            store: &a.store,
+            solution: &a.solution,
+            replace: a.replace.as_deref(),
+        },
+        false,
+    )
+}
+
+// ----------------------------------------------------------------------- solve
+
+/// `solve` (spec 7.5): `commit` in commit-reveal, with the same checks, store and output; in proof
+/// mode it proves, submits and is paid.
+fn solve(run: &Run<'_>, input: &mut dyn Read, a: args::Solve) -> Result<(), Fail> {
+    submit(
+        run,
+        input,
+        &Submit {
+            bounty: &a.bounty,
+            signing: &a.signing,
+            store: &a.store,
+            solution: &a.solution,
+            replace: a.replace.as_deref(),
+        },
+        true,
+    )
+}
+
+/// The arguments `commit` and `solve` share.
+struct Submit<'a> {
+    bounty: &'a str,
+    signing: &'a Signing,
+    store: &'a Store,
+    solution: &'a str,
+    replace: Option<&'a str>,
+}
+
+fn submit(run: &Run<'_>, input: &mut dyn Read, a: &Submit<'_>, solving: bool) -> Result<(), Fail> {
+    let bounty = parse_bounty(a.bounty)?;
+    let replace = match a.replace {
         Some(text) => Replace::Commitment(
             parse_commitment(text).map_err(|t| usage(format!("--replace: {t}")))?,
         ),
         None => Replace::No,
     };
-    let solution = read_solution(&a.solution, input)?;
+    let solution = read_solution(a.solution, input)?;
     let wallet = key(&a.signing.keypair)?;
     let solver = wallet.pubkey();
     let endpoint = endpoint(run)?;
     let genesis = guard(run, &endpoint)?;
-    let store = store_dir(run, &a.store, &genesis)?;
+    let store = store_dir(run, a.store, &genesis)?;
     let client = client(run, &endpoint, Some(wallet), Some(store))?;
     // A token bounty's mint can freeze or close what pays the prize: said before this signs. The
     // read takes at most ten seconds, taken from the time left to commit, also when the node does
@@ -702,7 +849,7 @@ fn commit(run: &Run<'_>, input: &mut dyn Read, a: args::Commit) -> Result<(), Fa
         .build()
         .ok()
         .and_then(|probe| probe.status_with(&bounty, &StatusOptions::default()).ok());
-    match read {
+    match &read {
         Some(read) => {
             if read.account.asset != AssetKind::Sol {
                 match &read.mint {
@@ -722,18 +869,53 @@ fn commit(run: &Run<'_>, input: &mut dyn Read, a: args::Commit) -> Result<(), Fa
             run.out.sync();
         }
     }
+    let options = options(run.out, &endpoint, a.signing, "");
+    if !solving {
+        let result = client
+            .commit_with(
+                CommitInput {
+                    bounty,
+                    solution: &solution,
+                    replace,
+                    allow_memory_only: false,
+                },
+                &options,
+            )
+            .map_err(|error| from_sdk(&error, &endpoint))?;
+        print_commit(run.out, &solver, &result);
+        return Ok(());
+    }
     let result = client
-        .commit_with(
-            CommitInput {
+        .solve_with(
+            SolveInput {
                 bounty,
                 solution: &solution,
                 replace,
                 allow_memory_only: false,
             },
-            &options(run.out, &endpoint, &a.signing, ""),
+            &options,
         )
         .map_err(|error| from_sdk(&error, &endpoint))?;
-    let out = run.out;
+    match result {
+        SolveResult::Committed(result) => print_commit(run.out, &solver, &result),
+        SolveResult::Proved(result) => {
+            // Counted in what the probe read; read after the signature is written otherwise.
+            let units = match &read {
+                Some(read) => status_units(read),
+                None => Units::Unknown,
+            };
+            let units = match units {
+                Units::Unknown => units_of(&client, &bounty),
+                known => known,
+            };
+            print_proof(run.out, &solver, &result, units);
+        }
+    }
+    Ok(())
+}
+
+/// The result of a commit.
+fn print_commit(out: &Out, solver: &Address, result: &CommitResult) {
     out.field("commitment", hex(&result.commitment));
     out.field("solver", solver.to_string());
     if let Some(seq) = result.seq {
@@ -747,7 +929,33 @@ fn commit(run: &Run<'_>, input: &mut dyn Read, a: args::Commit) -> Result<(), Fa
             "none; this solution is already committed on this bounty, so nothing was sent",
         ),
     }
-    Ok(())
+}
+
+/// The result of a proof that was accepted and paid.
+fn print_proof(out: &Out, solver: &Address, result: &ProofResult, units: Units) {
+    out.field(
+        "outcome",
+        match result.outcome {
+            ProofOutcome::Won => "won and paid",
+            ProofOutcome::WonEarlier => {
+                "won and paid, by a transaction this command did not land itself"
+            }
+        },
+    );
+    match &result.transaction {
+        Some(landed) => signature_line(out, landed),
+        None => out.field(
+            "transaction",
+            "not known; the winner record shows the win: a version this command signed earlier, \
+             among the signatures reported above, or one sent with this wallet elsewhere",
+        ),
+    }
+    out.field("solver", solver.to_string());
+    out.field("prize", units.show(result.prize));
+    out.field("scheme", scheme_text(result.scheme));
+    out.field("proving_time", seconds(result.proving_time));
+    out.field("proof_size", format!("{} bytes", result.proof_len));
+    out.field("winner_record", result.winner_record.to_string());
 }
 
 // ---------------------------------------------------------------------- reveal
@@ -910,6 +1118,10 @@ fn recover_rent(run: &Run<'_>, a: args::RecoverRent) -> Result<(), Fail> {
         .recover_rent_with(&bounty, &options(run.out, &endpoint, &a.signing, ""))
         .map_err(|error| from_sdk(&error, &endpoint))?;
     signature_line(run.out, &result.transaction);
+    // A Submission's close prints what it printed before proof mode existed.
+    if result.account == RentAccount::WinnerRecord {
+        run.out.field("closed", "winner record");
+    }
     run.out.field("rent_returned", sol(result.rent_returned));
     Ok(())
 }
@@ -939,7 +1151,22 @@ fn creator_next(action: &CreatorAction, units: Units) -> String {
     }
 }
 
-fn solver_next(action: &SolverAction) -> String {
+fn solver_next(action: &SolverAction, mode: AdmissionMode, outcome: SolverOutcome) -> String {
+    if mode == AdmissionMode::Proof {
+        match action {
+            SolverAction::RecoverRent => {
+                return "recover the rent of what is left from an earlier bounty at this address"
+                    .into()
+            }
+            SolverAction::Nothing if outcome == SolverOutcome::WonPaid => {
+                return "nothing: won and paid; the winner record's rent comes back with \
+                        `recover-rent` once the bounty is closed"
+                    .into()
+            }
+            SolverAction::Nothing => return "nothing: the bounty takes no more proofs".into(),
+            _ => {}
+        }
+    }
     match action {
         SolverAction::Commit { closes_at } => {
             format!("commit a solution until {}", utc(*closes_at))
@@ -965,16 +1192,19 @@ fn solver_next(action: &SolverAction) -> String {
             format!("wait until claims open at {}", utc(*opens_at))
         }
         SolverAction::Nothing => "nothing: commits have closed".into(),
+        SolverAction::Solve { closes_at } => format!("solve until {}", utc(*closes_at)),
     }
 }
 
-fn outcome_name(outcome: SolverOutcome) -> &'static str {
+fn outcome_name(outcome: SolverOutcome, mode: AdmissionMode) -> &'static str {
     match outcome {
+        SolverOutcome::None if mode == AdmissionMode::Proof => "not won",
         SolverOutcome::None => "no submission",
         SolverOutcome::Pending => "committed, can still win",
         SolverOutcome::WonUnpaid => "won, not paid yet",
         SolverOutcome::NotAWinner => "revealed, not a winner",
         SolverOutcome::Missed => "missed",
+        SolverOutcome::WonPaid => "won and paid",
     }
 }
 
@@ -1012,7 +1242,12 @@ fn status(run: &Run<'_>, a: args::Status) -> Result<(), Fail> {
     let units = status_units(&status);
     let out = run.out;
     let account = &status.account;
+    let proof = account.mode == AdmissionMode::Proof;
     out.field("bounty", account.address.to_string());
+    if let Some(scheme) = account.scheme.filter(|_| proof) {
+        out.field("mode", "proof");
+        out.field("scheme", scheme_text(scheme));
+    }
     out.field("phase", phase_name(status.phase));
     match account.mint {
         Some(mint) => out.field("asset", format!("token, mint {mint}")),
@@ -1035,13 +1270,19 @@ fn status(run: &Run<'_>, a: args::Status) -> Result<(), Fail> {
     out.field("winners", account.max_winners.to_string());
     out.field("paid_winners", account.claimed.to_string());
     out.field("unpaid_winners", status.unpaid_winners.to_string());
-    out.field("commits", account.commit_count.to_string());
+    if !proof {
+        out.field("commits", account.commit_count.to_string());
+    }
     out.field("refunded", yes(account.refunded));
     out.field("refundable", units.show(status.refundable));
     out.field("now", utc(status.now));
-    out.field("commit_deadline", utc(status.deadlines.commit_deadline));
-    out.field("reveal_opens", utc(status.deadlines.reveal_opens));
-    out.field("reveal_deadline", utc(status.deadlines.reveal_deadline));
+    if proof {
+        out.field("expiry", utc(status.deadlines.reveal_deadline));
+    } else {
+        out.field("commit_deadline", utc(status.deadlines.commit_deadline));
+        out.field("reveal_opens", utc(status.deadlines.reveal_opens));
+        out.field("reveal_deadline", utc(status.deadlines.reveal_deadline));
+    }
     out.field("creator_next", creator_next(&status.creator_action, units));
     if status.unpaid_winners > 0 {
         let listed = client
@@ -1065,8 +1306,28 @@ fn status(run: &Run<'_>, a: args::Status) -> Result<(), Fail> {
     }
     if let Some(side) = &status.solver {
         out.field("solver", side.solver.to_string());
-        out.field("solver_outcome", outcome_name(side.outcome));
-        out.field("solver_next", solver_next(&side.next_action));
+        out.field("solver_outcome", outcome_name(side.outcome, account.mode));
+        out.field(
+            "solver_next",
+            solver_next(&side.next_action, account.mode, side.outcome),
+        );
+        if proof {
+            if let Some(record) = &side.winner_record {
+                let whose = if record.bounty_created_slot == account.created_slot {
+                    "this bounty"
+                } else {
+                    "an earlier bounty at this address"
+                };
+                out.field("winner_record", format!("{} ({whose})", record.address));
+            }
+            if let Some(submission) = &side.submission {
+                out.field(
+                    "submission",
+                    format!("{} (an earlier bounty at this address)", submission.address),
+                );
+            }
+            return Ok(());
+        }
         if let Some(submission) = &side.submission {
             out.field("commitment", hex(&submission.commitment));
             out.field("sequence", submission.seq.to_string());
@@ -1104,11 +1365,17 @@ fn list(run: &Run<'_>, a: args::List) -> Result<(), Fail> {
                 PhaseArg::Gap => BountyPhase::Gap,
                 PhaseArg::Reveal => BountyPhase::Reveal,
                 PhaseArg::Settlement => BountyPhase::Settlement,
+                PhaseArg::Open => BountyPhase::Open,
             }]
         })
         .unwrap_or_default();
+    let mode = a.mode.map(|mode| match mode {
+        ModeArg::CommitReveal => AdmissionMode::CommitReveal,
+        ModeArg::Proof => AdmissionMode::Proof,
+    });
     let mut bounties = client
         .list_bounties(&BountyFilter {
+            mode,
             phases,
             creator,
             solver,
@@ -1140,6 +1407,23 @@ fn list(run: &Run<'_>, a: args::List) -> Result<(), Fail> {
             None => "SOL".to_owned(),
             Some(mint) => format!("token {mint}"),
         };
+        if let Some(scheme) = account
+            .scheme
+            .filter(|_| account.mode == AdmissionMode::Proof)
+        {
+            run.out.line(format!(
+                "{}\tphase={}\tasset={}\tprize={}\twinners={}/{}\tmode=proof\tscheme={}\texpiry={}",
+                account.address,
+                phase_name(bounty.phase),
+                asset,
+                units.show(account.prize_per_winner),
+                account.claimed,
+                account.max_winners,
+                scheme,
+                utc(account.reveal_deadline),
+            ));
+            continue;
+        }
         run.out.line(format!(
             "{}\tphase={}\tasset={}\tprize={}\twinners={}/{}\tcommits={}\tcommit_deadline={}\treveal_deadline={}",
             account.address,

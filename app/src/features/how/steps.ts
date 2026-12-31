@@ -32,7 +32,7 @@ const CREATE: WalkStep = {
 const CREATE_PROOF: WalkStep = {
   ...CREATE,
   intro:
-    "The creator posts a 4x4 puzzle with a prize of 0.1 SOL for one winner, in proof mode, and chooses the one proof scheme it accepts. The simulation takes mode 1, which the program refuses in phase 1: this is a preview.",
+    "The creator posts a 4x4 puzzle with a prize of 0.1 SOL for one winner, in proof mode, and chooses the one proof scheme it takes. Solvers will prove with that scheme that they know the solution, without showing it.",
 };
 
 /** The steps of a commit–reveal run (spec 5.3, 5.4). */
@@ -64,7 +64,7 @@ export const COMMIT_REVEAL_STEPS: readonly WalkStep[] = [
   },
 ];
 
-/** The steps of a proof-mode run (spec 8 "Proof-mode preview", 15.2). Provisional. */
+/** The steps of a proof-mode run (spec 8 "Proof mode", 15.2). */
 export const PROOF_STEPS: readonly WalkStep[] = [
   CREATE_PROOF,
   {
@@ -73,7 +73,7 @@ export const PROOF_STEPS: readonly WalkStep[] = [
     short: "Prove",
     action: "Prove and submit",
     intro:
-      "The solver picks a scheme the bounty accepts. A stub prover checks the solution, waits through placeholder times and writes stub bytes. The program checks the scheme and the proof, records the winner and pays at once.",
+      "The solver proves with the bounty's scheme. Here a stub stands in for the prover: it checks the solution, waits through placeholder times and writes random bytes in place of a proof. The program checks the proof, records the winner and pays at once.",
   },
   {
     id: "close",

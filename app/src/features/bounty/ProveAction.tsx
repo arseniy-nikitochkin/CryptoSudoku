@@ -1,94 +1,168 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { ProveAndSubmitResult } from "../../chain/gateway.ts";
-import { maskOf, schemeById } from "../../chain/schemes.ts";
+import { measuredFor, schemeById } from "../../chain/schemes.ts";
 import { intentHandlers, lazyWithPreload, usePreloadOnIdle } from "../../lib/preload.ts";
-import { Badge } from "../../ui/Badge.tsx";
 import { Button } from "../../ui/Button.tsx";
 import type { BoxSide } from "../board/index.ts";
 import { LiveTheatre } from "../hood/lazy.ts";
-import { type ProverStatus, ProveWithMenu } from "../proof/ProveWithMenu.tsx";
+import { msText } from "../proof/figures.ts";
+import { canSolveHere, type ProofNetwork } from "../proof/offered.ts";
+import { ProveWithMenu } from "../proof/ProveWithMenu.tsx";
+import { isProving, proverStartedAt, useProofOperation } from "../proof/run.ts";
 import { ErrorNotice } from "./ErrorNotice.tsx";
+import { isProverNotLoaded } from "./errors.ts";
 import { UnavailableNote } from "./UnavailableNote.tsx";
 import type { ActionState } from "./useChainAction.ts";
 
 /**
- * The live view of a proof run, fetched when a scheme is chosen: only
- * proof-mode bounties need it. The bounty page renders it beside this
- * control, so it stays after the run, when this control has gone.
+ * The live view of a proof run: only proof-mode bounties need it. The bounty
+ * page renders it beside this control, so it stays after the run, when this
+ * control has gone. It holds no prover.
  */
 export const LiveProof = lazyWithPreload(() => import("../proof/LiveProof.tsx"), {
   prefetch: "on-demand",
 });
 
 /**
- * Proof mode's action on the bounty page (spec 8 "Proof-mode preview in
- * phase 1", 15.2): the "Prove with" menu with the bounty's scheme,
- * then "Prove and submit". Choosing a scheme fetches its stub prover, and the
- * button waits for it. The proof's steps (witness, proving, chunks,
- * verification) show in the activity dock as they happen.
+ * Proof mode's action on the bounty page (spec 8 "Solving"): the "Prove with"
+ * menu with the bounty's scheme, then "Prove and submit". The prover is
+ * fetched when the proof starts, not before (15.2). While it proves, the
+ * control says that it runs in this browser, shows the time so far beside the
+ * time measured for this board size, and offers to cancel, which sends
+ * nothing. A second press while a proof or its transaction runs starts nothing.
  */
 export function ProveAction({
   bounty,
-  acceptedSchemes,
+  scheme,
   boxSide,
+  network,
   state,
+  since,
   onSubmit,
+  onCancel,
   unavailable = null,
 }: {
   bounty: string;
-  acceptedSchemes: readonly number[];
+  /** The bounty's scheme id. */
+  scheme: number;
   boxSide: BoxSide;
+  network: ProofNetwork;
   state: ActionState<ProveAndSubmitResult>;
-  onSubmit: (scheme: number) => void;
+  /** When the last proof run was asked for (local `Date.now()`), or null. */
+  since: number | null;
+  onSubmit: () => void;
+  /** Cancels the running proof. */
+  onCancel: () => void;
   /** Why actions cannot run on this network, or null (spec 8 "Devnet"). */
   unavailable?: string | null;
 }) {
-  const [scheme, setScheme] = useState<number | null>(null);
-  const [prover, setProver] = useState<{ scheme: number; status: ProverStatus } | null>(null);
-  const status: ProverStatus = prover && prover.scheme === scheme ? prover.status : "idle";
   const running = state.status === "running";
+  const op = useProofOperation(bounty, running ? since : null);
+  const proving = running && (op === null || isProving(op));
+  const provable = canSolveHere(network, scheme, boxSide);
   // The stages under the hood hold no prover, so they are warmed while idle and on intent.
   usePreloadOnIdle(LiveTheatre.preload);
   return (
     <div className="flex flex-col gap-4" data-proof-action="" data-bounty={bounty}>
-      {running && scheme !== null ? (
-        // The choice is made: while the proof runs, the menu folds to one line.
-        <p className="flex flex-wrap items-center gap-2 text-ink-muted text-sm animate-enter">
-          Proving with
-          <span className="font-medium text-ink">
-            {schemeById(scheme)?.label ?? `scheme ${scheme}`}
-          </span>
-          <Badge appearance="outline" className="h-5 px-2 text-2xs">
-            Preview · stub prover
-          </Badge>
-        </p>
-      ) : (
-        <ProveWithMenu
-          accepted={maskOf(acceptedSchemes)}
-          value={scheme}
-          onChange={(id) => {
-            setScheme(id);
-            void LiveProof.preload();
-          }}
+      <ProveWithMenu scheme={scheme} boxSide={boxSide} network={network} />
+      {running ? (
+        <Proving
+          scheme={scheme}
           boxSide={boxSide}
-          onProverStatus={(id, next) => setProver({ scheme: id, status: next })}
+          network={network}
+          proving={proving}
+          startedAt={op ? proverStartedAt(op) : null}
+          onCancel={onCancel}
         />
-      )}
-      <Button
-        {...intentHandlers(LiveTheatre.preload)}
-        variant="primary"
-        block
-        loading={running || status === "loading"}
-        disabled={scheme === null || status === "failed" || unavailable !== null}
-        onClick={() => {
-          if (scheme === null) return;
-          onSubmit(scheme);
-        }}
-      >
-        {scheme === null ? "Choose a scheme to prove with" : "Prove and submit"}
-      </Button>
+      ) : null}
+      {provable ? (
+        <Button
+          {...intentHandlers(LiveTheatre.preload)}
+          variant="primary"
+          block
+          loading={running}
+          disabled={unavailable !== null}
+          onClick={() => {
+            if (running) return;
+            onSubmit();
+          }}
+        >
+          Prove and submit
+        </Button>
+      ) : null}
       <UnavailableNote reason={unavailable} />
       {state.status === "failed" ? <ErrorNotice error={state.error} /> : null}
+      {state.status === "failed" && isProverNotLoaded(state.error) ? (
+        <Button variant="quiet" onClick={() => window.location.reload()} data-reload="">
+          Reload the page
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+/** The proof while it runs: where, the time so far beside the time measured, and the cancel. */
+function Proving({
+  scheme: id,
+  boxSide,
+  network,
+  proving,
+  startedAt,
+  onCancel,
+}: {
+  scheme: number;
+  boxSide: BoxSide;
+  network: ProofNetwork;
+  proving: boolean;
+  startedAt: number | null;
+  onCancel: () => void;
+}) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!proving) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 100);
+    return () => window.clearInterval(timer);
+  }, [proving]);
+  const scheme = schemeById(id);
+  const figure = scheme?.figures.browserProvingTime;
+  const measured = figure ? measuredFor(figure, boxSide) : null;
+  const size = `${boxSide * boxSide}x${boxSide * boxSide}`;
+  const elapsed = startedAt === null ? 0 : Math.max(0, now - startedAt);
+  if (!proving) {
+    return (
+      <p className="text-ink-muted text-sm animate-enter" data-proving="sending">
+        The proof is ready. Sending it to the program, which checks it and pays in the same
+        transaction.
+      </p>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-2 animate-enter" data-proving="running">
+      <p className="text-ink text-sm">
+        {startedAt === null
+          ? "Getting ready. The proof starts once no other action of this account on this bounty is running."
+          : network === "devnet"
+            ? "Making the proof in this browser. Your solution stays here."
+            : "The stub prover is working in this browser."}
+      </p>
+      <p className="tabular flex flex-wrap gap-x-4 gap-y-1 text-ink-muted text-xs">
+        <span>
+          So far <span className="font-mono text-ink">{msText(elapsed)}</span>
+        </span>
+        {measured !== null && figure?.measured ? (
+          <span title={`Measured: ${figure.where}.`}>
+            Measured for a {size} board{" "}
+            <span className="font-mono text-ink">{msText(measured)}</span>
+            {network === "simulation" ? ", for the real prover" : ""}
+          </span>
+        ) : (
+          <span>No time has been measured for this scheme.</span>
+        )}
+      </p>
+      <Button variant="quiet" size="sm" onClick={onCancel} data-cancel-proof="">
+        Cancel the proof
+      </Button>
+      <p className="text-ink-faint text-xs">Cancelling before the proof is made sends nothing.</p>
     </div>
   );
 }

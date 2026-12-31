@@ -1,10 +1,11 @@
 /**
- * The headers of the static files (spec 8 "Worker", threat row 29): public/_headers
- * is read by Workers Static Assets. Files under /assets/ include the engine's Web
- * Worker script, which takes its content security policy from its own response:
- * it may load scripts from the app itself and connect nowhere. Every file gets
- * the plain security headers of `/*`. The test reads the file itself, so a
- * deleted or loosened policy line fails it.
+ * The headers of the static files (spec 8 "Proof mode", "Content security policy"; threat row 29):
+ * public/_headers is read by Workers Static Assets. Files under /assets/ include the Web Worker
+ * scripts, the provers' among them, which take their content security policy from their own
+ * response: "only the policy of the files under /assets/, which is the one that workers run
+ * under, allows WebAssembly and connections to the app's own origin". The policy of the pages
+ * allows no WebAssembly. Every file gets the plain security headers of `/*`. The test reads the
+ * file itself, so a deleted or loosened policy line fails it.
  */
 
 import { readFileSync } from "node:fs";
@@ -53,7 +54,7 @@ function directives(policy: string): Map<string, string[]> {
   return map;
 }
 
-describe("/assets/*: the policy of the engine's Web Worker script", () => {
+describe("/assets/*: the policy of the Web Worker scripts, the provers' included", () => {
   const policyLines = () => block("/assets/*").get("content-security-policy") ?? [];
   const policy = () => {
     const lines = policyLines();
@@ -67,22 +68,33 @@ describe("/assets/*: the policy of the engine's Web Worker script", () => {
     expect(policyLines().length).toBeGreaterThan(0);
   });
 
-  it("allows no connection anywhere", () => {
+  it("allows connections to the app's own origin only, for a prover's module and keys", () => {
     const d = policy();
-    expect(d.get("connect-src")).toEqual(["'none'"]);
-    // What connect-src does not name falls back to default-src: that must be closed too.
+    expect(d.get("connect-src")).toEqual(["'self'"]);
+    // What connect-src does not name falls back to default-src: that stays closed.
     expect(d.get("default-src")).toEqual(["'none'"]);
   });
 
-  it("allows scripts only from the app itself", () => {
-    expect(policy().get("script-src")).toEqual(["'self'"]);
+  it("allows scripts from the app itself, and WebAssembly", () => {
+    expect(policy().get("script-src")).toEqual(["'self'", "'wasm-unsafe-eval'"]);
   });
 
-  it("names no host, wildcard, scheme or unsafe keyword in any directive", () => {
+  it("allows no other eval: not 'unsafe-eval', not 'unsafe-inline'", () => {
+    for (const [name, values] of policy()) {
+      expect(values, name).not.toContain("'unsafe-eval'");
+      expect(values, name).not.toContain("'unsafe-inline'");
+    }
+  });
+
+  it("names no host, wildcard or scheme in any directive: only none, self and the WebAssembly keyword", () => {
     for (const [name, values] of policy()) {
       for (const value of values) {
-        expect(["'none'", "'self'"], `${name} ${value}`).toContain(value);
+        expect(["'none'", "'self'", "'wasm-unsafe-eval'"], `${name} ${value}`).toContain(value);
       }
+    }
+    // The WebAssembly keyword is where scripts are named, and nowhere else.
+    for (const [name, values] of policy()) {
+      if (name !== "script-src") expect(values, name).not.toContain("'wasm-unsafe-eval'");
     }
   });
 

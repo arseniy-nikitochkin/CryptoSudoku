@@ -82,7 +82,7 @@ pub struct CreateBountySolInstructionArgs {
     pub box_side: u8,
     pub max_winners: u8,
     pub mode: u8,
-    pub schemes: u16,
+    pub scheme: u16,
     pub prize_per_winner: u64,
     pub commit_deadline: i64,
     pub reveal_deadline: i64,
@@ -111,7 +111,7 @@ pub struct CreateBountySolBuilder {
     box_side: Option<u8>,
     max_winners: Option<u8>,
     mode: Option<u8>,
-    schemes: Option<u16>,
+    scheme: Option<u16>,
     prize_per_winner: Option<u64>,
     commit_deadline: Option<i64>,
     reveal_deadline: Option<i64>,
@@ -163,8 +163,8 @@ impl CreateBountySolBuilder {
         self
     }
     #[inline(always)]
-    pub fn schemes(&mut self, schemes: u16) -> &mut Self {
-        self.schemes = Some(schemes);
+    pub fn scheme(&mut self, scheme: u16) -> &mut Self {
+        self.scheme = Some(scheme);
         self
     }
     #[inline(always)]
@@ -216,7 +216,7 @@ impl CreateBountySolBuilder {
             box_side: self.box_side.clone().expect("box_side is not set"),
             max_winners: self.max_winners.clone().expect("max_winners is not set"),
             mode: self.mode.clone().expect("mode is not set"),
-            schemes: self.schemes.clone().expect("schemes is not set"),
+            scheme: self.scheme.clone().expect("scheme is not set"),
             prize_per_winner: self
                 .prize_per_winner
                 .clone()
@@ -366,7 +366,7 @@ impl<'a, 'b> CreateBountySolCpiBuilder<'a, 'b> {
             box_side: None,
             max_winners: None,
             mode: None,
-            schemes: None,
+            scheme: None,
             prize_per_winner: None,
             commit_deadline: None,
             reveal_deadline: None,
@@ -417,8 +417,8 @@ impl<'a, 'b> CreateBountySolCpiBuilder<'a, 'b> {
         self
     }
     #[inline(always)]
-    pub fn schemes(&mut self, schemes: u16) -> &mut Self {
-        self.instruction.schemes = Some(schemes);
+    pub fn scheme(&mut self, scheme: u16) -> &mut Self {
+        self.instruction.scheme = Some(scheme);
         self
     }
     #[inline(always)]
@@ -488,11 +488,7 @@ impl<'a, 'b> CreateBountySolCpiBuilder<'a, 'b> {
                 .clone()
                 .expect("max_winners is not set"),
             mode: self.instruction.mode.clone().expect("mode is not set"),
-            schemes: self
-                .instruction
-                .schemes
-                .clone()
-                .expect("schemes is not set"),
+            scheme: self.instruction.scheme.clone().expect("scheme is not set"),
             prize_per_winner: self
                 .instruction
                 .prize_per_winner
@@ -540,7 +536,7 @@ struct CreateBountySolCpiBuilderInstruction<'a, 'b> {
     box_side: Option<u8>,
     max_winners: Option<u8>,
     mode: Option<u8>,
-    schemes: Option<u16>,
+    scheme: Option<u16>,
     prize_per_winner: Option<u64>,
     commit_deadline: Option<i64>,
     reveal_deadline: Option<i64>,

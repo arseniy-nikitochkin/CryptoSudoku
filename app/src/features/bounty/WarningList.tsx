@@ -13,6 +13,10 @@ function extensionName(extension: MintExtension): string {
     : extension;
 }
 
+/** The warning about a scheme whose keys come from a setup one party ran (spec 8, 15.6). */
+export const ONE_PARTY_SETUP =
+  "The keys that proofs of this scheme are checked with were made by one person. Whoever made them could forge a proof and take the prizes, so this scheme is for devnet only, where tokens have no value.";
+
 function sentence(warning: AnyWarning): ReactNode {
   switch (warning.kind) {
     case "freeze-authority":
@@ -78,13 +82,8 @@ function sentence(warning: AnyWarning): ReactNode {
           ). Revealing a solution here makes it public there.
         </>
       );
-    case "proof-mode-preview":
-      return (
-        <>
-          Proof mode is a preview. The real program refuses it; only the simulation accepts it, with
-          a stub prover that makes random bytes.
-        </>
-      );
+    case "one-party-setup":
+      return ONE_PARTY_SETUP;
     case "solution-stored-locally":
       return (
         <>

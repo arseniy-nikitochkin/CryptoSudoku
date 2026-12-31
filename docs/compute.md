@@ -283,6 +283,117 @@ program id a second time. Same fixtures, measured on the build of the section ab
 Every row of the token claims and closes moved by 11 to 17 units down, every
 `create_bounty_token` row by 8 or 9 up. Nothing else moved. The transaction sizes are unchanged.
 
+## Proof mode (spec 15)
+
+Measured 2026-12-31 with the same Mollusk bencher. `submit_proof_*` and the mode 1 rows run on
+`target/deploy-devnet/sudoku_bounty.so`, the build with `devnet-test-keys` (sha256 `c199dc38...`,
+`cargo build-sbf --manifest-path program/Cargo.toml --tools-version v1.57 --features devnet-test-keys
+--sbf-out-dir target/deploy-devnet`), the only build that has a key. The default build refuses
+every `submit_proof_*` with `UnsupportedScheme` before it reaches the proof. The proofs are
+real: made by the prover of `circuits/arkworks` under the keys of spec 15.6, and the bench asserts
+that every row succeeds. The solver's winner record address is at bump 255 in the rows unless
+a row says otherwise. Reproduce with `cargo bench -p sudoku-bounty --bench compute` (second pass:
+`target/benches/proof/compute_units.md`).
+
+### submit_proof_sol and submit_proof_token
+
+A bounty with `max_winners` 2 and no winner yet, unless stated; the "last of 32 slots" row is a
+bounty of 32 with 31 won. The winner record is created in the instruction.
+
+| Instruction | 4x4 | 9x9 | 16x16 |
+| --- | ---: | ---: | ---: |
+| submit_proof_sol | 90,169 | 100,415 | 131,027 |
+| submit_proof_token, SPL Token | 91,744 | 101,990 | 132,602 |
+| submit_proof_token, Token-2022 | 93,678 | 103,924 | 134,536 |
+| submit_proof_token, Token-2022 with all extensions | 96,219 | 106,465 | 137,077 |
+
+The cost is the verifier: the instruction without it is about 3,000 units on SOL, and the
+number of public inputs (3, 5 and 11 for the three boards) sets the rest. Measured alone, in the
+test program of `program/tests/verifier-harness` (the same source file, called with a ready key,
+inputs and proof), the verifier costs 87,207 units for 4x4, 97,019 for 9x9 and 126,455 for
+16x16. The worst case of the instruction, 137,077, is under the 200,000 default limit by 63,000.
+A transaction that carries the compute-budget pair adds 300.
+
+The rows above use proofs of scheme 1. The three schemes share the verifier and the number of
+public inputs. The same instruction with the committed proofs of schemes 2 and 3
+(`circuits/vectors/proofs-scheme-2.json` and `-3.json`), measured by the same bench
+(`cargo bench -p sudoku-bounty --bench compute`, rows "submit_proof_sol ..., scheme N"), with the
+creator found by a counting search so that the winner record's address, which depends on the fixed
+solver of the vector and on the bounty's address, is at bump 255 like every other row:
+
+| submit_proof_sol | 4x4 | 9x9 | 16x16 |
+| --- | ---: | ---: | ---: |
+| scheme 1 (arkworks) | 90,169 | 100,415 | 131,027 |
+| scheme 2 (gnark) | 90,170 | 100,416 | 131,029 |
+| scheme 3 (Circom) | 90,170 | 100,416 | 131,030 |
+
+The largest difference between the schemes is 3 units, at 16x16, between schemes 1 and 3. At
+4x4 and 9x9 it is 1 unit.
+
+| Case (submit_proof_sol, 4x4) | Units |
+| --- | ---: |
+| first winner, nothing at the record address | 90,169 |
+| last of 32 slots | 90,169 |
+| lamports already at the record address, covering the rent | 91,280 |
+| lamports already at the record address, below the rent | 92,444 |
+
+### create_bounty with mode 1
+
+The same instruction as in the first table, with `mode = 1`, `scheme = 1` and
+`commit_deadline = 0`. The Bounty address, and the vault for token bounties, are at bump 255.
+
+| Instruction | 4x4 | 9x9 | 16x16 |
+| --- | ---: | ---: | ---: |
+| create_bounty_sol, mode 1 | 4,999 | 11,174 | 27,479 |
+| create_bounty_token, mode 1, SPL Token | 20,490 | - | 42,970 |
+| create_bounty_token, mode 1, Token-2022 | 25,288 | - | 47,768 |
+| create_bounty_token, mode 1, Token-2022 with all extensions | 31,069 | - | 53,549 |
+
+Mode 1 costs what mode 0 does on the default build of the same day ("Phase 1 rows" below). The 9x9 token rows were not run.
+
+### close_winner_record and close_bounty with mode 1
+
+| Instruction | Units |
+| --- | ---: |
+| close_winner_record, no Bounty at the address | 431 |
+| close_winner_record, Bounty of another instance at the address | 699 |
+| close_bounty_sol, mode 1, 2 of 3 won, refund and close | 684 |
+| close_bounty_sol, mode 1, 2 of 2 won, close at once | 671 |
+| close_bounty_token, mode 1, SPL Token, 2 of 3 won, refund and close | 3,574 |
+| close_bounty_token, mode 1, Token-2022, refund and close | 6,978 |
+| close_bounty_token, mode 1, Token-2022 with all extensions, refund and close | 9,519 |
+
+The close of a mode 1 bounty costs what the close of a mode 0 bounty does (684, 3,574,
+6,978 and 9,519 in the table above).
+
+### The largest proof transactions
+
+Legacy transactions with the compute-budget pair, as in "Serialized transaction size" below. Limit
+1,232 bytes. The proof is 192 bytes.
+
+| Transaction | Accounts | Bytes | Margin |
+| --- | ---: | ---: | ---: |
+| submit_proof_sol | 6 | 519 | 713 |
+| submit_proof_token + create solver ATA (SPL Token, Token-2022, Token-2022 with all extensions) | 11 | 693 | 539 |
+| the same with a separate fee payer | 12 | 789 | 443 |
+| close_winner_record | 5 | 289 | 943 |
+| create_bounty_sol, 16x16, mode 1 | 5 | 587 | 645 |
+| create_bounty_token, 16x16, mode 1 (all three kinds) | 10 | 752 | 480 |
+
+A transaction with the proof, the solver's token account creation and the compute-budget pair fits
+with 443 bytes to spare. A key does not travel in a transaction: it is compiled into the program.
+
+### Phase 1 rows on the build of this report
+
+The program changed for proof mode, and the phase 1 rows were measured again on the default build
+(sha256 `f7a2a63b...`). Every row is 0 to 3 units above the figure of 2026-12-29, and the 0 to
+1 unit steps of the tables above come from that. The tables above keep the figures of 2026-12-29.
+Re-measured: create_bounty_sol 4,999 / 11,174 / 27,479, create_bounty_token (SPL Token) 20,490 /
+26,665 / 42,970, commit 2,349, reveal 3,694 / 14,038 / 41,892, claim_sol 905,
+claim_token (SPL Token, first, solver signs) 2,489, close_bounty_sol 684, close_bounty_token (SPL
+Token, refund, sweep and close) 5,006, close_submission 449. The worst case of every phase 1
+instruction is unchanged within 3 units.
+
 ## Not measured
 
 - Mints whose extension data is not zero: the rows use zero-filled values of the right

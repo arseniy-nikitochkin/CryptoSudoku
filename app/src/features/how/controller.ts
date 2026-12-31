@@ -22,6 +22,7 @@ import {
   type SimulationControls,
   type Unsubscribe,
 } from "../../chain/index.ts";
+import { MIN_EXPIRES_IN } from "../../chain/schedule.ts";
 import type { SimulatedGateway } from "../../chain/simulated/simulated-gateway.ts";
 import {
   type BoxSide,
@@ -46,8 +47,8 @@ const MIN_FUNDS = 1_000_000_000n;
 const GAP_SPEED = 16;
 /** Pause between steps of "Run the rest", in ms. */
 const BETWEEN_STEPS_MS = 1_200;
-/** The scheme at first: Groth16 with arkworks; the summary offers a replay as the STARK, to compare one transaction with 31. */
-const DEFAULT_ACCEPTED: readonly number[] = [0];
+/** The scheme at first: Groth16 with arkworks (id 1); the summary offers a replay as the STARK, to compare one transaction with 31. */
+const DEFAULT_ACCEPTED: readonly number[] = [1];
 
 /** Where a step stands. */
 export type StepStatus = "todo" | "running" | "waiting" | "done" | "failed";
@@ -316,11 +317,6 @@ export class Walkthrough {
     this.set({ accepted: [first], scheme: first });
   }
 
-  setScheme(id: number): void {
-    if (this.state.busy || this.stepDone("prove")) return;
-    this.set({ scheme: id });
-  }
-
   setWrong(on: boolean): void {
     if (this.state.busy || this.state.wrongLocked) return;
     this.set({ wrong: on });
@@ -454,9 +450,9 @@ export class Walkthrough {
       givens: puzzle.givens,
       prize: { asset: "SOL", perWinner: PRIZE },
       winners: 1,
-      schedule: proof ? { expiresIn: 600 } : { commitFor: 120, revealFor: 3_600 },
+      schedule: proof ? { expiresIn: MIN_EXPIRES_IN } : { commitFor: 120, revealFor: 3_600 },
       mode: this.state.mode,
-      ...(proof ? { schemes: this.state.accepted } : {}),
+      ...(proof && this.state.accepted[0] !== undefined ? { scheme: this.state.accepted[0] } : {}),
     };
     const result = await gateway.createBounty(input, { signer: creator });
     this.set({
@@ -528,10 +524,7 @@ export class Walkthrough {
         ),
       });
     }
-    await gateway.proveAndSubmit(
-      { bounty: bounty.address, solution, scheme: this.state.scheme },
-      { signer: solver },
-    );
+    await gateway.proveAndSubmit({ bounty: bounty.address, solution }, { signer: solver });
   }
 
   private async close(

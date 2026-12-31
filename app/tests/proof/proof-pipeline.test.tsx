@@ -33,11 +33,11 @@ async function proveWith(key: Parameters<typeof schemeByKey>[0]): Promise<Operat
   const solver = await sim.signer();
   const p = puzzle(2, 9);
   const made = await sim.gw.createBounty(
-    createInput(p, { mode: "proof", schemes: [scheme.id], schedule: { expiresIn: 3_600 } }),
+    createInput(p, { mode: "proof", scheme: scheme.id, schedule: { expiresIn: 3_600 } }),
     { signer: creator },
   );
   const result = await sim.gw.proveAndSubmit(
-    { bounty: made.bounty, solution: p.solution, scheme: scheme.id },
+    { bounty: made.bounty, solution: p.solution },
     { signer: solver },
   );
   const state = foldActivity(createActivityState(), sim.events);

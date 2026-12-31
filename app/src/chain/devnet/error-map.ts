@@ -44,6 +44,7 @@ import {
   InvalidStateError,
   isSudokuBountyError,
   OutcomeUnknownError,
+  ProverError,
   ReplaceRequiredError,
   SolutionStoreError,
   TokenAccountError,
@@ -51,9 +52,11 @@ import {
   type TransactionFailure,
   TransportReadError,
   UnsupportedMintError,
+  UnsupportedSchemeError,
   WalletUnsupportedError,
   WrongPhaseError,
 } from "@sudoku-bounty/sdk";
+import { isModuleNotFetched } from "../../lib/moduleNotFetched.ts";
 import { toHex } from "../commitment.ts";
 import { ChainError, type ChainErrorDetail } from "../errors.ts";
 import type { OperationKind } from "../events.ts";
@@ -81,6 +84,8 @@ export interface ErrorContext {
   readonly submission: Address | null;
   /** The bounty's asset, when known: it picks the SOL or token instruction. */
   readonly asset: "sol" | "token" | null;
+  /** The bounty's admission mode, when known: it picks the account whose rent is recovered. */
+  readonly mode?: number | null;
   readonly tokenProgram: Address | null;
   /** The transaction a failure belongs to, by signature; the last one when none is given. */
   txIdOf(signature: string | null): string | null;
@@ -104,6 +109,7 @@ const TOKEN_INSTRUCTIONS = new Set<InstructionName>([
   "create_bounty_token",
   "claim_token",
   "close_bounty_token",
+  "submit_proof_token",
 ]);
 
 /** Standard instruction errors of 5.7, by Kit's error code. */
@@ -231,7 +237,9 @@ function instructionFor(context: ErrorContext): InstructionName | null {
     case "close-bounty":
       return variant("close_bounty_sol", "close_bounty_token");
     case "close-submission":
-      return "close_submission";
+      return context.mode === 1 ? "close_winner_record" : "close_submission";
+    case "prove-and-submit":
+      return variant("submit_proof_sol", "submit_proof_token");
     default:
       return null;
   }
@@ -381,6 +389,17 @@ function rawChain(error: unknown): string {
     .join(": ");
 }
 
+/**
+ * Whether a prover failed because one of its files could not be loaded, as after a deploy: its
+ * code, its worker's script, its module or a key (`sdk/ts/provers/shared`). A file the server
+ * could not give at the moment (429, 5xx) is not one of them: trying again can work.
+ */
+function proverNotLoaded(error: unknown): boolean {
+  return causes(error)
+    .map(messageOf)
+    .some((m) => isModuleNotFetched(m) || /could not be loaded( \((404|410)\))?\.$/.test(m));
+}
+
 function isAbort(error: unknown): boolean {
   return (
     error instanceof DOMException && (error.name === "AbortError" || error.name === "TimeoutError")
@@ -419,6 +438,10 @@ export function toChainError(error: unknown, context: ErrorContext): ChainError 
           return precheck(reason === "size" ? "InvalidBoard" : "InvalidGivens", context, raw);
         }
         const name = reason === "length" ? "InvalidSolutionLength" : "InvalidSolution";
+        // In proof mode the board is checked before proving, by no instruction (5.5, 7.5).
+        if (context.action === "prove-and-submit") {
+          return { kind: "precheck", error: name, instruction: null, checkId: null };
+        }
         return {
           kind: "precheck",
           error: name,
@@ -578,6 +601,24 @@ export function toChainError(error: unknown, context: ErrorContext): ChainError 
           raw: rawChain(error),
           txId: null,
           mayHaveLanded: false,
+        };
+      case "unsupported-scheme":
+        if (!(error instanceof UnsupportedSchemeError)) break;
+        return precheck("UnsupportedScheme", context, raw);
+      case "prover-required":
+        return {
+          kind: "client-check",
+          check: "prover-required",
+          raw,
+          instruction: instructionFor(context),
+        };
+      case "prover":
+        if (!(error instanceof ProverError)) break;
+        return {
+          kind: "client-check",
+          check: proverNotLoaded(error) ? "prover-not-loaded" : "prover",
+          raw,
+          instruction: null,
         };
       default: {
         const unmapped: never = error.kind;

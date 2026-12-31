@@ -1,4 +1,4 @@
-// The bytes and the account lists of the nine instructions, against spec 5.3
+// The bytes and the account lists of the twelve instructions, against spec 5.3
 // built by hand: a one-byte discriminator, arguments in fixed little-endian
 // layout, a u32 length prefix before each byte argument, and the account order,
 // signer and writable flags of the tables.
@@ -23,6 +23,9 @@ import {
   getCreateBountySolInstruction,
   getCreateBountyTokenInstruction,
   getRevealInstruction,
+  getSubmitProofSolInstruction,
+  getSubmitProofTokenInstruction,
+  getCloseWinnerRecordInstruction,
   identifySudokuBountyInstruction,
   parseSudokuBountyInstruction,
   SUDOKU_BOUNTY_PROGRAM_ADDRESS,
@@ -72,7 +75,7 @@ const ARGS = {
   boxSide: 2,
   maxWinners: 7,
   mode: 0,
-  schemes: 0,
+  scheme: 0,
   prizePerWinner: 0xfedc_ba98_7654_3210n,
   commitDeadline: -42n,
   revealDeadline: 0x7000_0000_0000_0001n,
@@ -84,7 +87,7 @@ function createData(discriminator: number): Uint8Array {
     Uint8Array.of(discriminator),
     u64le(ARGS.id),
     Uint8Array.of(ARGS.boxSide, ARGS.maxWinners, ARGS.mode),
-    u16le(ARGS.schemes),
+    u16le(ARGS.scheme),
     u64le(ARGS.prizePerWinner),
     i64le(ARGS.commitDeadline),
     i64le(ARGS.revealDeadline),
@@ -94,7 +97,7 @@ function createData(discriminator: number): Uint8Array {
 }
 
 describe("instruction bytes", () => {
-  test("create_bounty_sol: 0, id, box_side, max_winners, mode, schemes, prize, deadlines, cells with u32 length", () => {
+  test("create_bounty_sol: 0, id, box_side, max_winners, mode, scheme, prize, deadlines, cells with u32 length", () => {
     const ix = getCreateBountySolInstruction({
       creator: noop(1),
       bounty: address(2),
@@ -177,10 +180,37 @@ describe("instruction bytes", () => {
     expect(Array.from(getCloseSubmissionInstruction({ solver: noop(1), submission: address(2), bounty: address(3) }).data)).toEqual([8]);
   });
 
+  test("submit_proof_sol: 9, then the proof with a u32 length; submit_proof_token: 10, the same", () => {
+    const proof = Uint8Array.from({ length: 192 }, (_, i) => (i * 13) % 253 + 1);
+    const sol = getSubmitProofSolInstruction({
+      solver: noop(1), bounty: address(2), winnerRecord: address(3), proof,
+    });
+    expect(Array.from(sol.data)).toEqual(Array.from(concat(Uint8Array.of(9), u32le(192), proof)));
+    const token = getSubmitProofTokenInstruction({
+      solver: noop(1), bounty: address(2), winnerRecord: address(3), mint: address(4),
+      vault: address(5), solverTokenAccount: address(6), tokenProgram: TOKEN_PROGRAM_ADDRESS, proof,
+    });
+    expect(Array.from(token.data)).toEqual(Array.from(concat(Uint8Array.of(10), u32le(192), proof)));
+    for (const len of [0, 1, 191, 193, 65_536]) {
+      const ix = getSubmitProofSolInstruction({
+        solver: noop(1), bounty: address(2), winnerRecord: address(3), proof: new Uint8Array(len).fill(7),
+      });
+      expect(Array.from(ix.data.subarray(1, 5))).toEqual(Array.from(u32le(len)));
+      expect(ix.data.length).toBe(5 + len);
+    }
+  });
+
+  test("close_winner_record: one byte, 11", () => {
+    expect(
+      Array.from(getCloseWinnerRecordInstruction({ solver: noop(1), winnerRecord: address(2), bounty: address(3) }).data),
+    ).toEqual([11]);
+  });
+
   test("each discriminator is identified as its instruction, and parsing reads the accounts back", () => {
     const names = [
       "CreateBountySol", "CreateBountyToken", "Commit", "Reveal", "ClaimSol",
       "ClaimToken", "CloseBountySol", "CloseBountyToken", "CloseSubmission",
+      "SubmitProofSol", "SubmitProofToken", "CloseWinnerRecord",
     ] as const;
     names.forEach((name, discriminator) => {
       expect(SudokuBountyInstruction[name]).toBe(discriminator);
@@ -188,7 +218,7 @@ describe("instruction bytes", () => {
       expect(identifySudokuBountyInstruction(Uint8Array.of(discriminator))).toBe(discriminator);
       expect(SudokuBountyInstruction[discriminator as 0]).toBe(names[discriminator]);
     });
-    expect(() => identifySudokuBountyInstruction(Uint8Array.of(9))).toThrow();
+    expect(() => identifySudokuBountyInstruction(Uint8Array.of(12))).toThrow();
     const ix = getCommitInstruction({
       solver: noop(1), bounty: address(2), submission: address(3),
       commitment: new Uint8Array(32).fill(9),
@@ -272,6 +302,29 @@ describe("account lists of spec 5.3", async () => {
 
   test("close_submission: solver (s, w), submission (w), bounty", () => {
     const ix = getCloseSubmissionInstruction({ solver: signer, submission: a[1]!, bounty: a[2]! });
+    expectAccounts(ix, [[signer.address, "sw"], [a[1]!, "w"], [a[2]!, ""]]);
+  });
+
+  test("submit_proof_sol: solver (s, w), bounty (w), winner record (w), System Program", () => {
+    const ix = getSubmitProofSolInstruction({ solver: signer, bounty: a[1]!, winnerRecord: a[2]!, proof: new Uint8Array(3) });
+    expectAccounts(ix, [[signer.address, "sw"], [a[1]!, "w"], [a[2]!, "w"], [SYSTEM_PROGRAM_ADDRESS, ""]]);
+  });
+
+  test("submit_proof_token: solver (s, w), bounty (w), winner record (w), mint, vault (w), solver token account (w), token program, System Program", () => {
+    for (const tokenProgram of [TOKEN_PROGRAM_ADDRESS, TOKEN_2022_PROGRAM_ADDRESS]) {
+      const ix = getSubmitProofTokenInstruction({
+        solver: signer, bounty: a[1]!, winnerRecord: a[2]!, mint: a[3]!, vault: a[4]!,
+        solverTokenAccount: a[5]!, tokenProgram, proof: new Uint8Array(3),
+      });
+      expectAccounts(ix, [
+        [signer.address, "sw"], [a[1]!, "w"], [a[2]!, "w"], [a[3]!, ""], [a[4]!, "w"], [a[5]!, "w"],
+        [tokenProgram, ""], [SYSTEM_PROGRAM_ADDRESS, ""],
+      ]);
+    }
+  });
+
+  test("close_winner_record: solver (s, w), winner record (w), bounty", () => {
+    const ix = getCloseWinnerRecordInstruction({ solver: signer, winnerRecord: a[1]!, bounty: a[2]! });
     expectAccounts(ix, [[signer.address, "sw"], [a[1]!, "w"], [a[2]!, ""]]);
   });
 

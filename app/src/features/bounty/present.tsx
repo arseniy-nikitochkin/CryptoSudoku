@@ -26,21 +26,21 @@ export function NotWellKnownMark({ asset }: { asset: Asset }) {
   );
 }
 
-const PROOF_PHASES: Record<"open" | "full" | "expired", { label: string; tone: BadgeTone }> = {
-  open: { label: "Open", tone: "commit" },
-  full: { label: "Full", tone: "settlement" },
-  expired: { label: "Expired", tone: "gap" },
-};
-
-/** The label and colour of a phase. Proof-mode phases borrow the colours of the nearest commit-reveal one. */
-export function phaseInfo(phase: BountyPhase): { label: string; tone: BadgeTone } {
-  if (phase === "open" || phase === "full" || phase === "expired") return PROOF_PHASES[phase];
+/**
+ * The label and colour of a phase. A proof-mode bounty is open until its
+ * expiry, then expired until its creator closes it; it is closed once every
+ * prize is won or it was refunded (7.5). Its phases borrow the colours of the
+ * nearest commit-reveal one.
+ */
+export function phaseInfo(phase: BountyPhase, proof = false): { label: string; tone: BadgeTone } {
+  if (phase === "open") return { label: "Open", tone: "commit" };
+  if (proof && phase === "settlement") return { label: "Expired", tone: "gap" };
   return { label: PHASE_LABELS[phase], tone: phase };
 }
 
 /** A phase as a badge. A live dot marks a phase that is still taking actions. */
-export function PhaseBadge({ phase }: { phase: BountyPhase }) {
-  const { label, tone } = phaseInfo(phase);
+export function PhaseBadge({ phase, proof = false }: { phase: BountyPhase; proof?: boolean }) {
+  const { label, tone } = phaseInfo(phase, proof);
   const live = phase === "commit" || phase === "reveal" || phase === "open";
   return (
     <Badge tone={tone} live={live} dot={!live} data-phase={phase}>
@@ -49,7 +49,7 @@ export function PhaseBadge({ phase }: { phase: BountyPhase }) {
   );
 }
 
-/** The "Preview" mark of a proof-mode bounty: the real program refuses them (spec 8). */
+/** The "Preview" mark of a bounty whose scheme is not built: only the simulation has it (spec 8). */
 export function PreviewMark({ view }: { view: Pick<BountyView, "preview"> }) {
   return view.preview ? (
     <Badge appearance="outline" data-preview="">
@@ -75,7 +75,11 @@ export function allPaid(view: BountyView): boolean {
 /** The deadline a bounty page leads with in each phase, and what to call it. */
 export function keyDeadline(view: BountyView): { label: string; deadline: number } {
   const s = view.status.schedule;
-  if (s.kind === "proof") return { label: "Expires", deadline: s.expiry };
+  if (s.kind === "proof")
+    return {
+      label: view.status.phase === "open" ? "Expires" : "Expired",
+      deadline: s.expiry,
+    };
   switch (view.status.phase) {
     case "gap":
       return { label: "Reveals open", deadline: s.revealOpens };

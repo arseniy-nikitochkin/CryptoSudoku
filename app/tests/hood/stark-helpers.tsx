@@ -44,7 +44,7 @@ export async function starkRun(options: StarkRunOptions = {}): Promise<ProofRun>
     const made = await gw.createBounty(
       createInput(p, {
         mode: "proof",
-        schemes: [scheme.id],
+        scheme: scheme.id,
         winners: 2,
         schedule: { expiresIn: 3_600 },
       }),
@@ -55,7 +55,12 @@ export async function starkRun(options: StarkRunOptions = {}): Promise<ProofRun>
     const startedAt = raw.length;
     let error: unknown = null;
     await gw
-      .proveAndSubmit({ bounty: made.bounty, solution, scheme: scheme.id }, { signer: solver })
+      // A refusal by a check before the verifier reaches the program only when the gateway's own
+      // early checks (7.5) are skipped; a wrong solution is refused before anything is sent.
+      .proveAndSubmit(
+        { bounty: made.bounty, solution },
+        { signer: solver, unchecked: options.expire === true },
+      )
       .catch((e: unknown) => {
         error = e;
       });
@@ -134,7 +139,7 @@ function txOfStep(run: ProofRun, index: number): string {
 /**
  * The run cut so that verification step `index` is refused by the program:
  * every event up to the step's transaction being sent, then the step's check
- * `verify-step` failing with `ProofRejected`, the step marked failed and the
+ * `verify-step` failing with `InvalidProof`, the step marked failed and the
  * operation failed. The program does not refuse a step in the simulation on
  * its own for an honest run, so this is the shape a real refusal takes
  * (a failed program check, a landed transaction, a failed step), written out.
@@ -168,7 +173,7 @@ export function withFailedStep(run: ProofRun, index: number): ChainEvent[] {
   ) as Extract<ChainEvent, { type: "verify.step" }>;
   const error = {
     kind: "program",
-    error: "ProofRejected",
+    error: "InvalidProof",
     code: null,
     instruction: "verify_proof_step",
     instructionIndex: 0,
@@ -192,7 +197,7 @@ export function withFailedStep(run: ProofRun, index: number): ChainEvent[] {
       checkId: "verify-step",
       kind: "state",
       status: "fail",
-      error: "ProofRejected",
+      error: "InvalidProof",
     }),
     next({
       type: "tx.failed",
@@ -220,7 +225,7 @@ export function withFailedStep(run: ProofRun, index: number): ChainEvent[] {
       stepId: verifyProofStep.stepId,
       step: "verify-proof",
       ok: false,
-      detail: { error: "ProofRejected" },
+      detail: { error: "InvalidProof" },
       durationMs: 1,
     }),
     next({

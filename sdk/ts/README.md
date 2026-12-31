@@ -21,6 +21,12 @@ Export paths:
 - `@sudoku-bounty/sdk`: client, actions, reads, errors, transport types, memory and browser stores.
 - `@sudoku-bounty/sdk/node`: `createFileSolutionStore(directory)`. Node only.
 - `@sudoku-bounty/sdk/litesvm`: `createLiteSvmTransport(svm)` and `createLiteSvmScheduler(svm)`.
+- `@sudoku-bounty/sdk/provers/arkworks`: `arkworksGroth16()`, the prover of scheme 1. An app that
+  does not import it does not ship it.
+- `@sudoku-bounty/sdk/provers/gnark`: `gnarkGroth16()`, the prover of scheme 2, in the same way.
+- `@sudoku-bounty/sdk/provers/shared`: what a prover in a package of its own is built from (worker,
+  pinned files). The prover of scheme 3, `circomGroth16()`, is such a package,
+  [`@sudoku-bounty/prover-circom`](../ts-prover-circom), because snarkjs is under the GPL.
 
 ## Example: create to payout
 
@@ -68,7 +74,82 @@ minutes; `commit` and `reveal` repeat until their deadline).
 already landed; `claimDue` says whether a claim is still to be sent.
 
 Reads need no wallet: `createSudokuBountyClient({ cluster: "devnet" })` then
-`getStatus`, `listBounties`, `listSubmissions`, `describeAsset`.
+`getStatus`, `listBounties`, `listSubmissions`, `listWinnerRecords`, `describeAsset`.
+
+## Proof mode (spec 7.5)
+
+A schedule that names a scheme makes a proof-mode bounty. A solver then proves, submits and is paid
+in one call, `solve`.
+
+```ts
+import { arkworksGroth16 } from "@sudoku-bounty/sdk/provers/arkworks";
+
+const client = await createSudokuBountyClient({
+  wallet,
+  cluster: "devnet",
+  provers: [arkworksGroth16()],
+});
+const sdk = client.sudokuBounty;
+
+const { bounty } = await sdk.createBounty({
+  board,
+  prize: { asset: "SOL", perWinner: 100_000_000n },
+  winners: 2,
+  schedule: { scheme: 1, expiresIn: hours(2) }, // or { scheme: 1, expiresAt: unixSeconds }
+});
+
+const result = await sdk.solve({ bounty, solution });
+if (result.mode === "proof") {
+  // result.prize, result.scheme, result.provingMs, result.proofBytes, result.signature
+}
+```
+
+- `expiresIn` is at least `MIN_EXPIRES_IN` (`MIN_PROOF_WINDOW`, one hour, plus 30 seconds to land).
+  The expiry is stored as `revealDeadline`; `commitDeadline` is 0.
+- `PROOF_SCHEMES` is the table of the schemes this SDK knows: id, name, board sizes, and whether the
+  keys come from a one-party setup. Schemes 1, 2 and 3 are Groth16 over BLS12-381 with arkworks,
+  gnark and Circom, for box sides 2, 3 and 4, each with keys from a one-party setup. A scheme not in the table, or not for the board size,
+  fails with `UnsupportedSchemeError` before anything is sent. Whether the deployed program accepts
+  it is the program's answer: `UnsupportedScheme`.
+- `provers` in `sudokuBounty({ provers })` or `createSudokuBountyClient({ provers })` registers the
+  provers. Without one, everything but proving works. A prover implements `SolutionProver`
+  (`scheme`, `supports(boxSide)`, `prove(input)`); it rejects with `AbortedError` on an abort and
+  with a plain `Error` otherwise, which `solve` reports as `ProverError` with the original as `cause`.
+- `solve` reads the mode. On a commit-reveal bounty it is `commit` (`mode: "commit-reveal"`); go on
+  with `reveal`. In proof mode, one read of the clock, the Bounty and the caller's winner record
+  refuses, before proving: a wallet that has won this instance (`InvalidStateError` `already-won`,
+  also once the bounty is closed), an expired bounty (`WrongPhaseError`, `BountyExpired`), a full one
+  (`InvalidStateError` `bounty-full`), a wrong
+  solution (`InvalidBoardError`), no registered prover for the scheme and board size
+  (`ProverRequiredError`), and for a token prize a token account that cannot be paid
+  (`TokenAccountError`). Progress reports `proving`, then `proved` with `provingMs` and
+  `proofBytes`; an abort while proving ends the call at once with nothing sent.
+- The transaction is signed again until the expiry, each time with the same proof. Before each
+  signature after the first, the Bounty and the winner record are read again: a win of this
+  instance already there ends the call with success and `alreadyWon: true`, as does one found
+  after a failure with `AlreadyWon` or `BountyFull`. A full or closed bounty ends it with a typed error.
+- The SDK keeps no reference to the solution after the call, and never stores, sends or reports it.
+  A prover's WebAssembly memory is not wiped, so copies can stay there until the page closes. In
+  Node a proof runs on to its end after an abort.
+- `commit`, `reveal`, `claim` and `listSubmissions` refuse a proof-mode bounty, and
+  `listWinnerRecords({ bounty })` a commit-reveal one, with `InvalidAccountError`
+  (`unsupported-mode`), before anything is sent.
+- `getStatus` and `listBounties` return a status with `mode`. A proof-mode status has the phase
+  `open` until the expiry or the last slot, then `settlement`, and `closed` once all N are won; it
+  carries `scheme`, `schemeInfo` and `expiry`. Its `commits` is 0 and its `winners` is empty. Its
+  `solver` carries `winnerRecord`, and `nextAction` is `solve` while the bounty is open and the
+  wallet has not won.
+- `listBounties` lists both modes; `{ mode: "commit-reveal" }` or `{ mode: "proof" }` lists one, with
+  the result typed for that mode. A bounty is listed whether or not a prover for its scheme is
+  registered. `solver` finds bounties by Submission and by winner record.
+- `listWinnerRecords({ bounty })` gives the winners of that instance. `listWinnerRecords({ solver })`
+  gives the records whose rent can be recovered: no Bounty of their instance exists any more.
+- `recoverRent` closes the caller's Submission on a bounty when it will never be paid, or else the
+  winner record once the bounty it was won on is closed, and says which in `closed`. It refuses a
+  record whose bounty instance still exists (`InvalidStateError` `not-recoverable`). When the address
+  holds one of each, one call closes the Submission and the next the record.
+- `instructions.solve(input, { signal })` builds the same transaction without sending it: in proof
+  mode it runs the prover. `instructions.recoverRent` says in `closes` which account it closes.
 
 ## Solution store
 
@@ -99,10 +180,10 @@ solution revealed while commits are open. Use an endpoint you trust.
 ## Errors
 
 All errors extend `SudokuBountyError` and carry a `kind`. Check with `isSudokuBountyError(error, kind)`.
-The main ones: `InvalidInputError`, `InvalidBoardError`, `InvalidScheduleError`, `UnsupportedMintError`,
+The main ones: `InvalidInputError`, `InvalidBoardError`, `InvalidScheduleError`, `UnsupportedSchemeError`, `UnsupportedMintError`,
 `TokenAccountError`, `WalletRequiredError`, `WalletChangedBlockhashError`, `WalletChangedTransactionError`, `InvalidAccountError`,
 `WrongPhaseError`, `CommitPendingError`, `ReplaceRequiredError`, `SolutionStoreError`,
-`SolutionNotFoundError`, `SolutionMismatchError`, `InvalidStateError`, `TransactionFailedError`
+`SolutionNotFoundError`, `SolutionMismatchError`, `InvalidStateError`, `ProverRequiredError`, `ProverError`, `TransactionFailedError`
 (with `stage`, `failure` and the program error name), `OutcomeUnknownError`, `AbortedError`, `NetworkError`.
 
 `OutcomeUnknownError` means the SDK could not read the chain after signing. Nothing is signed again.
@@ -136,6 +217,8 @@ Node.
 - `createBounty`: the prize, rent for the Bounty account (and for the vault token account for a token prize).
 - `commit`: rent for the Submission account (112 bytes), returned by `recoverRent` or at payout.
 - `reveal` and `claim` for a token prize: rent for the winner's associated token account when it is missing.
+- `solve` in proof mode: rent for the winner record (75 bytes), returned by `recoverRent` once the
+  bounty is closed; for a token prize, rent for the solver's associated token account when it is missing.
 - `closeBounty` for a token prize: rent for the creator's associated token account when it is missing and tokens are returned.
 
 ## Limitations a caller must know (spec 14.1)
@@ -149,5 +232,8 @@ Node.
 - A commit first sent within about 90 seconds of `commit_deadline` gets one signature; its fee cannot be raised.
 - A wallet that can only sign and send by itself cannot be used. A wallet that replaces the blockhash gives `WalletChangedBlockhashError` and nothing is sent.
 - Stored solutions live in one browser or one directory. Losing them loses the prize.
-- `listBounties` relies on `getProgramAccounts`.
+- `listBounties` and `listWinnerRecords` rely on `getProgramAccounts`.
+- Schemes 1, 2 and 3 use keys from one-party setups: whoever made them could forge a proof and take the prizes. They are for devnet only.
+- In proof mode, one solution gives one person with N wallets all N prizes within seconds.
+- In proof mode, anyone who can crowd the Bounty account until the expiry keeps proofs from landing, and the creator gains from it.
 - Bounty accounts stay open, with their rent, until every winner is paid.

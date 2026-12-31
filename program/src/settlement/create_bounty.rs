@@ -27,7 +27,7 @@ pub struct CreateArgs<'a> {
     pub box_side: u8,
     pub max_winners: u8,
     pub mode: u8,
-    pub schemes: u16,
+    pub scheme: u16,
     pub prize_per_winner: u64,
     pub commit_deadline: i64,
     pub reveal_deadline: i64,
@@ -42,7 +42,7 @@ impl<'a> CreateArgs<'a> {
             box_side: reader.u8()?,
             max_winners: reader.u8()?,
             mode: reader.u8()?,
-            schemes: reader.u16()?,
+            scheme: reader.u16()?,
             prize_per_winner: reader.u64()?,
             commit_deadline: reader.i64()?,
             reveal_deadline: reader.i64()?,
@@ -59,8 +59,8 @@ pub(crate) fn check_create_args(
     args: &CreateArgs<'_>,
     now: i64,
 ) -> Result<(Mode, u64), ProgramError> {
-    // `mode` and `schemes`: the admission module accepts them for its mode.
-    let mode = admission::validate_create_mode(args.mode, args.schemes)?;
+    // `mode`, and no scheme with commit-reveal.
+    let mode = admission::validate_create_mode(args.mode, args.scheme)?;
     // `box_side` and the length of `cells`, then the givens (5.5).
     check_givens(args.box_side, args.cells).map_err(board_error)?;
     if args.max_winners == 0 || usize::from(args.max_winners) > MAX_WINNERS {
@@ -73,8 +73,16 @@ pub(crate) fn check_create_args(
         .prize_per_winner
         .checked_mul(u64::from(args.max_winners))
         .ok_or(SudokuBountyError::AmountOverflow)?;
-    // The schedule: the admission module's bounds for its mode (5.2).
-    admission::validate_create_schedule(mode, args.commit_deadline, args.reveal_deadline, now)?;
+    // The scheme and the schedule: the admission module's bounds for its mode
+    // (5.2, 15.10).
+    admission::validate_create_terms(
+        mode,
+        args.scheme,
+        args.box_side,
+        args.commit_deadline,
+        args.reveal_deadline,
+        now,
+    )?;
     Ok((mode, total))
 }
 
@@ -109,7 +117,7 @@ pub fn create_bounty_sol(
             box_side: args.box_side,
             max_winners: args.max_winners,
             mode: mode as u8,
-            schemes: args.schemes,
+            scheme: args.scheme,
             mint: Address::default(),
             vault: Address::default(),
             prize_per_winner: args.prize_per_winner,
@@ -182,7 +190,7 @@ pub fn create_bounty_token(
             box_side: args.box_side,
             max_winners: args.max_winners,
             mode: mode as u8,
-            schemes: args.schemes,
+            scheme: args.scheme,
             mint: *mint.address(),
             vault: *vault.address(),
             prize_per_winner: args.prize_per_winner,

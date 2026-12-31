@@ -147,19 +147,19 @@ describe("a live run is drawn, not computed", () => {
     await ready();
     for (const id of ids) {
       await click(railButton(id));
-      expect(column(), id).not.toMatch(/toy field of|snarkjs uses Keccak-256 over BN254/);
+      expect(column(), id).not.toMatch(/toy field of|shortened transcript over small toy numbers/);
     }
   });
 
-  it("the stub's compute is a placeholder beside the spec's estimate of about 968,000 units, and the proof fits one transaction is assumed, not checked", async () => {
+  it("the stub's compute is a placeholder beside the spec's estimate of over 148,000 units, and the proof's size is the design's 624 bytes", async () => {
     show(good);
     await ready();
     await click(railButton("pairing"));
     const texts = honestyTexts();
-    expect(texts).toContain("Spec 15.4: about 968,000 compute units");
+    expect(texts).toContain("Spec 15.16: over 148,000 compute units");
     expect(texts).toContain("Placeholder: the stub verifier's compute");
     expect(column()).toMatch(/Stub's compute[\d,]+ CU/);
-    expect(column()).toMatch(/assumed, not checked \(spec 15\.8\)/);
+    expect(column()).not.toMatch(/968,000|mosaic-plonk/);
     await click(railButton("delivery"));
     expect(honestyTexts().find((t) => t.startsWith("Placeholder:"))).toContain("stub's proof");
   });
@@ -179,8 +179,8 @@ describe("a live run is drawn, not computed", () => {
     await click(railButton("delivery"));
     const op = lastProveOp(good.events);
     const tx = op.txs[op.txOrder[op.txOrder.length - 1] as string];
-    expect(tx?.sizeBytes).toBe(1096);
-    expect(drawingText()?.desc).toContain("1,096 bytes in all");
+    expect(tx?.sizeBytes).toBe(327 + 624);
+    expect(drawingText()?.desc).toContain("951 bytes in all");
     expect(drawingText()?.desc).toContain("so the proof fits one transaction");
   });
 });

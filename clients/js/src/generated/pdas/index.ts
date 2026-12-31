@@ -8,3 +8,4 @@
 
 export * from "./bounty.ts";
 export * from "./submission.ts";
+export * from "./winnerRecord.ts";

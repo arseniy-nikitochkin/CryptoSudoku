@@ -151,12 +151,12 @@ export type AssetWarning =
 
 // ---------------------------------------------------------------- modes and schemes
 
-/** Value of `Bounty.mode` (spec 5.1): 0 commit-reveal; 1 proof mode, a provisional preview (spec 8, 15). */
+/** Value of `Bounty.mode` (spec 5.1): 0 commit-reveal; 1 proof mode (spec 15.10). */
 export type AdmissionMode = 0 | 1;
 
 /** Commit-reveal (spec 5.3). */
 export const MODE_COMMIT_REVEAL = 0;
-/** Proof mode, phase 2. Provisional: only the simulation's preview creates it (spec 8). */
+/** Proof mode (spec 15.10). */
 export const MODE_PROOF = 1;
 
 /** Modes this client can show; a listing leaves out any other (spec 7.2). */
@@ -241,7 +241,8 @@ export interface BountyAccount {
   readonly claimed: number;
   readonly refunded: boolean;
   readonly mode: number;
-  readonly schemes: number;
+  /** The one proof scheme a proof-mode bounty accepts (15.2); 0 in commit-reveal. */
+  readonly scheme: number;
   readonly creator: Address;
   /** All zeros (`11111111111111111111111111111111`) for SOL. */
   readonly mint: Address;
@@ -250,9 +251,9 @@ export interface BountyAccount {
   readonly id: bigint;
   readonly prizePerWinner: bigint;
   readonly createdSlot: number;
-  /** Unix seconds. In proof mode, provisionally equal to the expiry (spec 13.16). */
+  /** Unix seconds. 0 in proof mode (15.10). */
   readonly commitDeadline: number;
-  /** Unix seconds. In proof mode, provisionally the expiry (spec 13.16). */
+  /** Unix seconds. In proof mode, the expiry (15.10). */
   readonly revealDeadline: number;
   readonly commitCount: number;
   /** Sequence numbers, ascending, `winnersLen` of them. */
@@ -275,19 +276,18 @@ export interface SubmissionAccount {
   readonly bountyCreatedSlot: number;
 }
 
-/** Proof mode's winner record: one per wallet and bounty instance. Provisional (spec 15.2, 8). */
+/** Proof mode's winner record: one per winning wallet and bounty instance (spec 15.10), plus its address. */
 export interface WinnerRecordAccount {
   readonly address: Address;
-  readonly provisional: true;
+  readonly discriminator: 3;
+  readonly version: 1;
+  readonly bump: number;
   readonly bounty: Address;
   readonly solver: Address;
   readonly bountyCreatedSlot: number;
-  readonly scheme: number;
-  /** Order in which this winner took a slot, from 0. */
-  readonly slotIndex: number;
 }
 
-/** A buffer that receives a chunked proof. Provisional and illustrative only (spec 8, 15.2, 15.7). */
+/** A buffer that receives a chunked proof: the simulation's STARK preview only (spec 8, 15.7). */
 export interface ProofBufferAccount {
   readonly address: Address;
   readonly provisional: true;
@@ -308,8 +308,12 @@ export interface ProofBufferAccount {
 /** Commit-reveal phases, from the clock and the deadlines (spec 5.4). */
 export type CommitRevealPhase = "commit" | "gap" | "reveal" | "settlement" | "closed";
 
-/** Proof-mode phases. Provisional (spec 15.2, 13.16). */
-export type ProofPhase = "open" | "full" | "expired" | "closed";
+/**
+ * Proof-mode phases (spec 7.5 "Status"): `open` until the expiry or the last
+ * slot, then `settlement` while prizes can be returned, `closed` once all N
+ * are won or the unwon prizes were refunded.
+ */
+export type ProofPhase = "open" | "settlement" | "closed";
 
 /** Any phase. */
 export type BountyPhase = CommitRevealPhase | ProofPhase;
@@ -324,10 +328,9 @@ export interface CommitRevealSchedule {
   readonly revealDeadline: number;
 }
 
-/** The single deadline of a proof-mode bounty. Provisional (spec 13.16). */
+/** The single deadline of a proof-mode bounty (15.10). */
 export interface ProofSchedule {
   readonly kind: "proof";
-  readonly provisional: true;
   readonly createdSlot: number;
   readonly expiry: number;
 }
@@ -342,14 +345,16 @@ export type BountyWarning =
       readonly maxWinners: number;
     }
   /**
-   * Another bounty with the same board still takes commits, or, in the
-   * proof-mode preview, proofs: revealing here publishes the solution there
-   * (spec 8, 14.1). Raised only on commit-reveal bounties, the ones that have
-   * a reveal.
+   * Another bounty with the same board still takes commits: revealing here
+   * publishes the solution there (spec 8, 14.1). Raised only on commit-reveal
+   * bounties, the ones that have a reveal.
    */
   | { readonly kind: "same-board-in-commit"; readonly bounties: readonly Address[] }
-  /** A proof-mode bounty: a provisional preview the real program refuses (spec 8). */
-  | { readonly kind: "proof-mode-preview" };
+  /**
+   * The bounty's scheme has keys from a setup run by one party, who could
+   * forge a proof and take the prizes: devnet only (spec 8, 15.6).
+   */
+  | { readonly kind: "one-party-setup"; readonly scheme: number };
 
 /** What the creator can do now (spec 5.3 `close_bounty_*`, spec 8 "Creator mode"). */
 export type CreatorAction =
@@ -417,7 +422,7 @@ export interface BountyView {
   readonly asset: Asset;
   readonly status: BountyStatus;
   readonly winners: readonly WinnerEntry[];
-  /** True in the simulation's listing for proof-mode bounties, which are provisional previews (spec 8). */
+  /** True for a proof-mode bounty whose scheme is a preview, not built (spec 8): the simulation's only. */
   readonly preview: boolean;
 }
 
@@ -442,17 +447,16 @@ export type SolverNextAction =
   /** Reveal; `alsoClaims` when `seq < N`, sent in the same transaction (spec 5.4). */
   | { readonly kind: "reveal"; readonly closesAt: number; readonly alsoClaims: boolean }
   | { readonly kind: "claim"; readonly reason: "seq-below-n" | "reveal-deadline-passed" }
-  /** Recover the submission's rent (spec 5.3 `close_submission`). */
+  /**
+   * Recover the rent of the submission (spec 5.3 `close_submission`) or, with
+   * "winner-record", of a winner record whose bounty is closed (15.10).
+   */
   | {
       readonly kind: "close-submission";
       readonly reason: "missed-reveal" | "cannot-win" | "not-a-winner" | "stale" | "winner-record";
     }
-  /** Proof mode: prove and submit with the bounty's scheme. Provisional. */
-  | {
-      readonly kind: "prove";
-      readonly closesAt: number;
-      readonly acceptedSchemes: readonly number[];
-    }
+  /** Proof mode: prove with the bounty's scheme and submit, before the expiry (7.5). */
+  | { readonly kind: "prove"; readonly closesAt: number; readonly scheme: number }
   | {
       readonly kind: "wait";
       readonly waitsFor: "reveal" | "claim";
@@ -472,8 +476,7 @@ export type SolverNextAction =
         | "bounty-closed"
         | "bounty-full"
         | "bounty-expired"
-        | "unknown-mode"
-        | "already-won";
+        | "unknown-mode";
     };
 
 /** Where this browser keeps a solver's solution between commit and reveal (spec 7.2 "Solution storage"). */

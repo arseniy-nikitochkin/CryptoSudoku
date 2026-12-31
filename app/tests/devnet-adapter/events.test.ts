@@ -24,6 +24,8 @@ import {
   InvalidStateError,
   NetworkError,
   OutcomeUnknownError,
+  ProverError,
+  ProverRequiredError,
   ReplaceRequiredError,
   SigningFailedError,
   SolutionMismatchError,
@@ -33,6 +35,7 @@ import {
   TokenAccountError,
   TransactionFailedError,
   UnsupportedMintError,
+  UnsupportedSchemeError,
   WalletChangedBlockhashError,
   WalletChangedTransactionError,
   WalletRequiredError,
@@ -43,6 +46,7 @@ import { describe, expect, it } from "vitest";
 import { type ErrorContext, toChainError } from "../../src/chain/devnet/error-map.ts";
 import { ChainError, type ChainErrorDetail } from "../../src/chain/errors.ts";
 import type { ChainEvent } from "../../src/chain/events.ts";
+import { describeError } from "../../src/features/bounty/errors.ts";
 import {
   abortAfterSend,
   adapterWorld,
@@ -454,6 +458,12 @@ describe("every kind of SDK error maps to a kind of the contract", () => {
     ],
     aborted: [new AbortedError(), "cancelled"],
     network: [new NetworkError("x"), "network"],
+    // Proof mode (spec 7.5): a scheme not in the SDK's table, or not for the board size, is refused
+    // before anything is sent; a scheme without a registered prover, or a prover that fails, is a
+    // client check.
+    "unsupported-scheme": [new UnsupportedSchemeError(9, 2, "unknown"), "precheck"],
+    "prover-required": [new ProverRequiredError(1, 2), "client-check"],
+    prover: [new ProverError(1, 2, "x"), "client-check"],
   };
 
   for (const [kind, [error, expected]] of Object.entries(table) as [
@@ -467,6 +477,87 @@ describe("every kind of SDK error maps to a kind of the contract", () => {
       expect(mapped.detail.kind).toBe(expected);
     });
   }
+
+  it("an unsupported scheme is refused as UnsupportedScheme, the error of 5.7, with nothing sent", () => {
+    const mapped = toChainError(new UnsupportedSchemeError(9, 2, "unknown"), context);
+    expect(mapped.detail).toMatchObject({ kind: "precheck", error: "UnsupportedScheme" });
+  });
+
+  describe("a prover that fails (spec 8 'After a deploy')", () => {
+    const check = (error: ProverError) => {
+      const detail = toChainError(error, context).detail;
+      expect(detail.kind).toBe("client-check");
+      return detail.kind === "client-check" ? detail.check : null;
+    };
+
+    it.each([
+      [
+        "a key file the server no longer has",
+        'The key file "/keys/arkworks-2.bin" could not be loaded (404).',
+      ],
+      [
+        "a worker script that did not load",
+        "The prover's worker failed. Its script could not be loaded.",
+      ],
+      [
+        "a module a browser could not fetch (Chrome)",
+        "Failed to fetch dynamically imported module: https://x/assets/prover-abc.js",
+      ],
+      [
+        "a module a browser could not fetch (Firefox)",
+        "error loading dynamically imported module: https://x/assets/prover-abc.js",
+      ],
+      ["a module a browser could not fetch (Safari)", "Importing a module script failed."],
+    ])("%s is a prover whose files cannot be loaded", (_what, message) => {
+      expect(check(new ProverError(1, 2, message))).toBe("prover-not-loaded");
+    });
+
+    it("finds the message in the cause too, which is where the SDK wraps it", () => {
+      const error = new ProverError(1, 2, "The prover failed.", {
+        cause: new Error("Failed to fetch dynamically imported module: https://x/a.js"),
+      });
+      expect(check(error)).toBe("prover-not-loaded");
+    });
+
+    it.each([404, 410])(
+      "a key file answered with %i is a prover whose files cannot be loaded: a reload can cure it",
+      (status) => {
+        expect(
+          check(
+            new ProverError(
+              1,
+              2,
+              `The key file "/keys/arkworks-2.bin" could not be loaded (${status}).`,
+            ),
+          ),
+        ).toBe("prover-not-loaded");
+      },
+    );
+
+    it.each([429, 500, 503])(
+      "a key file answered with %i is the ordinary prover failure: trying again can work, a reload would lose the digits for nothing",
+      (status) => {
+        const error = new ProverError(
+          1,
+          2,
+          `The key file "/keys/arkworks-2.bin" could not be loaded (${status}).`,
+        );
+        expect(check(error)).toBe("prover");
+        const summary = describeError(toChainError(error, context)).summary;
+        expect(summary).toContain(`could not be loaded (${status})`);
+        expect(summary).toMatch(/Try again/);
+        expect(summary).not.toMatch(/reload|clears the digits/i);
+      },
+    );
+
+    it.each([
+      "The prover's worker failed.",
+      "Out of memory.",
+      "The witness did not satisfy the circuit.",
+    ])("%s is any other prover failure, with no reload", (message) => {
+      expect(check(new ProverError(1, 2, message))).toBe("prover");
+    });
+  });
 
   it("an outcome-unknown keeps every signature, and an error that is none of the SDK's is a client-check, never a success or silence", () => {
     const sigs = ["2", "3"].map((c) => c.repeat(64) as Signature);

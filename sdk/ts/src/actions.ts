@@ -1,32 +1,59 @@
 /**
- * The actions (spec 7.3): create, commit, reveal, claim, close, recover rent.
+ * The actions (spec 7.3, 7.5): create, commit, reveal, claim, close, recover rent, and solve,
+ * which commits in commit-reveal and proves, submits and is paid in proof mode.
  * Each reads the chain, checks early, builds the instructions and lands one
  * transaction through `landTransaction`, which owns the rules of spec 7.2.
  */
 
 import type { Address, Signature, TransactionSigner } from "@solana/kit";
-import { REVEAL_DISCRIMINATOR } from "@sudoku-bounty/client";
+import {
+  REVEAL_DISCRIMINATOR,
+  SUBMIT_PROOF_SOL_DISCRIMINATOR,
+  SUBMIT_PROOF_TOKEN_DISCRIMINATOR,
+} from "@sudoku-bounty/client";
 import {
   type BountyAccount,
+  type BountyMode,
   decodeBounty,
   deriveBounty,
+  deriveWinnerRecord,
+  modeName,
+  requireMode,
   type SubmissionAccount,
+  type WinnerRecordAccount,
 } from "./accounts.ts";
-import { canStillWin, isWinner } from "./admission.ts";
+import { canStillWin, isWinner, wonThisInstance } from "./admission.ts";
 import { type AssetDescription, readSnapshot } from "./assets.ts";
-import { assertValidSolution } from "./board.ts";
+import { assertValidSolution, type BoxSide } from "./board.ts";
 import { bytesEqual } from "./bytes.ts";
-import { readBounty, readClock, readSubmission } from "./chain.ts";
+import {
+  isAbsent,
+  type ProofRead,
+  readBounty,
+  readClock,
+  readProofState,
+  readSubmission,
+  readWinnerRecord,
+} from "./chain.ts";
 import { computeCommitment } from "./commitment.ts";
-import { MAX_SIGNINGS, MIN_COMMIT_WINDOW, REVEAL_GAP } from "./constants.ts";
+import {
+  MAX_SIGNINGS,
+  MIN_COMMIT_WINDOW,
+  MIN_PROOF_WINDOW,
+  MODE_COMMIT_REVEAL,
+  REVEAL_GAP,
+} from "./constants.ts";
 import { type ActionOptions, type SdkContext, scope } from "./context.ts";
 import {
   AbortedError,
   BountyExistsError,
   CommitPendingError,
+  InvalidAccountError,
   InvalidInputError,
   InvalidStateError,
   OutcomeUnknownError,
+  ProverError,
+  ProverRequiredError,
   ReplaceRequiredError,
   type SignedAttempt,
   SolutionMismatchError,
@@ -38,16 +65,20 @@ import {
 } from "./errors.ts";
 import { defaultFeeCap, recoverRentFeeCap } from "./fees.ts";
 import {
+  type Built,
   buildClaim,
   buildClaimPart,
   buildClose,
   buildCloseSubmission,
+  buildCloseWinnerRecord,
   buildCommit,
   buildCreate,
   buildReveal,
+  buildSubmitProof,
   type ClaimSkipReason,
   type CreateBountyInput,
   type PrizeSplit,
+  prepareTokenPayout,
   randomId,
   readVaultBalance,
   validateCreateInput,
@@ -56,10 +87,13 @@ import {
   type Landed,
   type LandingSpec,
   landTransaction,
+  type ProgressCallback,
   reportOutcome,
+  reportProving,
   settleAttempts,
   type TxLabel,
 } from "./landing.ts";
+import { proverFor, type SolutionProver } from "./provers.ts";
 import { findStoredSolution } from "./reads.ts";
 import { FIRST_PAUSE_MS, MAX_PAUSE_MS } from "./retry.ts";
 import type {
@@ -149,7 +183,14 @@ function spec(
 export interface CreateBountyResult extends ActionResult {
   readonly bounty: Address;
   readonly id: bigint;
-  /** The deadlines the landed transaction carried, in unix seconds. */
+  /** The mode, from the form of the schedule (spec 7.5 "Creating"). */
+  readonly mode: BountyMode;
+  /** The proof scheme; `0` in commit-reveal. */
+  readonly scheme: number;
+  /**
+   * The deadlines the landed transaction carried, in unix seconds. In proof mode
+   * `commitDeadline` is 0 and `revealDeadline` is the expiry.
+   */
   readonly commitDeadline: number;
   readonly revealDeadline: number;
   readonly prizePerWinner: bigint;
@@ -166,10 +207,13 @@ export interface CreateBountyResult extends ActionResult {
  * Creates a bounty. Validates the board, the schedule and the mint before
  * anything is signed; a relative schedule is computed from the chain's clock
  * before each signature, and a signed create is not resent once the clock is
- * within `MIN_COMMIT_WINDOW` of its `commit_deadline` (spec 7.2).
+ * within `MIN_COMMIT_WINDOW` of its `commit_deadline` (spec 7.2). A schedule that
+ * names a `scheme` makes a proof-mode bounty: the scheme must be in the SDK's
+ * table for the board size, and a signed create is not resent once the clock is
+ * within `MIN_PROOF_WINDOW` of the expiry (spec 7.5 "Creating").
  *
  * @throws InvalidInputError, InvalidBoardError, InvalidScheduleError,
- * UnsupportedMintError, TokenAccountError, WalletRequiredError,
+ * UnsupportedSchemeError, UnsupportedMintError, TokenAccountError, WalletRequiredError,
  * WalletUnsupportedError, TransactionFailedError, OutcomeUnknownError.
  */
 export async function createBounty(
@@ -209,7 +253,9 @@ export async function createBounty(
             async canResend() {
               if (last === null) return true;
               const clock = await readClock(ctx, "confirmed");
-              return last.commitDeadline - clock.now >= MIN_COMMIT_WINDOW;
+              return last.mode === MODE_COMMIT_REVEAL
+                ? last.commitDeadline - clock.now >= MIN_COMMIT_WINDOW
+                : last.revealDeadline - clock.now >= MIN_PROOF_WINDOW;
             },
           },
           payer,
@@ -222,6 +268,8 @@ export async function createBounty(
         ...resultOf(landed),
         bounty: built.bounty,
         id,
+        mode: modeName(built.mode),
+        scheme: built.scheme,
         commitDeadline: built.commitDeadline,
         revealDeadline: built.revealDeadline,
         prizePerWinner: built.prizePerWinner,
@@ -304,9 +352,10 @@ export interface CommitResult {
  * slot of any commit known to have landed, and the solution is stored. Each
  * signature's pending record is written to the stored entry before it is sent.
  * Signs again until `commit_deadline`. The slot in which the commit lands is
- * recorded with the stored solution.
+ * recorded with the stored solution. A proof-mode bounty is refused before
+ * anything is stored or sent: use `solve`.
  *
- * @throws InvalidBoardError, WrongPhaseError, CommitPendingError,
+ * @throws InvalidAccountError, InvalidBoardError, WrongPhaseError, CommitPendingError,
  * ReplaceRequiredError, InvalidStateError, SolutionStoreError,
  * TransactionFailedError, OutcomeUnknownError, and the errors of `landTransaction`.
  */
@@ -425,6 +474,7 @@ async function runCommit(
   // Bounty is read, and a clock that cannot be read says the node is not usable.
   const clock = await readClock(scope(ctx, options.signal), "confirmed");
   const bounty = await readBounty(ctx, input.bounty, "confirmed", landedSlot);
+  requireMode(bounty, MODE_COMMIT_REVEAL, "commit");
   if (clock.now >= bounty.commitDeadline) {
     throw new WrongPhaseError(
       "commit",
@@ -730,9 +780,9 @@ const MIN_WAIT_MS = 1_000;
  *
  * Waiting for the opening time repeats failed reads until the reveal deadline (judged by the last
  * clock read plus the time since) or until the signal aborts, and polls only when the clock can
- * have reached it.
+ * have reached it. A proof-mode bounty is refused before anything is sent.
  *
- * @throws WrongPhaseError, InvalidStateError, SolutionNotFoundError,
+ * @throws InvalidAccountError, WrongPhaseError, InvalidStateError, SolutionNotFoundError,
  * SolutionMismatchError, InvalidBoardError, TransactionFailedError,
  * OutcomeUnknownError, and the errors of `landTransaction`.
  */
@@ -852,6 +902,7 @@ async function runReveal(
     input.waitForOpening !== false,
     options.signal,
   );
+  requireMode(bounty, MODE_COMMIT_REVEAL, "reveal");
   let waited = false;
   let gateClock = 0;
   for (;;) {
@@ -893,7 +944,10 @@ async function runReveal(
   // clock read plus the pauses since (spec 7.2 "Failed reads").
   ctx = scope(waiting, options.signal, (bounty.revealDeadline - gateClock) * 1_000);
   // After a wait, the Bounty may have changed (the winners list moves); read it again.
-  if (waited) bounty = await readBounty(ctx, input.bounty, "finalized");
+  if (waited) {
+    bounty = await readBounty(ctx, input.bounty, "finalized");
+    requireMode(bounty, MODE_COMMIT_REVEAL, "reveal");
+  }
 
   const finalized = await readSubmission(ctx, input.bounty, solver, "finalized");
   const submission = finalized.submission;
@@ -1184,9 +1238,10 @@ export interface ClaimResult extends ActionResult {
 /**
  * Pays a verified winner (spec 5.3 `claim_*`). Anyone may claim for a solver;
  * the prize goes only to the solver (for a token, their associated token
- * account, created if missing).
+ * account, created if missing). A proof-mode bounty pays in `solve` and is refused here.
  *
- * @throws InvalidStateError, WrongPhaseError, TokenAccountError, and the errors of `landTransaction`.
+ * @throws InvalidAccountError, InvalidStateError, WrongPhaseError, TokenAccountError, and the
+ * errors of `landTransaction`.
  */
 export async function claim(
   root: SdkContext,
@@ -1200,6 +1255,7 @@ export async function claim(
   const { payer, identity } = ctx.signers();
   const solver = input.solver ?? identity.address;
   const bounty = await readBounty(ctx, input.bounty, "confirmed");
+  requireMode(bounty, MODE_COMMIT_REVEAL, "claim");
   const clock = await readClock(ctx, "confirmed");
   const { submission } = await readSubmission(ctx, input.bounty, solver, "confirmed");
   if (submission === null) {
@@ -1367,7 +1423,9 @@ export async function closeBounty(
 
 /** The result of `recoverRent`. */
 export interface RecoverRentResult extends ActionResult {
-  /** The Submission's rent returned to the solver, in lamports. */
+  /** Which account was closed: the Submission, or the winner record (spec 7.5 "Winner records"). */
+  readonly closed: "submission" | "winner-record";
+  /** The closed account's rent returned to the solver, in lamports. */
   readonly rentReturned: bigint;
 }
 
@@ -1393,44 +1451,88 @@ export function recoverableReason(
   return isWinner(bounty, submission.seq) ? null : "it was not among the winners";
 }
 
+/** What `recoverRent` closes, with the Bounty at the address it names (null when absent). */
+export type RecoverTarget =
+  | {
+      readonly kind: "submission";
+      readonly submission: SubmissionAccount;
+      readonly bounty: BountyAccount | null;
+    }
+  | {
+      readonly kind: "winner-record";
+      readonly record: WinnerRecordAccount;
+      readonly bounty: BountyAccount | null;
+    };
+
+/** The Bounty at an address, or null when none exists there. @throws InvalidAccountError for an unusable one. */
+async function bountyOrNull(ctx: SdkContext, address: Address): Promise<BountyAccount | null> {
+  const decoded = decodeBounty(
+    address,
+    await readSnapshot(ctx.transport, address, "confirmed"),
+    ctx.program,
+  );
+  if (decoded.ok) return decoded.account;
+  if (decoded.error.reason !== "not-found") throw decoded.error;
+  return null;
+}
+
 /**
- * The checks of `recoverRent`, shared with the instruction-level function: the solver's
- * Submission, the Bounty it belongs to (null when absent), and the refusal of one that can
- * still be revealed or paid.
+ * The checks of `recoverRent`, shared with the instruction-level function (spec 7.5 "Winner
+ * records"). The solver's Submission comes first: one that will never be paid is closed. Otherwise
+ * the solver's winner record, which can be closed once no Bounty of its instance exists (spec
+ * 15.10). A Submission that can still be revealed or paid, and a record the program would keep,
+ * are refused.
+ *
+ * @throws InvalidStateError "no-submission" when the solver has neither account here,
+ * "not-recoverable" when the one there cannot be closed yet. @throws InvalidAccountError for an
+ * unusable Bounty. @throws NetworkError.
  */
 export async function recoverChecks(
   ctx: SdkContext,
   bountyAddress: Address,
   solver: Address,
-): Promise<{ readonly submission: SubmissionAccount; readonly bounty: BountyAccount | null }> {
+): Promise<RecoverTarget> {
   const { submission } = await readSubmission(ctx, bountyAddress, solver, "confirmed");
-  if (submission === null) {
-    throw new InvalidStateError(
+  let bounty: BountyAccount | null | undefined;
+  let refusal: InvalidStateError;
+  if (submission !== null) {
+    bounty = await bountyOrNull(ctx, bountyAddress);
+    const clock = await readClock(ctx, "confirmed");
+    if (recoverableReason(bounty, submission, clock.now) !== null) {
+      return { kind: "submission", submission, bounty };
+    }
+    refusal = new InvalidStateError(
+      "not-recoverable",
+      "This submission can still be revealed or paid, so its rent cannot be recovered yet.",
+      null,
+    );
+  } else {
+    refusal = new InvalidStateError(
       "no-submission",
       "This solver has no submission on this bounty: either no commit was made, or the Submission was paid or closed.",
       null,
     );
   }
-  const snapshot = await readSnapshot(ctx.transport, bountyAddress, "confirmed");
-  const decoded = decodeBounty(bountyAddress, snapshot, ctx.program);
-  let bounty: BountyAccount | null = null;
-  if (decoded.ok) bounty = decoded.account;
-  else if (decoded.error.reason !== "not-found") throw decoded.error;
-  const clock = await readClock(ctx, "confirmed");
-  const reason = recoverableReason(bounty, submission, clock.now);
-  if (reason === null) {
-    throw new InvalidStateError(
-      "not-recoverable",
-      "This submission can still be revealed or paid, so its rent cannot be recovered yet.",
-      null,
-    );
+  // The address may also hold a winner record, of a proof-mode instance at this address.
+  const record = await readWinnerRecord(ctx, bountyAddress, solver, "confirmed");
+  if (record === null) throw refusal;
+  if (bounty === undefined) bounty = await bountyOrNull(ctx, bountyAddress);
+  if (bounty === null || !wonThisInstance(bounty, record)) {
+    return { kind: "winner-record", record, bounty };
   }
-  return { submission, bounty };
+  if (submission !== null) throw refusal;
+  throw new InvalidStateError(
+    "not-recoverable",
+    "This winner record belongs to the bounty that still exists: it keeps the wallet from winning that bounty again, so the program keeps it until the bounty is closed.",
+    "CloseNotAllowed",
+  );
 }
 
 /**
- * Closes the caller's Submission that will never be paid and returns its rent
- * (spec 5.3 `close_submission`). Refuses one that can still be revealed or paid.
+ * Closes the caller's Submission that will never be paid, or else its winner record once the
+ * bounty instance it belongs to is closed, and returns the rent (spec 5.3 `close_submission`,
+ * 15.10 `close_winner_record`). The result says which. When the address holds one of each, one
+ * call closes the Submission and the next the record.
  *
  * @throws InvalidStateError "no-submission" or "not-recoverable", and the errors of `landTransaction`.
  */
@@ -1444,26 +1546,495 @@ export async function recoverRent(
   }
   const ctx = scope(root, options.signal);
   const { payer, identity } = ctx.signers();
-  const { submission, bounty } = await recoverChecks(ctx, input.bounty, identity.address);
-  return finish("close-submission", options, async () => {
+  const target = await recoverChecks(ctx, input.bounty, identity.address);
+  const label: TxLabel = target.kind === "submission" ? "close-submission" : "close-winner-record";
+  const rent = target.kind === "submission" ? target.submission.lamports : target.record.lamports;
+  return finish(label, options, async () => {
     const landed = await landTransaction(
       ctx.env,
       spec(
         ctx,
         options,
-        "close-submission",
+        label,
         {
           feeAccounts: [input.bounty],
-          feeCap: recoverRentFeeCap(submission.lamports),
+          feeCap: recoverRentFeeCap(rent),
           maxSignings: MAX_SIGNINGS,
           async prepare() {
-            return buildCloseSubmission(ctx, identity, submission, bounty?.boxSide ?? 2);
+            return buildRecover(ctx, identity, target);
           },
         },
         payer,
         [identity],
       ),
     );
-    return { ...resultOf(landed), rentReturned: submission.lamports };
+    return { ...resultOf(landed), closed: target.kind, rentReturned: rent };
   });
+}
+
+/** The instruction that closes what `recoverChecks` chose. */
+export function buildRecover(
+  ctx: SdkContext,
+  solver: TransactionSigner,
+  target: RecoverTarget,
+): Built {
+  const boxSide = target.bounty?.boxSide ?? 2;
+  return target.kind === "submission"
+    ? buildCloseSubmission(ctx, solver, target.submission, boxSide)
+    : buildCloseWinnerRecord(ctx, solver, target.record, boxSide);
+}
+
+// ----------------------------------------------------------------- solve
+
+/** Input of `solve`. */
+export interface SolveInput {
+  readonly bounty: Address;
+  /**
+   * The solution, `n * n` cells from 1 to `n`. In proof mode it is held for the call only: it is
+   * never stored, sent or reported (spec 7.5).
+   */
+  readonly solution: Uint8Array;
+  /** Commit-reveal only, as `commit`'s; ignored in proof mode. */
+  readonly replace?: boolean | Uint8Array;
+  /** Commit-reveal only, as `commit`'s; ignored in proof mode. */
+  readonly allowMemoryOnly?: boolean;
+}
+
+/** `solve` on a commit-reveal bounty: it was `commit`. Go on with `reveal`. */
+export interface CommitSolveResult extends CommitResult {
+  readonly mode: "commit-reveal";
+}
+
+/**
+ * `solve` on a proof-mode bounty: the proof landed and paid the prize. When `alreadyWon` is true,
+ * this wallet's winner record showed a win that this call did not see land: a version this call
+ * signed earlier, or another call or process with the same wallet. `signature` and `slot` are
+ * null, and `signatures` lists what this call signed. `feeLamports` is zero because what those
+ * versions cost, if any landed, is not known.
+ */
+export interface ProofSolveResult extends Omit<ActionResult, "signature" | "slot"> {
+  readonly mode: "proof";
+  readonly signature: Signature | null;
+  readonly slot: bigint | null;
+  readonly alreadyWon: boolean;
+  /** The prize per winner, in base units. */
+  readonly prize: bigint;
+  readonly scheme: number;
+  /** The time proving took, in milliseconds. */
+  readonly provingMs: number;
+  /** The size of the proof, in bytes. */
+  readonly proofBytes: number;
+  readonly winnerRecord: Address;
+}
+
+/** The result of `solve`; `mode` says which it was. */
+export type SolveResult = CommitSolveResult | ProofSolveResult;
+
+/** Thrown inside `prepare` when a re-read shows that this wallet has won the instance. */
+class EarlierWin extends Error {
+  constructor() {
+    super("This wallet has won the bounty instance already.");
+    this.name = "EarlierWin";
+  }
+}
+
+/**
+ * The proof-mode checks of `solve` before anything is proved (spec 7.5 step 1), shared with the
+ * instruction-level function, in this order: won by this wallet, expired or refunded, full, the
+ * solution, a registered prover, and for a token bounty the solver's token account.
+ *
+ * @returns The prover to use.
+ * @throws WrongPhaseError, InvalidStateError, InvalidBoardError, ProverRequiredError, TokenAccountError.
+ */
+export async function solveChecks(
+  ctx: SdkContext,
+  read: ProofRead,
+  solution: Uint8Array,
+  payer: TransactionSigner,
+  solver: Address,
+): Promise<SolutionProver> {
+  const { bounty } = read;
+  assertCanSolve(read);
+  assertValidSolution(bounty.boxSide, bounty.cells, solution);
+  const prover = requireProver(ctx, bounty);
+  if (bounty.asset !== 0) {
+    await prepareTokenPayout(ctx, { ...bounty, asset: bounty.asset }, solver, payer);
+  }
+  return prover;
+}
+
+/**
+ * The read of `solve` (spec 7.5 step 1). The winner record outlives the Bounty: when the Bounty is
+ * gone and the record is there, the answer is that this wallet has won, not that nothing is found.
+ *
+ * @throws InvalidStateError "already-won", and the errors of `readProofState`.
+ */
+export async function readForSolve(
+  ctx: SdkContext,
+  bounty: Address,
+  solver: Address,
+): Promise<ProofRead> {
+  try {
+    return await readProofState(ctx, bounty, solver, "confirmed");
+  } catch (error) {
+    if (!isAbsent(error)) throw error;
+    if ((await readWinnerRecord(ctx, bounty, solver, "confirmed")) === null) throw error;
+    throw new InvalidStateError(
+      "already-won",
+      "The bounty is closed, and this wallet's winner record shows that it won a bounty at this address. The record's rent can be recovered.",
+      "AlreadyWon",
+    );
+  }
+}
+
+/** The refusals of `solve` that the read alone decides. */
+function assertCanSolve(read: ProofRead): void {
+  const { bounty, clock, record } = read;
+  // First, because a win may have taken the last slot, and outlasts the expiry.
+  if (wonThisInstance(bounty, record)) {
+    throw new InvalidStateError(
+      "already-won",
+      "This wallet has already won this bounty, and a wallet wins it once.",
+      "AlreadyWon",
+    );
+  }
+  if (clock.now >= bounty.revealDeadline || bounty.refunded) {
+    throw new WrongPhaseError(
+      "solve",
+      "BountyExpired",
+      "The bounty has expired: proofs are accepted only before its expiry.",
+      clock.now,
+      null,
+      bounty.revealDeadline,
+    );
+  }
+  if (bounty.winnersLen >= bounty.maxWinners) {
+    throw new InvalidStateError(
+      "bounty-full",
+      "Every prize of this bounty has been won.",
+      "BountyFull",
+    );
+  }
+}
+
+/** The registered prover for a bounty's scheme and board size. @throws ProverRequiredError. */
+function requireProver(ctx: SdkContext, bounty: BountyAccount): SolutionProver {
+  const prover = proverFor(ctx.provers, bounty.scheme, bounty.boxSide);
+  if (prover === null) throw new ProverRequiredError(bounty.scheme, bounty.boxSide);
+  return prover;
+}
+
+/** Elapsed-time clock, in milliseconds. */
+function nowMs(): number {
+  return globalThis.performance?.now() ?? Date.now();
+}
+
+/**
+ * Runs the prover for `wallet` (spec 7.5 step 2). An abort ends the wait at once with
+ * `AbortedError`; any other failure becomes `ProverError` with the prover's error as its `cause`.
+ * The prover is given copies, so nothing it keeps aliases the caller's arrays.
+ */
+export async function runProver(
+  prover: SolutionProver,
+  bounty: BountyAccount,
+  solution: Uint8Array,
+  wallet: Address,
+  signal: AbortSignal | undefined,
+): Promise<{ proof: Uint8Array; provingMs: number }> {
+  const scheme = bounty.scheme;
+  const boxSide: BoxSide = bounty.boxSide;
+  if (signal?.aborted) throw new AbortedError({ cause: signal.reason });
+  const started = nowMs();
+  let rejectAborted: (error: AbortedError) => void = () => {};
+  const aborted = new Promise<never>((_, reject) => {
+    rejectAborted = reject;
+  });
+  const onAbort = (): void => rejectAborted(new AbortedError({ cause: signal?.reason }));
+  signal?.addEventListener("abort", onAbort, { once: true });
+  let proof: unknown;
+  try {
+    const proving = Promise.resolve().then(() =>
+      prover.prove({
+        boxSide,
+        givens: new Uint8Array(bounty.cells),
+        solution: new Uint8Array(solution),
+        wallet,
+        ...(signal === undefined ? {} : { signal }),
+      }),
+    );
+    // A proof that ends after an abort is not used; its rejection is not left unhandled.
+    proving.catch(() => {});
+    proof = await (signal === undefined ? proving : Promise.race([proving, aborted]));
+  } catch (error) {
+    if (error instanceof AbortedError) throw error;
+    if (signal?.aborted) throw new AbortedError({ cause: signal.reason });
+    const detail = error instanceof Error ? `: ${error.message}` : ".";
+    throw new ProverError(scheme, boxSide, `The prover for scheme ${scheme} failed${detail}`, {
+      cause: error,
+    });
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+  }
+  if (!(proof instanceof Uint8Array) || proof.length === 0) {
+    throw new ProverError(
+      scheme,
+      boxSide,
+      `The prover for scheme ${scheme} returned no proof bytes.`,
+    );
+  }
+  return { proof, provingMs: nowMs() - started };
+}
+
+/**
+ * Solves a bounty (spec 7.5 "solve"). It reads the mode first.
+ *
+ * In commit-reveal it is `commit`, with its checks, storage and errors; go on with `reveal`.
+ *
+ * In proof mode it proves, submits and is paid in one call. One read of the clock, the Bounty and
+ * the caller's winner record refuses, before proving, a wallet that has won this instance (also
+ * when the Bounty is closed), a bounty that has expired or is full, a wrong solution and a scheme without a registered prover
+ * for the board size; for a token bounty the solver's token account is checked as a claim does.
+ * Proving is reported by `proving` and `proved`. The transaction is signed again until the expiry,
+ * each time with the same proof; before each signature after the first, the Bounty and the
+ * winner record are read again. A win of this instance seen then, or after a failure with
+ * `AlreadyWon` or `BountyFull`, ends the call with success and nothing more sent.
+ *
+ * @throws InvalidInputError, InvalidAccountError, WrongPhaseError ("BountyExpired"),
+ * InvalidStateError ("bounty-full", "already-won"), InvalidBoardError, ProverRequiredError,
+ * ProverError, TokenAccountError, AbortedError, TransactionFailedError, OutcomeUnknownError, and in
+ * commit-reveal the errors of `commit`.
+ */
+export async function solve(
+  root: SdkContext,
+  input: SolveInput,
+  options: ActionOptions = {},
+): Promise<SolveResult> {
+  if (!input || typeof input.bounty !== "string") {
+    throw new InvalidInputError("bounty", "bounty must be an address.");
+  }
+  if (!(input.solution instanceof Uint8Array)) {
+    throw new InvalidInputError("solution", "solution must be a Uint8Array.");
+  }
+  const ctx = scope(root, options.signal);
+  const { payer, identity } = ctx.signers();
+  const signed: Signature[] = [];
+  let first: ProofRead;
+  try {
+    first = await readForSolve(ctx, input.bounty, identity.address);
+  } catch (error) {
+    reportOutcome(options.onProgress, "solve", "failed", []);
+    throw error;
+  }
+  if (first.bounty.mode === MODE_COMMIT_REVEAL) {
+    const committed = await commit(
+      ctx,
+      {
+        bounty: input.bounty,
+        solution: input.solution,
+        ...(input.replace === undefined ? {} : { replace: input.replace }),
+        ...(input.allowMemoryOnly === undefined ? {} : { allowMemoryOnly: input.allowMemoryOnly }),
+      },
+      options,
+    );
+    return { ...committed, mode: "commit-reveal" };
+  }
+  try {
+    const result = await runSolveProof(ctx, input, options, payer, identity, first, signed);
+    reportOutcome(
+      options.onProgress,
+      "solve",
+      result.alreadyWon ? "not-sent" : "landed",
+      result.signatures,
+    );
+    if (options.waitForFinalization) await result.finalized;
+    return result;
+  } catch (error) {
+    if (error instanceof OutcomeUnknownError) {
+      reportOutcome(
+        options.onProgress,
+        "solve",
+        "unknown",
+        error.attempts.map((a) => a.signature),
+      );
+    } else {
+      reportOutcome(options.onProgress, "solve", "failed", signed);
+    }
+    throw error;
+  }
+}
+
+async function runSolveProof(
+  ctx: SdkContext,
+  input: SolveInput,
+  options: ActionOptions,
+  payer: TransactionSigner,
+  identity: TransactionSigner,
+  first: ProofRead,
+  signed: Signature[],
+): Promise<ProofSolveResult> {
+  const solver = identity.address;
+  const bounty = first.bounty;
+  const { scheme, boxSide } = bounty;
+  const prover = await solveChecks(ctx, first, input.solution, payer, solver);
+
+  reportProving(options.onProgress, { type: "proving", action: "solve", scheme, boxSide });
+  const { proof, provingMs } = await runProver(
+    prover,
+    bounty,
+    input.solution,
+    solver,
+    options.signal,
+  );
+  reportProving(options.onProgress, {
+    type: "proved",
+    action: "solve",
+    scheme,
+    boxSide,
+    provingMs,
+    proofBytes: proof.length,
+  });
+
+  const record = await deriveWinnerRecord(bounty.address, solver, ctx.program);
+  const common = {
+    mode: "proof" as const,
+    prize: bounty.prizePerWinner,
+    scheme,
+    provingMs,
+    proofBytes: proof.length,
+    winnerRecord: record.address,
+  };
+  const earlierWin = (): ProofSolveResult => ({
+    ...common,
+    signature: null,
+    slot: null,
+    signatures: [...signed],
+    feeLamports: 0n,
+    finalized: Promise.resolve(null),
+    alreadyWon: true,
+  });
+  const track: ProgressCallback = (report) => {
+    if (report.type === "signed") signed.push(report.signature);
+    options.onProgress?.(report);
+  };
+  try {
+    const landed = await landTransaction(
+      ctx.env,
+      spec(
+        ctx,
+        options,
+        "submit-proof",
+        {
+          feeAccounts: [bounty.address],
+          feeCap: defaultFeeCap(bounty.asset === 0 ? "sol" : "token", bounty.prizePerWinner),
+          maxSignings: null,
+          anchor: {
+            program: ctx.program,
+            discriminator:
+              bounty.asset === 0
+                ? SUBMIT_PROOF_SOL_DISCRIMINATOR
+                : SUBMIT_PROOF_TOKEN_DISCRIMINATOR,
+          },
+          onProgress: track,
+          async prepare(signing) {
+            // Every earlier version can no longer land (spec 7.2 "Signing again"); what shows now
+            // is what landed from elsewhere, or the bounty's end (spec 7.5 step 4).
+            if (signing > 0 && (await recheckSolve(ctx, bounty, solver)) === "won") {
+              throw new EarlierWin();
+            }
+            return buildSubmitProof(ctx, bounty, identity, payer, proof);
+          },
+          async canSignAgain() {
+            return (await readClock(ctx, "confirmed")).now < bounty.revealDeadline;
+          },
+          deadlineError: () =>
+            new WrongPhaseError(
+              "solve",
+              "BountyExpired",
+              "The bounty expired before any version of the proof landed.",
+              bounty.revealDeadline,
+              null,
+              bounty.revealDeadline,
+            ),
+        },
+        payer,
+        [identity],
+      ),
+    );
+    return { ...resultOf(landed), ...common, alreadyWon: false };
+  } catch (error) {
+    if (error instanceof EarlierWin) return earlierWin();
+    // `AlreadyWon` from a simulation or a landing: the record is read again, at or after the slot
+    // the failure ran in, and a win of this instance is the call's success (spec 7.5 step 4).
+    // `BountyFull` too: the program checks fullness first, so when this wallet's win from
+    // elsewhere took the last slot, the failure is `BountyFull`, not `AlreadyWon`.
+    if (
+      error instanceof TransactionFailedError &&
+      (error.stage === "preflight" || error.stage === "execution") &&
+      (error.programError?.name === "AlreadyWon" || error.programError?.name === "BountyFull")
+    ) {
+      let won = false;
+      try {
+        // With its own time for failed reads: the landing may have spent the call's.
+        const { budget: _spent, ...fresh } = ctx;
+        const reread = scope(fresh, options.signal);
+        won = (await recheckSolve(reread, bounty, solver, error.slot ?? undefined)) === "won";
+      } catch {
+        // Unreadable, aborted, or the bounty is gone without this wallet's record: the failure stands.
+      }
+      if (won) return earlierWin();
+    }
+    throw error;
+  }
+}
+
+/**
+ * Reads the Bounty and the winner record again (spec 7.5 step 4): `won` when this wallet has won
+ * the instance `bounty`, the Bounty as it is now when the call can go on.
+ *
+ * @throws InvalidAccountError "not-found" when the bounty is gone or another instance holds its
+ * address, InvalidStateError "bounty-full" when the last slot went to someone else,
+ * WrongPhaseError "BountyExpired" when the expiry passed or the prizes were refunded.
+ */
+async function recheckSolve(
+  ctx: SdkContext,
+  bounty: BountyAccount,
+  solver: Address,
+  minContextSlot?: bigint,
+): Promise<"won" | BountyAccount> {
+  let now: ProofRead;
+  try {
+    now = await readProofState(ctx, bounty.address, solver, "confirmed", minContextSlot);
+  } catch (error) {
+    if (!isAbsent(error)) throw error;
+    // The bounty is gone; the record outlives it, and says whether this wallet won it.
+    const record = await readWinnerRecord(ctx, bounty.address, solver, "confirmed");
+    if (wonThisInstance(bounty, record)) return "won";
+    throw error;
+  }
+  if (wonThisInstance(bounty, now.record)) return "won";
+  if (now.bounty.createdSlot !== bounty.createdSlot) {
+    throw new InvalidAccountError(
+      bounty.address,
+      "not-found",
+      `The bounty this proof was made for was closed, and another bounty now holds its address ${bounty.address}.`,
+    );
+  }
+  if (now.bounty.winnersLen >= now.bounty.maxWinners) {
+    throw new InvalidStateError(
+      "bounty-full",
+      "The last prize of this bounty went to another solver before this proof landed.",
+      "BountyFull",
+    );
+  }
+  if (now.bounty.refunded || now.clock.now >= now.bounty.revealDeadline) {
+    throw new WrongPhaseError(
+      "solve",
+      "BountyExpired",
+      "The bounty expired before any version of the proof landed.",
+      now.clock.now,
+      null,
+      now.bounty.revealDeadline,
+    );
+  }
+  return now.bounty;
 }

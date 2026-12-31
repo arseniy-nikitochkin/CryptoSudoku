@@ -4,7 +4,7 @@
 mod support;
 
 use solana_address::Address;
-use sudoku_bounty_client::accounts::{Bounty, Submission};
+use sudoku_bounty_client::accounts::{Bounty, Submission, WinnerRecord};
 use sudoku_bounty_client::SUDOKU_BOUNTY_ID;
 use support::*;
 
@@ -150,4 +150,48 @@ fn submission_create_pda_equals_the_runtimes_result_for_every_bump() {
 fn the_prefixes_are_the_seed_names() {
     assert_eq!(Bounty::PREFIX, b"bounty");
     assert_eq!(Submission::PREFIX, b"submission");
+}
+
+#[test]
+fn winner_record_find_pda_matches_the_spec_seeds() {
+    for (bounty, solver) in [(1u8, 2u8), (3, 4), (5, 6), (7, 8), (2, 1), (4, 3)] {
+        let (bounty, solver) = (distinct(bounty), distinct(solver));
+        let expected = Address::find_program_address(
+            &[b"winner", bounty.as_ref(), solver.as_ref()],
+            &program_id(),
+        );
+        assert_eq!(WinnerRecord::find_pda(&bounty, &solver), expected);
+        // Not the Submission's address: the seeds differ in their prefix.
+        assert_ne!(
+            WinnerRecord::find_pda(&bounty, &solver).0,
+            Submission::find_pda(&bounty, &solver).0
+        );
+    }
+    // The order of the two keys matters.
+    assert_ne!(
+        WinnerRecord::find_pda(&distinct(1), &distinct(2)).0,
+        WinnerRecord::find_pda(&distinct(2), &distinct(1)).0
+    );
+}
+
+#[test]
+fn winner_record_create_pda_equals_the_runtimes_result_for_every_bump() {
+    let (bounty, solver) = (distinct(3), distinct(4));
+    let canonical = WinnerRecord::find_pda(&bounty, &solver).1;
+    let mut non_canonical_ok = 0;
+    for bump in 0..=255u8 {
+        let expected = Address::create_program_address(
+            &[b"winner", bounty.as_ref(), solver.as_ref(), &[bump]],
+            &program_id(),
+        );
+        assert_eq!(
+            WinnerRecord::create_pda(bounty, solver, bump),
+            expected,
+            "bump {bump}"
+        );
+        if bump != canonical && expected.is_ok() {
+            non_canonical_ok += 1;
+        }
+    }
+    assert!(non_canonical_ok > 0 || canonical == 255);
 }

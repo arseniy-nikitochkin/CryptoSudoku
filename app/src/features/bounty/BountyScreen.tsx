@@ -24,7 +24,9 @@ import {
   TestingAid,
   useBoardEditor,
 } from "../board/index.ts";
+import { useSelectedNetwork } from "../devnet/endpoint.ts";
 import type { LiveBoard } from "../hood/model.ts";
+import { canSolveHere } from "../proof/offered.ts";
 import { useChainNow } from "../wallet/chainClock.ts";
 import { useSigner } from "../wallet/signer.ts";
 import { useSolverActions } from "./actions.ts";
@@ -65,6 +67,9 @@ const prewarmEngine = async () => getSudokuEngine().prewarm();
 export function BountyScreen({ view }: { view: BountyView }) {
   const { account, status } = view;
   const proof = status.schedule.kind === "proof";
+  const network = useSelectedNetwork();
+  // A scheme this app has no prover for: the bounty can be read and closed, not solved (spec 8).
+  const unsolvable = proof && !canSolveHere(network, account.scheme, account.boxSide);
   const signer = useSigner();
   const now = useChainNow(status.clock.unixTimestamp) ?? status.clock.unixTimestamp;
   const solver = useSolverStatus(account.address, signer?.address ?? null);
@@ -96,8 +101,11 @@ export function BountyScreen({ view }: { view: BountyView }) {
   const [autofill, setAutofill] = useState<AutofillStatus>({ state: "idle" });
   usePreloadOnIdle(prewarmEngine);
   const [notice, setNotice] = useState<string | null>(null);
-  // The last proof run: when it was asked for, and the board it proves, drawn in its stages.
+  // The last proof run: when it was asked for, and the board it proves, drawn in its stages. It is
+  // held in this page's memory only, as the board is: the solution is never stored (spec 8).
   const [proofRun, setProofRun] = useState<{ since: number; board: LiveBoard } | null>(null);
+  // Cancels the running proof; a cancel before the proof is made sends nothing.
+  const proofAbort = useRef<AbortController | null>(null);
   const noticeTimer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(noticeTimer.current), []);
 
@@ -322,15 +330,33 @@ export function BountyScreen({ view }: { view: BountyView }) {
     const solution = boardCheck.check();
     if (solution) await actions.reveal.run(solution);
   };
-  const submitProof = async (scheme: number) => {
+  const submitProof = async () => {
+    // A second press while a proof or its transaction runs starts nothing.
+    if (actions.prove.running) return;
     const solution = boardCheck.check();
     if (!solution) return;
+    if (proofAbort.current !== null) {
+      // The proof of the account chosen before is still being sent: the runner starts nothing
+      // and says so.
+      await actions.prove.run(solution, proofAbort.current.signal);
+      return;
+    }
+    const abort = new AbortController();
+    proofAbort.current = abort;
     setProofRun({
       since: Date.now(),
       board: { boxSide: account.boxSide, givens: account.cells, solution },
     });
-    await actions.prove.run(solution, scheme);
+    try {
+      await actions.prove.run(solution, abort.signal);
+    } finally {
+      proofAbort.current = null;
+    }
   };
+  // biome-ignore lint/correctness/useExhaustiveDependencies: leaving the bounty or the account stops the prover; a proof that is made is still sent
+  useEffect(() => {
+    return () => proofAbort.current?.abort();
+  }, [signer?.address, account.address]);
 
   const isCreator = signer !== null && signer.address === account.creator;
   const key = keyDeadline(view);
@@ -352,7 +378,7 @@ export function BountyScreen({ view }: { view: BountyView }) {
             </h1>
             <span className="mb-1 flex items-center gap-2">
               <PreviewMark view={view} />
-              <PhaseBadge phase={status.phase} />
+              <PhaseBadge phase={status.phase} proof={status.schedule.kind === "proof"} />
             </span>
           </header>
           <div className={cn("flex flex-col gap-5", BOARD_FIT)}>
@@ -405,6 +431,12 @@ export function BountyScreen({ view }: { view: BountyView }) {
                 <NotWellKnownMark asset={view.asset} />
               </div>
               <FullMint asset={view.asset} />
+              {unsolvable && solver.data?.nextAction.kind !== "prove" ? (
+                <p className="text-ink-muted text-xs" data-scheme-unsupported={account.scheme}>
+                  This bounty uses proof scheme {account.scheme}, which this app has no prover for.
+                  You can read it, and its creator can close it, but it cannot be solved here.
+                </p>
+              ) : null}
               {account.maxWinners > 1 ? (
                 <p className="text-ink-muted text-xs">
                   {amountText(status.prize.total, view.asset)} in total, deposited in the program.
@@ -463,15 +495,14 @@ export function BountyScreen({ view }: { view: BountyView }) {
                     proof={
                       <ProveAction
                         bounty={account.address}
+                        scheme={account.scheme}
                         boxSide={account.boxSide}
+                        network={network}
                         unavailable={unavailable}
-                        acceptedSchemes={
-                          solver.data.nextAction.kind === "prove"
-                            ? solver.data.nextAction.acceptedSchemes
-                            : []
-                        }
                         state={actions.prove.state}
-                        onSubmit={(scheme) => void submitProof(scheme)}
+                        since={proofRun?.since ?? null}
+                        onSubmit={() => void submitProof()}
+                        onCancel={() => proofAbort.current?.abort()}
                       />
                     }
                   />

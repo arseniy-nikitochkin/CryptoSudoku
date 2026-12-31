@@ -112,7 +112,8 @@ export type PrizeInput =
  *   reveal deadline = commit deadline + REVEAL_GAP + revealFor, so revealFor
  *   is how long reveals stay open (5.2).
  * - absolute deadlines in unix seconds, to test the schedule check.
- * - proof mode (provisional, 13.16): one expiry.
+ * - proof mode (15.10): one expiry, `expiresIn` seconds from now or at
+ *   `expiry`; the commit deadline is 0.
  */
 export type ScheduleInput =
   | { readonly commitFor: number; readonly revealFor: number }
@@ -127,10 +128,10 @@ export interface CreateBountyInput {
   readonly prize: PrizeInput;
   readonly winners: number;
   readonly schedule: ScheduleInput;
-  /** Default "commit-reveal". "proof" is the provisional preview, simulation only (spec 8). */
+  /** Default "commit-reveal". */
   readonly mode?: ModeName;
-  /** Proof mode: the bounty's one scheme id (`schemes.ts`, spec 15.2), as a list until M12 fixes the field. */
-  readonly schemes?: readonly number[];
+  /** Proof mode: the bounty's one scheme id (spec 15.2, `schemes.ts`); 0 or absent in commit-reveal. */
+  readonly scheme?: number;
   /** The `id` seed; random when absent (5.1). */
   readonly id?: bigint;
 }
@@ -199,16 +200,30 @@ export interface CloseBountyResult extends ActionResult {
 }
 
 export interface CloseSubmissionResult extends ActionResult {
+  /** Which account was closed: the Submission, or the winner record (15.10). */
+  readonly closed: "submission" | "winner-record";
   readonly rentReturned: bigint;
 }
 
 export interface ProveAndSubmitResult extends ActionResult {
+  /** The bounty's scheme. */
   readonly scheme: number;
   readonly proofBytes: number;
+  /** How long proving took, in milliseconds: in this browser on devnet, the stub's wait on the simulation. */
+  readonly provingMs: number;
+  /** The prize paid, in base units. */
   readonly prize: bigint;
-  /** Transactions sent: one inline, many chunked. */
+  /** Transactions sent: one inline, many for the simulation's chunked STARK preview. */
   readonly transactions: number;
-  readonly provisional: true;
+  /** Compute units the paying transaction used, once it was read; null when not known. */
+  readonly computeUnits: number | null;
+  /**
+   * True when this wallet's win of the bounty instance landed from elsewhere
+   * before this call's transaction could: nothing of this call landed (7.5).
+   */
+  readonly alreadyWon: boolean;
+  /** True when a stub prover made the proof: the simulation's (spec 8). */
+  readonly stub: boolean;
 }
 
 /** Where `jumpTo` moves the simulation's clock: one second past that time. */
@@ -337,7 +352,7 @@ export interface ChainGateway {
   getAsset(mint: Address): Promise<TokenAsset | null>;
   getBalances(owner: Address): Promise<Balances>;
 
-  /** Bounties, leaving out modes this client does not know (7.2); proof-mode ones come marked as previews (8). */
+  /** Bounties of both modes, leaving out modes this client does not know (7.2, 7.5 "Listings"). */
   listBounties(filter?: BountyFilter): Promise<readonly BountyView[]>;
   /**
    * One bounty, or null when the address holds none. A bounty in a mode this
@@ -419,9 +434,15 @@ export interface ChainGateway {
     input: { readonly bounty: Address },
     options: ActionOptions,
   ): Promise<CloseSubmissionResult>;
-  /** Phase 2 preview: proves with a stub prover and submits (plan 2.3). Simulation only, provisional. */
+  /**
+   * Proof mode (7.5 `solve`): checks the board, proves with the bounty's
+   * scheme in this browser, sends `submit_proof_*` and is paid in it. The
+   * solution is held for the call only, never stored or reported (spec 8).
+   * An abort before the proof is made ends the call and sends nothing. On
+   * the simulation the prover is a stub (spec 8).
+   */
   proveAndSubmit(
-    input: { readonly bounty: Address; readonly solution: Uint8Array; readonly scheme: number },
+    input: { readonly bounty: Address; readonly solution: Uint8Array },
     options: ActionOptions,
   ): Promise<ProveAndSubmitResult>;
 

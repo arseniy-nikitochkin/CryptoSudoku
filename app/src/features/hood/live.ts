@@ -7,16 +7,21 @@
  *   placeholder shares; serialise drives the proof's stage. Between the
  *   stub's progress reports (about ten per stage) progress is smoothed by
  *   time, never past the next report.
+ * - A real prover (devnet) reports only its start and its end (7.5): one
+ *   `prove` step. Every prover stage follows a placeholder share of the time
+ *   measured for the board size, the last holds until the proof is there,
+ *   and the proof's stage then plays.
  * - Inline: the delivery stage follows the transaction up to "sent". The
  *   verifier's stages then play at a pace a person can follow; the last one
  *   holds until the transaction's result is known, and the verdict waits for
  *   it. A result that names a check made before the verifier (plan 2.3,
- *   checks 1 to 4) marks the verifier's stages as not reached.
+ *   checks 1 to 7) marks the verifier's stages as not reached.
  * - Chunked: the upload and each verification step follow their transactions
  *   through the track's `chunked` mapping.
  *
- * In a live run the stages are drawn, not computed: the stub prover and
- * verifier perform none of them.
+ * In a live run the stages are drawn, not computed: on the simulation the
+ * stub prover and verifier perform none of them; on devnet the proof is made
+ * and checked for real, and the drawings do not show its values.
  */
 
 import { INSTRUCTIONS, type InstructionName } from "../../chain/program.ts";
@@ -46,6 +51,15 @@ const STATEMENT_MS = 900;
 
 /** How long one stage of the delivery's transaction takes to draw. */
 const TX_STEP_MS = 350;
+
+/** A real prover: the first prover stage's placeholder share of the measured time. */
+const FIRST_PROVER_SHARE = 0.2;
+
+/** A real prover: how far its stages go by time alone before the proof is there. */
+const BEFORE_PROOF = 0.97;
+
+/** A real prover: how long the proof's stage plays once the proof is there. */
+const PROOF_STAGE_MS = 900;
 
 /** A live run's stages at one moment. */
 export interface LiveResult {
@@ -90,8 +104,8 @@ export type CheckPlace = "before" | "verifier" | "after" | "unknown";
 
 /**
  * Whether a failing check of a submit instruction comes before the verifier's
- * (plan 2.3, checks 1 to 4: mode, expiry, refunded, free slot, scheme bit,
- * existing winner record), is the verifier's, or comes after it.
+ * (plan 2.3, checks 1 to 7: mode, expiry, refunded, free slot, scheme, existing
+ * winner record, the token accounts, the public inputs), is the verifier's, or comes after it.
  */
 export function checkPlace(instruction: string | null, checkId: string | null): CheckPlace {
   if (!checkId) return "unknown";
@@ -205,6 +219,8 @@ export function liveFrames<D>(
   const serialise = steps.serialise;
   const stub = scheme?.stub ?? null;
   const running = op.status === "running";
+  // A real prover reports only its start and its end: one `prove` step, no stub stages.
+  const startEnd = prove !== undefined && load === undefined && witness === undefined;
 
   let moving = running;
   let failure: HoodOutcome["failure"] = null;
@@ -223,17 +239,70 @@ export function liveFrames<D>(
   };
 
   // The statement, until the prover starts.
-  const proverStarted = load !== undefined || witness !== undefined;
+  const proverStarted = load !== undefined || witness !== undefined || startEnd;
   for (const i of on("statement")) {
     if (proverStarted || !running) set(i, "done", 1);
     else set(i, "active", (now - op.startedAt) / STATEMENT_MS);
   }
 
+  if (startEnd) {
+    // Every prover stage follows its placeholder share of the time measured for the board size.
+    const ms = num(prove.detail.measuredMs) ?? stub?.proveMs ?? 1;
+    const finished = prove.finished;
+    const pR = finished
+      ? finished.ok
+        ? 1
+        : clamp01((finished.at - prove.startedAt) / ms)
+      : Math.min(BEFORE_PROOF, Math.max(0, (now - prove.startedAt) / ms));
+    const rawShares = proverIdx.map((i, k) =>
+      k === 0 ? 0 : Math.max(0, stages[i]?.proveShare ?? 0),
+    );
+    const restSum = rawShares.reduce((a, b) => a + b, 0);
+    const shares = proverIdx.map((_, k) =>
+      proverIdx.length === 1
+        ? 1
+        : k === 0
+          ? FIRST_PROVER_SHARE
+          : restSum > 0
+            ? ((rawShares[k] ?? 0) / restSum) * (1 - FIRST_PROVER_SHARE)
+            : (1 - FIRST_PROVER_SHARE) / (proverIdx.length - 1),
+    );
+    let from = 0;
+    proverIdx.forEach((i, k) => {
+      const share = shares[k] ?? 0;
+      const local = share > 0 ? (pR - from) / share : 1;
+      const last = k === proverIdx.length - 1;
+      if (finished?.ok === false && pR >= from && (pR < from + share || last))
+        fail(i, "other", local);
+      else if (finished?.ok) set(i, "done", 1);
+      else if (local >= 1 && !last) set(i, "done", 1);
+      else if (pR >= from && !finished) set(i, "active", Math.min(local, 1));
+      from += share;
+    });
+    // The proof's stage plays once the proof is there.
+    const at = finished?.ok ? finished.at : null;
+    proofIdx.forEach((i, k) => {
+      if (at === null) return;
+      const part = 1 / proofIdx.length;
+      const local = ((now - at) / PROOF_STAGE_MS - k * part) / part;
+      if (local >= 1 || !running) set(i, "done", 1);
+      else if (local > 0) set(i, "active", local);
+    });
+  }
+
   // The first prover stage: loading the prover, then the witness.
-  const first = proverIdx[0];
+  const first = startEnd ? undefined : proverIdx[0];
   const proverStopped = witness?.finished?.ok === false || load?.finished?.ok === false;
+  // The board is checked before proving starts (spec 8 "Solving", 5.5), on devnet by the SDK and
+  // on the simulation by the gateway: a solution it refuses has no witness either.
+  const refusal = op.finished?.error;
+  const boardRefused =
+    !proverStarted &&
+    refusal?.kind === "precheck" &&
+    (refusal.error === "InvalidSolution" || refusal.error === "InvalidSolutionLength");
   /** The solution has no witness; a prover cancelled in the same steps says nothing about it. */
-  const witnessFailed = proverStopped && op.status !== "cancelled";
+  const witnessFailed = (proverStopped && op.status !== "cancelled") || boardRefused;
+  if (proverIdx[0] !== undefined && boardRefused) fail(proverIdx[0], "wrong-solution");
   if (first !== undefined && proverStarted) {
     const wL = num(load?.detail.placeholderMs) ?? stub?.loadProverMs ?? 1;
     const wW = num(witness?.detail.placeholderMs) ?? stub?.witnessMs ?? 1;
@@ -245,7 +314,7 @@ export function liveFrames<D>(
   }
 
   // The other prover stages share the proving stage, in placeholder shares.
-  const rest = proverIdx.slice(1);
+  const rest = startEnd ? [] : proverIdx.slice(1);
   const shares = rest.map((i) => Math.max(0, stages[i]?.proveShare ?? 0));
   const sum = shares.reduce((a, b) => a + b, 0);
   const norm = sum > 0 ? shares.map((s) => s / sum) : rest.map(() => 1 / rest.length);
@@ -265,7 +334,7 @@ export function liveFrames<D>(
 
   // The proof's stage: serialising.
   const pS = smoothStep(serialise, now, stub?.serialiseMs ?? 1);
-  proofIdx.forEach((i, k) => {
+  (startEnd ? [] : proofIdx).forEach((i, k) => {
     const part = 1 / proofIdx.length;
     const local = (pS - k * part) / part;
     if (!serialise) return;
@@ -278,6 +347,7 @@ export function liveFrames<D>(
   const generated = op.proof?.generated ?? null;
   const facts: { -readonly [K in keyof LiveFacts]: LiveFacts[K] } = {
     scheme,
+    stub: op.simulated,
     proofBytes: generated?.bytes ?? null,
     txBytes: null,
     txMaxBytes: null,

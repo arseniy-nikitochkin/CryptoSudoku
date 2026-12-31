@@ -1,20 +1,18 @@
 import { Suspense, useEffect, useRef } from "react";
 import { schemeById } from "../../chain/schemes.ts";
-import { useActivityState, useChainGateway } from "../activity/hooks.ts";
-import type { ActivityState, OperationView } from "../activity/model.ts";
-import { storesFor } from "../activity/store.ts";
 import { LiveTheatre } from "../hood/lazy.ts";
 import type { LiveBoard } from "../hood/model.ts";
 import { hasHoodTrack } from "../hood/registry.ts";
 import { TheatreSkeleton } from "../hood/TheatreSkeleton.tsx";
 import { ProofPipeline } from "./ProofPipeline.tsx";
+import { useProofOperation } from "./run.ts";
 
 /**
  * The person's own "prove and submit" on one bounty, started at or after
  * `since` (local `Date.now()`), drawn where they pressed the button: the
  * stages under the hood for a proof system whose track exists (spec 8), else
  * the compact pipeline. The activity dock shows the same operation; this
- * reads the same store, so both move together.
+ * reads the same store of the network it runs on, so both move together.
  */
 export default function LiveProof({
   bounty,
@@ -26,10 +24,7 @@ export default function LiveProof({
   /** The board being proved, for the drawings. */
   board?: LiveBoard | null;
 }) {
-  const gateway = useChainGateway("simulation");
-  const stores = gateway ? storesFor(gateway) : null;
-  const state = useActivityState(stores?.activity ?? null);
-  const op = findOperation(state, bounty, since);
+  const op = useProofOperation(bounty, since);
   const ref = useRef<HTMLDivElement>(null);
   const opId = op?.id;
   // Brings the pipeline into view once, when the operation first appears under the button.
@@ -52,19 +47,4 @@ export default function LiveProof({
       )}
     </div>
   );
-}
-
-function findOperation(state: ActivityState, bounty: string, since: number): OperationView | null {
-  for (const id of state.order) {
-    const op = state.operations[id];
-    if (op?.startedAt !== undefined && op.startedAt < since) break;
-    if (
-      op?.kind === "prove-and-submit" &&
-      op.info?.bounty === bounty &&
-      op.info.actor.role === "user"
-    ) {
-      return op;
-    }
-  }
-  return null;
 }

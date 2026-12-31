@@ -6,7 +6,7 @@ import { Countdown } from "../../ui/Countdown.tsx";
 import { phaseInfo } from "./present.tsx";
 
 type Step = {
-  readonly phase: "commit" | "gap" | "reveal" | "settlement" | "open" | "expired";
+  readonly phase: "commit" | "gap" | "reveal" | "settlement" | "open";
   readonly label: string;
   /** What happens in it, in a few words. */
   readonly detail: string;
@@ -23,12 +23,12 @@ function stepsOf(status: BountyStatus): Step[] {
       {
         phase: "open",
         label: "Open",
-        detail: "Proofs are accepted until the expiry or until every slot is taken.",
+        detail: "Proofs are accepted until the expiry or until every prize is won.",
         starts: null,
         ends: s.expiry,
       },
       {
-        phase: "expired",
+        phase: "settlement",
         label: "Expired",
         detail: "The creator takes back the prizes nobody won.",
         starts: s.expiry,
@@ -73,9 +73,8 @@ type Position = "past" | "current" | "future";
 function positionOf(step: Step, status: BountyStatus): Position {
   if (status.phase === "closed") return "past";
   const order = stepsOf(status).map((s) => s.phase);
-  const here = status.phase === "full" ? "open" : status.phase;
   const a = order.indexOf(step.phase);
-  const b = order.indexOf(here as Step["phase"]);
+  const b = order.indexOf(status.phase);
   return a < b ? "past" : a === b ? "current" : "future";
 }
 
@@ -108,7 +107,7 @@ function Timing({
 /**
  * The bounty's phases in order, with the current one marked and countdowns
  * against the chain's clock: commit, the gap, reveal and settlement. A
- * proof-mode preview has two: open and expired.
+ * proof-mode bounty has two: open and expired.
  */
 export function PhaseTimeline({ status, now }: { status: BountyStatus; now: number }) {
   const steps = stepsOf(status);
@@ -116,7 +115,7 @@ export function PhaseTimeline({ status, now }: { status: BountyStatus; now: numb
     <ol className="flex flex-col" aria-label="Phases" data-phase-timeline="">
       {steps.map((step) => {
         const position = positionOf(step, status);
-        const tone = phaseInfo(step.phase).tone;
+        const tone = phaseInfo(step.phase, status.schedule.kind === "proof").tone;
         return (
           <li
             key={step.phase}

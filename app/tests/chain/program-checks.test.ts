@@ -14,6 +14,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Signer } from "../../src/chain/index.ts";
 import { INSTRUCTIONS, type InstructionName } from "../../src/chain/program.ts";
+import { proofSchemeValid } from "../../src/chain/simulated/instructions.ts";
 import { fundTokens } from "../../src/chain/simulated/seed.ts";
 import type { SimBounty } from "../../src/chain/simulated/world.ts";
 import {
@@ -77,7 +78,7 @@ describe("create_bounty_sol at an exact time (5.2, 5.3)", () => {
       claimed: 0,
       refunded: false,
       mode: 0,
-      schemes: 0,
+      scheme: 0,
       creator: creator.address,
       prizePerWinner: PRIZE,
       commitCount: 0,
@@ -279,13 +280,13 @@ describe("create_bounty_sol at an exact time (5.2, 5.3)", () => {
       });
       d.fails(d.run([ix], creator.address, NOW), "create_bounty_sol", "UnsupportedMode", "mode");
     });
-    it("rejects non-zero schemes with mode 0", async () => {
+    it("rejects a non-zero scheme with mode 0", async () => {
       const creator = await sim.signer();
       const { ix } = await d.createIx({
         creator: creator.address,
         now: NOW,
         givens: p4.givens,
-        schemes: 1,
+        scheme: 1,
       });
       d.fails(d.run([ix], creator.address, NOW), "create_bounty_sol", "UnsupportedMode", "mode");
     });
@@ -1852,61 +1853,286 @@ describe("through the gateway, unchecked: the program's own check decides, the f
     }
   });
 
-  it("proof-mode creation with no schemes is refused (UnsupportedMode)", async () => {
-    const creator = await sim.signer();
-    await expectProgramError(
-      sim.gw.createBounty(
-        createInput(puzzle(2, 4), { mode: "proof", schemes: [], schedule: { expiresIn: 3_600 } }),
-        { signer: creator, unchecked: true },
-      ),
-      { error: "UnsupportedMode", checkId: "mode-proof" },
-    );
-  });
-
-  // Spec 8, "Proof-mode preview in phase 1" and 15.2: `schemes` names exactly one known scheme.
-  for (const [label, schemes] of [
-    ["two known schemes", [0, 1]],
-    ["three known schemes", [0, 4, 5]],
-    ["every known scheme", [0, 1, 3, 4, 5]],
-    ["no scheme", []],
-    ["an unknown scheme", [9]],
-    ["the unused bit 2, which no scheme owns", [2]],
-    ["one known and one unknown scheme", [0, 9]],
+  // Spec 15.10 "Creation": `scheme` names a scheme this build has a key for at this board size,
+  // else UnsupportedScheme; 0 and an unknown id are among them. The simulation also has the two
+  // previews, 65002 and 65003 (8); 65001 is not used.
+  for (const [label, scheme] of [
+    ["scheme 0", 0],
+    ["the unknown id 4", 4],
+    ["the unknown id 9", 9],
+    ["the unused 65001", 65_001],
+    ["the unknown id 65004", 65_004],
+    ["the largest id, 65535", 65_535],
   ] as const) {
-    it(`proof-mode creation naming ${label} is refused with mode-proof, and nothing is created`, async () => {
+    it(`proof-mode creation naming ${label} is refused with UnsupportedScheme (scheme), and nothing is created`, async () => {
       const creator = await sim.signer();
       const input = createInput(puzzle(2, 4), {
         mode: "proof",
-        schemes: [...schemes],
+        scheme,
         schedule: { expiresIn: 3_600 },
       });
       // Checked: the gateway's precheck refuses it before anything is sent.
       await expectPrecheck(sim.gw.createBounty(input, { signer: creator }), {
-        error: "UnsupportedMode",
-        checkId: "mode-proof",
+        error: "UnsupportedScheme",
+        checkId: "scheme",
       });
-      // Unchecked: it lands and the program refuses it.
+      // Unchecked: it lands and the program refuses it, fee paid.
+      const balance = (await sim.gw.getBalances(creator.address)).lamports;
+      const bountiesBefore = sim.gw.world.bounties.size;
       await expectProgramError(sim.gw.createBounty(input, { signer: creator, unchecked: true }), {
-        error: "UnsupportedMode",
-        checkId: "mode-proof",
+        error: "UnsupportedScheme",
+        checkId: "scheme",
+        instruction: "create_bounty_sol",
       });
+      // The fee was paid and nothing else moved: no rent deposit, no prize pool.
+      const after = (await sim.gw.getBalances(creator.address)).lamports;
+      expect(after).toBeLessThan(balance);
+      expect(balance - after).toBeLessThan(RENT_BOUNTY);
+      expect(sim.gw.world.bounties.size).toBe(bountiesBefore);
     });
   }
 
-  for (const id of [0, 1, 3, 4, 5]) {
-    it(`proof-mode creation naming exactly the one known scheme ${id} is accepted`, async () => {
-      const creator = await sim.signer();
-      const made = await sim.gw.createBounty(
-        createInput(puzzle(2, 4), {
-          mode: "proof",
-          schemes: [id],
-          schedule: { expiresIn: 3_600 },
-        }),
-        { signer: creator },
-      );
-      expect(made.bounty).toBeTruthy();
-    });
+  for (const id of [1, 2, 3, 65_002, 65_003]) {
+    for (const box of [2, 3, 4] as const) {
+      it(`proof-mode creation naming scheme ${id} on a ${box * box}x${box * box} board is accepted, with its scheme and no commit deadline`, async () => {
+        const creator = await sim.signer();
+        const made = await sim.gw.createBounty(
+          createInput(puzzle(box, 4), {
+            mode: "proof",
+            scheme: id,
+            schedule: { expiresIn: 3_600 },
+          }),
+          { signer: creator },
+        );
+        const b = sim.gw.world.bounties.get(made.bounty) as SimBounty;
+        expect(b).toMatchObject({ mode: 1, scheme: id, commitDeadline: 0 });
+        expect(made.commitDeadline).toBe(0);
+        expect(made.revealDeadline).toBeGreaterThan(0);
+      });
+    }
   }
+
+  it("a proof bounty named by the gateway shows its one scheme and its expiry in the view", async () => {
+    const creator = await sim.signer();
+    const made = await sim.gw.createBounty(
+      createInput(puzzle(2, 4), { mode: "proof", scheme: 3, schedule: { expiresIn: 7_200 } }),
+      { signer: creator },
+    );
+    const view = await sim.gw.getBounty(made.bounty);
+    expect(view?.account.scheme).toBe(3);
+    expect(view?.account.mode).toBe(1);
+    expect(view?.status.schedule.kind).toBe("proof");
+    expect(view?.status.phase).toBe("open");
+  });
+
+  it("every board size is a size the built schemes have a key for, so none is refused for its size", () => {
+    // Spec 15.2 and 15.12 to 15.15: schemes 1 to 3 have keys for 4x4, 9x9 and 16x16.
+    for (const id of [1, 2, 3])
+      for (const box of [2, 3, 4]) expect(proofSchemeValid(id, box)).toBe(true);
+    // A size the program has no board for has no key for any scheme.
+    for (const id of [1, 2, 3, 65_002, 65_003]) expect(proofSchemeValid(id, 5)).toBe(false);
+  });
+
+  it("a proof bounty at the exact edges of its expiry (15.10): 1 hour is accepted, 1 second less is not", async () => {
+    const creator = await sim.signer();
+    for (const [expiry, ok] of [
+      [NOW + 3_599, false],
+      [NOW + 3_600, true],
+      [NOW + 365 * DAY, true],
+      [NOW + 365 * DAY + 1, false],
+    ] as const) {
+      const { ix } = await d.createIx({
+        creator: creator.address,
+        now: NOW,
+        givens: p4.givens,
+        mode: 1,
+        scheme: 1,
+        commitDeadline: 0,
+        revealDeadline: expiry,
+      });
+      const out = d.run([ix], creator.address, NOW);
+      if (ok) d.succeeds(out);
+      else d.fails(out, "create_bounty_sol", "InvalidSchedule", "schedule-proof");
+    }
+  });
+
+  it("a proof bounty with a commit deadline other than zero is refused with InvalidSchedule", async () => {
+    const creator = await sim.signer();
+    for (const commitDeadline of [1, NOW + 100, NOW + 3_600]) {
+      const { ix } = await d.createIx({
+        creator: creator.address,
+        now: NOW,
+        givens: p4.givens,
+        mode: 1,
+        scheme: 1,
+        commitDeadline,
+        revealDeadline: NOW + 7_200,
+      });
+      d.fails(
+        d.run([ix], creator.address, NOW),
+        "create_bounty_sol",
+        "InvalidSchedule",
+        "schedule-proof",
+      );
+    }
+  });
+
+  it("a proof bounty uses the commit-reveal schedule of 5.2 in neither direction: a two-deadline schedule is refused, and zero is no commit-reveal commit deadline", async () => {
+    const creator = await sim.signer();
+    const { ix: proofWithTwo } = await d.createIx({
+      creator: creator.address,
+      now: NOW,
+      givens: p4.givens,
+      mode: 1,
+      scheme: 1,
+      commitDeadline: NOW + 100,
+      revealDeadline: NOW + 100 + 60 + 3_600,
+    });
+    d.fails(
+      d.run([proofWithTwo], creator.address, NOW),
+      "create_bounty_sol",
+      "InvalidSchedule",
+      "schedule-proof",
+    );
+    const { ix: crWithZero } = await d.createIx({
+      creator: creator.address,
+      now: NOW,
+      givens: p4.givens,
+      mode: 0,
+      commitDeadline: 0,
+      revealDeadline: NOW + 7_200,
+    });
+    d.fails(
+      d.run([crWithZero], creator.address, NOW),
+      "create_bounty_sol",
+      "InvalidSchedule",
+      "schedule",
+    );
+  });
+
+  describe("the order of 15.10 in creation: mode, board, givens, winners, prize, overflow, scheme, schedule, address", () => {
+    const proofArgs = (
+      creator: string,
+      extra: Partial<Parameters<Direct["createIx"]>[0]> = {},
+    ) => ({
+      creator: creator as never,
+      now: NOW,
+      givens: p4.givens,
+      mode: 1,
+      scheme: 1,
+      commitDeadline: 0,
+      revealDeadline: NOW + 7_200,
+      ...extra,
+    });
+
+    it("the mode comes before the scheme: an unknown mode with scheme 0 is UnsupportedMode", async () => {
+      const creator = await sim.signer();
+      const { ix } = await d.createIx(proofArgs(creator.address, { mode: 2, scheme: 0 }));
+      d.fails(d.run([ix], creator.address, NOW), "create_bounty_sol", "UnsupportedMode", "mode");
+    });
+
+    it("a bad board, bad givens, a bad winner count, a zero prize and an overflowing total come before the scheme", async () => {
+      const creator = await sim.signer();
+      const bad = [
+        [{ boxSide: 5, givens: new Uint8Array(625) }, "InvalidBoard", "board-size"],
+        [{ givens: new Uint8Array([1, 1, ...new Uint8Array(14)]) }, "InvalidGivens", "givens"],
+        [{ winners: 0 }, "InvalidWinnerCount", "winner-count"],
+        [{ prize: 0n }, "InvalidPrize", "prize"],
+        [{ prize: U64_MAX, winners: 2 }, "AmountOverflow", "total"],
+      ] as const;
+      for (const [over, error, checkId] of bad) {
+        const { ix } = await d.createIx(proofArgs(creator.address, { scheme: 0, ...over }));
+        d.fails(d.run([ix], creator.address, NOW), "create_bounty_sol", error, checkId);
+      }
+    });
+
+    it("the scheme comes before the schedule: scheme 0 with a bad expiry is UnsupportedScheme", async () => {
+      const creator = await sim.signer();
+      const { ix } = await d.createIx(
+        proofArgs(creator.address, { scheme: 0, commitDeadline: 5, revealDeadline: NOW + 1 }),
+      );
+      d.fails(
+        d.run([ix], creator.address, NOW),
+        "create_bounty_sol",
+        "UnsupportedScheme",
+        "scheme",
+      );
+    });
+
+    it("the schedule comes before the address: a good scheme, a bad expiry and a bounty already there is InvalidSchedule", async () => {
+      const creator = await sim.signer();
+      const first = await d.createIx(proofArgs(creator.address, { id: 777n }));
+      d.succeeds(d.run([first.ix], creator.address, NOW));
+      const again = await d.createIx(
+        proofArgs(creator.address, { id: 777n, revealDeadline: NOW + 60 }),
+      );
+      d.fails(
+        d.run([again.ix], creator.address, NOW),
+        "create_bounty_sol",
+        "InvalidSchedule",
+        "schedule-proof",
+      );
+      const same = await d.createIx(proofArgs(creator.address, { id: 777n }));
+      d.fails(
+        d.run([same.ix], creator.address, NOW),
+        "create_bounty_sol",
+        "AccountAlreadyInitialized",
+        "bounty-unused",
+      );
+    });
+
+    it("on the token variant too, the scheme and the schedule come before the mint's rules", async () => {
+      const creator = await sim.signer();
+      const mint = addMint(sim, {
+        program: "token-2022",
+        symbol: "TRANSFERFEE",
+        extensions: ["TransferFeeConfig"],
+      });
+      await fundTokens(sim.gw.world, sim.gw.clock, creator.address, mint, 100n * PRIZE);
+      const badScheme = await d.createIx(proofArgs(creator.address, { scheme: 0, mint }));
+      d.fails(
+        d.run([badScheme.ix], creator.address, NOW),
+        "create_bounty_token",
+        "UnsupportedScheme",
+        "scheme",
+      );
+      const badSchedule = await d.createIx(
+        proofArgs(creator.address, { revealDeadline: NOW + 60, mint }),
+      );
+      d.fails(
+        d.run([badSchedule.ix], creator.address, NOW),
+        "create_bounty_token",
+        "InvalidSchedule",
+        "schedule-proof",
+      );
+      const badMint = await d.createIx(proofArgs(creator.address, { mint }));
+      d.fails(
+        d.run([badMint.ix], creator.address, NOW),
+        "create_bounty_token",
+        "UnsupportedMintExtension",
+        "mint-extensions",
+      );
+    });
+  });
+
+  it("a proof-mode token bounty is accepted with a good scheme and expiry, on SPL Token and Token-2022", async () => {
+    for (const program of ["spl-token", "token-2022"] as const) {
+      const creator = await sim.signer();
+      const mint = addMint(sim, { program, symbol: `PROOF${program}`.slice(0, 20) });
+      await fundTokens(sim.gw.world, sim.gw.clock, creator.address, mint, 100n * PRIZE);
+      const { bounty } = await d.create({
+        creator: creator.address,
+        now: NOW,
+        givens: p4.givens,
+        mode: 1,
+        scheme: 2,
+        commitDeadline: 0,
+        revealDeadline: NOW + 7_200,
+        mint,
+      });
+      expect(sim.gw.world.bounties.get(bounty)).toMatchObject({ mode: 1, scheme: 2 });
+    }
+  });
 
   it("commit on a bounty past its commit deadline lands and fails with CommitClosed", async () => {
     const creator = await sim.signer();
@@ -2131,14 +2357,10 @@ describe("every simulated check of the nine instructions has a failing test", ()
     /**
      * Simulated checks that no test here can make fail:
      * - deposit-exact: the simulated transfer is exact by construction, and a fee-taking mint is rejected earlier.
-     * - mode-proof, schedule-proof: the simulation-only preview's checks (spec 8); proof mode has its own tests.
      * - unpaid: not a check of spec 5.3; once a prize is paid its submission is closed, so it cannot be reached.
      */
     const skip = new Set([
       "create_bounty_token/deposit-exact",
-      "create_bounty_token/mode-proof",
-      "create_bounty_sol/schedule-proof",
-      "create_bounty_token/schedule-proof",
       "claim_sol/unpaid",
       "claim_token/unpaid",
     ]);

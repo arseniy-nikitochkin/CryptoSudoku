@@ -100,9 +100,34 @@ describe("a stored world with a bad field is replaced by a fresh seed", () => {
       },
     ],
     [
-      "another version",
+      "the version before this one (2)",
       (w) => {
-        w.version = 3;
+        w.version = 2;
+      },
+    ],
+    [
+      "a later version (4)",
+      (w) => {
+        w.version = 4;
+      },
+    ],
+    [
+      "a bounty with the old `schemes` bitmask in place of `scheme` (a world of before proof mode named one scheme)",
+      (w) => {
+        const map = (w.bounties as { $map: [string, Record<string, unknown>][] }).$map;
+        const first = map[0];
+        if (!first) throw new Error("no bounty in the saved world");
+        delete first[1].scheme;
+        first[1].schemes = 0;
+      },
+    ],
+    [
+      "a bounty whose scheme is not a number",
+      (w) => {
+        const map = (w.bounties as { $map: [string, Record<string, unknown>][] }).$map;
+        const first = map[0];
+        if (!first) throw new Error("no bounty in the saved world");
+        first[1].scheme = "1";
       },
     ],
     [
@@ -155,7 +180,7 @@ describe("a stored world with a bad field is replaced by a fresh seed", () => {
       // Fresh: not the stored world, so our bounty is not in it, and it was seeded anew.
       expect(gw.world.bounties.has(saved.bounty)).toBe(false);
       expect(gw.world.seededAt).toBeGreaterThanOrEqual(saved.seededAt);
-      expect(gw.world.version).toBe(2);
+      expect(gw.world.version).toBe(3);
       // It works, and what it saved is a valid world.
       expect((await gw.getClock()).slot).toBeGreaterThan(0);
       expect((await gw.listAssets()).length).toBeGreaterThan(1);
@@ -165,6 +190,11 @@ describe("a stored world with a bad field is replaced by a fresh seed", () => {
       expect(parseWorld(rewritten ?? "")).not.toBeNull();
     });
   }
+
+  it("a world this version saves says version 3", async () => {
+    const saved = await savedWorldWithBounty();
+    expect((JSON.parse(saved.text) as { version: number }).version).toBe(3);
+  });
 
   it("text that is not JSON is replaced too", async () => {
     localStorage.setItem(WORLD_STORAGE_KEY, "{broken");

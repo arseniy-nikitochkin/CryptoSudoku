@@ -2,7 +2,7 @@
 //!
 //! An instruction is one discriminator byte followed by its arguments,
 //! little-endian, in the order spec 5.3 lists them. A byte argument (`cells`,
-//! `solution`) has a `u32` length prefix. Bytes left after the last argument are
+//! `solution`, `proof`) has a `u32` length prefix. Bytes left after the last argument are
 //! an error. Every decoding failure is `InvalidInstructionData`.
 
 use pinocchio::{error::ProgramError, ProgramResult};
@@ -20,6 +20,9 @@ pub enum Instruction {
     CloseBountySol = 6,
     CloseBountyToken = 7,
     CloseSubmission = 8,
+    SubmitProofSol = 9,
+    SubmitProofToken = 10,
+    CloseWinnerRecord = 11,
 }
 
 impl TryFrom<u8> for Instruction {
@@ -36,6 +39,9 @@ impl TryFrom<u8> for Instruction {
             6 => Ok(Instruction::CloseBountySol),
             7 => Ok(Instruction::CloseBountyToken),
             8 => Ok(Instruction::CloseSubmission),
+            9 => Ok(Instruction::SubmitProofSol),
+            10 => Ok(Instruction::SubmitProofToken),
+            11 => Ok(Instruction::CloseWinnerRecord),
             _ => Err(ProgramError::InvalidInstructionData),
         }
     }

@@ -1,4 +1,4 @@
-//! Impostor tests: for every instruction (spec 5.3, discriminators 0 to 8),
+//! Impostor tests: for every instruction (spec 5.3 and 15.10, discriminators 0 to 11),
 //! each account is replaced in turn by an impostor and the instruction must
 //! refuse it.
 //!
@@ -40,6 +40,7 @@
 mod common;
 
 use common::code::*;
+use common::proof::*;
 use common::token::codes::*;
 use common::token::*;
 use common::*;
@@ -174,11 +175,16 @@ struct Row {
     spec_accounts: usize,
     /// `None` for the SOL instructions; token instructions run once per kind.
     build: fn(Option<MintKind>) -> Baseline,
+    /// Whether the row runs on the build with the devnet test keys, which the
+    /// proof-mode instructions need to succeed.
+    devnet: bool,
 }
 
 /// The mint kinds token rows run with: one per token program.
 const KINDS: [MintKind; 2] = [MintKind::Spl, MintKind::Token2022];
 
+/// The clock of the proof-mode baselines.
+const T_PROOF: i64 = NOW + 10;
 const T_COMMIT: i64 = NOW + 10;
 const T_REVEAL: i64 = REVEAL_OPENS + 10;
 
@@ -568,6 +574,108 @@ fn build_close_submission(_: Option<MintKind>) -> Baseline {
     }
 }
 
+// Proof mode (spec 15.10) ----------------------------------------------------
+
+fn record_slot() -> Slot {
+    Slot::new("winner record", false, true)
+        .owner(
+            Owner::Absent,
+            Expect::Refused("this program: an address in use by something that is not a record"),
+        )
+        .address(Expect::Refused(
+            "this program: the record address is the PDA for (bounty, signer)",
+        ))
+}
+
+fn build_submit_proof_sol(_: Option<MintKind>) -> Baseline {
+    let fx = ProofFx::new(2);
+    let case = with_programs(fx.submit_case(&fx.proof()));
+    Baseline {
+        case,
+        time: T_PROOF,
+        slots: vec![
+            // The solver pays the record's rent through the System Program.
+            wallet_slot("solver", true, true).owner(
+                Owner::System,
+                Expect::Refused("System Program: refuses to debit an account it does not own"),
+            ),
+            bounty_slot(),
+            record_slot(),
+            system_slot(),
+        ],
+    }
+}
+
+fn build_submit_proof_token(kind: Option<MintKind>) -> Baseline {
+    let kind = kind.expect("token row");
+    let fx = ProofTokFx::new(kind, 2);
+    let case = fx.submit_case(&fx.proof(), 2 * TOKEN_PRIZE);
+    Baseline {
+        case,
+        time: T_PROOF,
+        slots: vec![
+            wallet_slot("solver", true, true).owner(
+                Owner::System,
+                Expect::Refused("System Program: refuses to debit an account it does not own"),
+            ),
+            bounty_slot(),
+            record_slot(),
+            Slot::new("mint", false, false)
+                .owner(
+                    Owner::Token,
+                    Expect::Refused(
+                        "this program or the token program: the mint is read for its decimals",
+                    ),
+                )
+                // Spec 15.10: the mint is the bounty's own.
+                .address(is_custom(MINT_MISMATCH)),
+            Slot::new("vault", false, true)
+                .owner(
+                    Owner::Token,
+                    Expect::Refused("this program or the token program: not the vault's owner"),
+                )
+                .address(is_custom(VAULT_MISMATCH)),
+            // The solver signs, so the destination need not be their associated
+            // token account: no wrong-address impostor (spec 15.10).
+            Slot::new("solver token account", false, true)
+                .owner(
+                    Owner::Token,
+                    Expect::Refused("this program or the token program: not a token account"),
+                )
+                .authority(is_custom(DESTINATION_NOT_OWNED))
+                .mint(is_custom(TOKEN_MINT_MISMATCH))
+                .duplicate_of(4, is_custom(DUPLICATE_ACCOUNTS)),
+            token_program_slot(kind, false),
+            system_slot(),
+        ],
+    }
+}
+
+fn build_close_winner_record(_: Option<MintKind>) -> Baseline {
+    let fx = ProofFx::new(2);
+    // The bounty is gone: nothing is at its address.
+    let case = with_programs(fx.close_record_case(&fx.winner(), wallet(0)));
+    Baseline {
+        case,
+        time: T_PROOF,
+        slots: vec![
+            // The rent comes back by direct debit of the record: the solver's
+            // owner is not constrained.
+            wallet_slot("solver", true, true),
+            Slot::new("winner record", false, true)
+                .owner(
+                    Owner::Program,
+                    Expect::Refused("this program: the account must exist and be owned by it"),
+                )
+                .address(Expect::Refused(
+                    "this program: the record address is the PDA for (record.bounty, signer)",
+                )),
+            // The bounty may be absent (15.10); its address is fixed by the record.
+            Slot::new("bounty", false, false).address(is_custom(BOUNTY_MISMATCH)),
+        ],
+    }
+}
+
 fn rows() -> Vec<Row> {
     vec![
         Row {
@@ -575,60 +683,90 @@ fn rows() -> Vec<Row> {
             name: "create_bounty_sol",
             spec_accounts: 3,
             build: build_create_sol,
+            devnet: false,
         },
         Row {
             discriminator: 1,
             name: "create_bounty_token",
             spec_accounts: 8,
             build: build_create_token,
+            devnet: false,
         },
         Row {
             discriminator: 2,
             name: "commit",
             spec_accounts: 4,
             build: build_commit,
+            devnet: false,
         },
         Row {
             discriminator: 3,
             name: "reveal",
             spec_accounts: 3,
             build: build_reveal,
+            devnet: false,
         },
         Row {
             discriminator: 4,
             name: "claim_sol",
             spec_accounts: 3,
             build: build_claim_sol,
+            devnet: false,
         },
         Row {
             discriminator: 5,
             name: "claim_token",
             spec_accounts: 7,
             build: build_claim_token,
+            devnet: false,
         },
         Row {
             discriminator: 6,
             name: "close_bounty_sol",
             spec_accounts: 2,
             build: build_close_bounty_sol,
+            devnet: false,
         },
         Row {
             discriminator: 7,
             name: "close_bounty_token",
             spec_accounts: 6,
             build: build_close_bounty_token,
+            devnet: false,
         },
         Row {
             discriminator: 8,
             name: "close_submission",
             spec_accounts: 3,
             build: build_close_submission,
+            devnet: false,
+        },
+        Row {
+            discriminator: 9,
+            name: "submit_proof_sol",
+            spec_accounts: 4,
+            build: build_submit_proof_sol,
+            devnet: true,
+        },
+        Row {
+            discriminator: 10,
+            name: "submit_proof_token",
+            spec_accounts: 8,
+            build: build_submit_proof_token,
+            devnet: true,
+        },
+        Row {
+            discriminator: 11,
+            name: "close_winner_record",
+            spec_accounts: 3,
+            build: build_close_winner_record,
+            devnet: true,
         },
     ]
 }
 
 fn is_token_row(discriminator: u8) -> bool {
-    matches!(discriminator, 1 | 5 | 7)
+    matches!(discriminator, 1 | 5 | 7 | 10)
 }
 
 // ---------------------------------------------------------------------------
@@ -812,7 +950,11 @@ fn run_row(discriminator: u8) {
     for kind in kinds {
         let base = (row.build)(kind);
         let label = format!("{} {:?}", row.name, kind);
-        let m = mollusk_tokens_at(base.time);
+        let m = if row.devnet {
+            mollusk_tokens_devnet_at(base.time)
+        } else {
+            mollusk_tokens_at(base.time)
+        };
 
         // The baseline must succeed: an impostor against a broken baseline
         // proves nothing.
@@ -899,6 +1041,21 @@ fn impostors_close_submission() {
     run_row(8);
 }
 
+#[test]
+fn impostors_submit_proof_sol() {
+    run_row(9);
+}
+
+#[test]
+fn impostors_submit_proof_token() {
+    run_row(10);
+}
+
+#[test]
+fn impostors_close_winner_record() {
+    run_row(11);
+}
+
 // ---------------------------------------------------------------------------
 // Guards: the table cannot fall behind the program or the spec
 // ---------------------------------------------------------------------------
@@ -971,7 +1128,7 @@ fn every_row_matches_the_spec_account_list() {
 /// per account as "s", "w", "sw" or "").
 #[test]
 fn row_flags_are_the_specs() {
-    let spec: [(u8, &[&str]); 9] = [
+    let spec: [(u8, &[&str]); 12] = [
         (0, &["sw", "w", ""]),
         (1, &["sw", "w", "", "w", "w", "", "", ""]),
         (2, &["sw", "w", "w", ""]),
@@ -981,6 +1138,9 @@ fn row_flags_are_the_specs() {
         (6, &["sw", "w"]),
         (7, &["sw", "w", "", "w", "w", ""]),
         (8, &["sw", "w", ""]),
+        (9, &["sw", "w", "w", ""]),
+        (10, &["sw", "w", "w", "", "w", "w", "", ""]),
+        (11, &["sw", "w", ""]),
     ];
     for (discriminator, flags) in spec {
         let row = rows()

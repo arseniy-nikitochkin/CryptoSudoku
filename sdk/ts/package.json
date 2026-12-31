@@ -7,7 +7,10 @@
   "engines": {
     "node": ">=24"
   },
-  "sideEffects": false,
+  "sideEffects": [
+    "./provers/*/worker.ts",
+    "./provers/gnark/generated/wasm_exec.js"
+  ],
   "exports": {
     ".": {
       "types": "./src/index.ts",
@@ -20,6 +23,18 @@
     "./litesvm": {
       "types": "./src/litesvm.ts",
       "default": "./src/litesvm.ts"
+    },
+    "./provers/arkworks": {
+      "types": "./provers/arkworks/index.ts",
+      "default": "./provers/arkworks/index.ts"
+    },
+    "./provers/gnark": {
+      "types": "./provers/gnark/index.ts",
+      "default": "./provers/gnark/index.ts"
+    },
+    "./provers/shared": {
+      "types": "./provers/shared/index.ts",
+      "default": "./provers/shared/index.ts"
     }
   },
   "scripts": {

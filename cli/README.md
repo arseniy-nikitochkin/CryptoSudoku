@@ -38,13 +38,16 @@ K=~/keys/me.json     # a key file, as `solana-keygen new -o` writes it
 
 sudoku-bounty create --keypair $K --board 1200340021430321 --prize 0.01 --winners 2 \
   --commit-for 30m --reveal-for 48h                       # add --mint ADDRESS for a token prize
+sudoku-bounty create --keypair $K --board 1200340021430321 --prize 0.01 --winners 2 \
+  --scheme 1 --expires-in 2h                              # proof mode
 sudoku-bounty commit BOUNTY --keypair $K --solution solution.txt   # or --solution - from stdin
+sudoku-bounty solve BOUNTY --keypair $K --solution solution.txt    # by the bounty's mode
 sudoku-bounty reveal BOUNTY --keypair $K                  # waits, reveals and claims
 sudoku-bounty claim BOUNTY --keypair $K [--solver ADDRESS]
 sudoku-bounty close BOUNTY --keypair $K
 sudoku-bounty recover-rent BOUNTY --keypair $K
 sudoku-bounty status BOUNTY [--keypair $K | --solver ADDRESS]
-sudoku-bounty list --phase commit [--creator ADDRESS] [--solver ADDRESS]
+sudoku-bounty list --phase commit [--mode commit-reveal|proof] [--creator ADDRESS] [--solver ADDRESS]
 sudoku-bounty prune
 ```
 
@@ -52,6 +55,31 @@ sudoku-bounty prune
 names the commitment (as `status` prints it) to replace. `reveal --no-claim` and `--no-wait` stop
 the claim and the wait. `create` picks the bounty's `id` and prints it to standard error before it
 signs.
+
+## Proof mode
+
+- `create --scheme N --expires-in D` makes a proof-mode bounty, in place of `--commit-for` and
+  `--reveal-for`. `--expires-in` is at least 3630s (an hour and 30 seconds). A scheme the CLI does
+  not know, or one without the board size, is wrong usage (exit 2); whether the program accepts a
+  known one is the program's answer.
+- Scheme 1 is Groth16 over BLS12-381 with arkworks; the CLI proves it, with the proving keys
+  compiled in. Schemes 2 and 3 are the same with gnark and with Circom, which only a browser or the
+  TypeScript SDK proves: `create` says so, and `solve` on such a bounty fails (exit 1). The keys of
+  all three come from a one-party test setup, so whoever ran it could forge proofs and take the prizes: devnet only.
+- `solve` reads the bounty's mode. In proof mode it proves, submits and is paid in one command, and
+  prints `outcome`, `signature`, `prize`, `scheme`, `proving_time`, `proof_size` and
+  `winner_record`. It refuses before proving a bounty that has expired or is full, a wallet that
+  has won it and a wrong solution. When a win of this wallet landed that the command did not land
+  itself, it says so and names no signature. The solution is never stored. In commit-reveal it is
+  `commit`, with the same output and the same stored solution; go on with `reveal`.
+- `commit`, `reveal` and `claim` on a proof-mode bounty fail (exit 1) and point to `solve`.
+- `status` prints `mode: proof`, the scheme and the `expiry` in place of the three deadlines, and
+  the solver's `winner_record`. `list` shows both modes, `--mode` keeps one, `--phase open` the
+  proof-mode bounties that take proofs, and `--solver` finds the bounties on which the address has
+  a submission or a winner record.
+- `recover-rent` closes the wallet's Submission on the bounty or, once the bounty is closed, its
+  winner record; for a record it prints `closed: winner record`. When the address holds one of
+  each, the first run closes the Submission and the next one the record.
 
 ## After exit code 3
 
@@ -67,7 +95,9 @@ when the first one landed.
 ## `e2e` on devnet
 
 `e2e --asset sol|spl-token|token-2022` runs create, two commits at once, two reveals at once, close,
-and the return of the solvers' SOL. It runs only on devnet or on this computer.
+and the return of the solvers' SOL. With `--scheme 1` it runs proof mode instead: create (expiry in
+an hour and 30 seconds), two solves at once, close, the recovery of both winner records' rent, and
+the return of the solvers' SOL. It runs only on devnet or on this computer.
 
 1. Make a key file for the creator, outside the repository:
    `solana-keygen new -o ~/keys/e2e-creator.json`, and note its address
@@ -84,11 +114,13 @@ and the return of the solvers' SOL. It runs only on devnet or on this computer.
 
    `--commit-for` (at least 90s, the default) lengthens the commit window; `--dir DIR` sets the
    parent of the run's new directory (default `~/.sudoku-bounty/e2e`). Reveals stay open one hour.
+   Add `--scheme 1` to each for proof mode.
 
 It prints the run's directory (solver key files, `solution.txt` and the stored solutions, all
 private), the bounty's `id` and address, and each transaction as a `step`, its `signature` and an
 explorer `link`, then `result: passed`. A run takes a few minutes: commits close after the commit
-window, and reveals open a minute later.
+window, and reveals open a minute later. A proof-mode run takes seconds and also prints each
+solver's `proving_time`.
 
 The id and the bounty's address are printed before the create is signed. When a step fails, it
 prints the signatures so far and the `sudoku-bounty` commands that finish the run (real paths and
@@ -96,7 +128,8 @@ addresses, comments and times on lines of their own; an endpoint that came from 
 printed, only named), and a `solana transfer --url ... ALL` for the SOL in each solver wallet. When
 the outcome of the create is unknown, `status` comes first. If someone else's
 commit took a place before a solver's, the run stops after the reveals and says from when the
-claims and the close are open.
+claims and the close are open. In proof mode the commands are `solve`, `close` and `recover-rent`,
+with the expiry until which the bounty takes proofs.
 
 On chain, a SOL run leaves only its transactions: the bounty is closed and the solver wallets are
 emptied. A token run also leaves the test mint, the creator's token account and the solvers' token
@@ -110,3 +143,15 @@ with the priority fees and the cluster's rent):
 | `sol` | 0.000050037 SOL |
 | `spl-token` | 0.002864276 SOL |
 | `token-2022` | 0.002902934 SOL |
+
+With `--scheme 1`, measured on a local validator (`solana-test-validator`) with the devnet build of
+the program:
+
+| Asset | Spent by the creator |
+| --- | --- |
+| `sol` | 0.000050254 SOL |
+| `spl-token` | 0.007639839 SOL |
+| `token-2022` | 0.007744388 SOL |
+
+A token run's figure includes the rent of the test mint and of the creator's and the solvers'
+token accounts, which stay open.

@@ -92,13 +92,13 @@ describe("the STARK compute figure", () => {
   it("is the 9.4 million of spec 15.7, not the 1.1 to 1.3 million of 15.4", () => {
     const f = stark().figures.verifyCompute;
     expect(f.known).toBe(true);
-    if (!f.known) return;
+    expect(f.measured).toBe(false);
+    if (!f.known || f.measured) return;
     expect(f.min).toBe(STARK_TOTAL);
     expect(f.max).toBe(STARK_TOTAL);
     expect(f.unit).toBe("compute-units");
     expect(f.source).toBe("spec 15.7");
     expect(f.approximate).toBe(true);
-    expect(f.measured).toBe(false);
   });
 
   it("names the two examples of 15.4 beside it, as verifiers of other statements", () => {

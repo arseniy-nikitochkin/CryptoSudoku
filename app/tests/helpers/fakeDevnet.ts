@@ -104,7 +104,7 @@ export function makeBounty(o: BountyOptions = {}): BountyView {
       claimed: winners.filter((w) => w.paid).length,
       refunded: false,
       mode: 0,
-      schemes: 0,
+      scheme: 0,
       creator: o.creator ?? CREATOR,
       mint: ZERO_ADDRESS,
       vault: ZERO_ADDRESS,

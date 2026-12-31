@@ -1,0 +1,33 @@
+[package]
+name = "groth16-4x4"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Prototype of milestone M11: a 4x4 sudoku circuit in arkworks (spec 15.3)"
+
+# A workspace of its own, with its own lock file: the arkworks crates cannot
+# move the versions pinned for the program.
+[workspace]
+members = ["onchain", "web"]
+
+[dependencies]
+# Field, curve, constraint system and proof system of the first scheme (spec 15.5).
+ark-bls12-381 = "=0.6.0"
+ark-ff = "=0.6.0"
+ark-groth16 = { version = "=0.6.0", default-features = false }
+ark-r1cs-std = "=0.6.0"
+ark-relations = "=0.6.0"
+ark-serialize = "=0.6.0"
+ark-snark = "=0.6.0"
+ark-std = "=0.6.0"
+
+[features]
+# Threads: on for a native prover, off in the browser.
+parallel = ["ark-groth16/parallel"]
+
+# The browser build: one optimized module.
+[profile.web]
+inherits = "release"
+lto = true
+codegen-units = 1
+panic = "abort"

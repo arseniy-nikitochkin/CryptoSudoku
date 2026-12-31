@@ -1,4 +1,5 @@
 packages:
   - clients/js
   - sdk/ts
+  - sdk/ts-prover-circom
   - app

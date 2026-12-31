@@ -6,7 +6,7 @@
  * The lab's layout is a placeholder: a legacy transaction with one
  * signature, six account keys, two compute-budget instructions and a submit
  * instruction whose data is a discriminator, the scheme id, a length and the
- * proof. Phase 2 has not designed the instruction (spec 15).
+ * proof. It is not the byte layout of the program's submit_proof_* (15.10).
  */
 
 import { MAX_TRANSACTION_SIZE } from "../../../chain/program.ts";
@@ -300,8 +300,10 @@ function deliveryHints(
       id: "total",
       name: "Transaction size",
       text: ctx.live?.txBytes
-        ? "The size of the simulated transaction with the stub's proof. Both are placeholders."
-        : "All the parts added up. The layout is a placeholder, because phase 2 has not designed this instruction yet.",
+        ? ctx.live.stub
+          ? "The size of the simulated transaction with the stub's proof. Both are placeholders."
+          : "The size of the transaction that was sent, with the real proof inside."
+        : "All the parts added up. The layout is a placeholder: it shows the parts, not their exact sizes.",
       links: ["limit"],
     },
     {
@@ -328,7 +330,7 @@ export function inlineDeliveryStage<D>(proofSize: ProofSizeOf): HoodStage<D> {
     side: "delivery",
     title: "Inline delivery",
     summary: () =>
-      "The proof is assumed to fit inside one transaction, the same one that checks it and pays the prize. A transaction holds at most 1,232 bytes, and the bar shows how much of that the proof takes.",
+      "The proof travels inside one transaction, the same one that checks it and pays the prize. A transaction holds at most 1,232 bytes, and the bar shows how much of that the proof takes.",
     describe: (ctx) => deliveryDescribe(ctx, proofSize),
     facts: (ctx) => {
       const { size, limit, proofBytes } = sizes(ctx, proofSize);
@@ -342,12 +344,16 @@ export function inlineDeliveryStage<D>(proofSize: ProofSizeOf): HoodStage<D> {
       ];
     },
     honesty: (ctx) => [
-      {
-        kind: "placeholder",
-        text: ctx.live?.txBytes
-          ? "sizes of the stub's proof and the simulated transaction"
-          : "the transaction's layout, illustrative",
-      },
+      ...(ctx.live?.txBytes && !ctx.live.stub
+        ? []
+        : [
+            {
+              kind: "placeholder" as const,
+              text: ctx.live?.txBytes
+                ? "sizes of the stub's proof and the simulated transaction"
+                : "the transaction's layout, illustrative",
+            },
+          ]),
       { kind: "estimate", source: "spec 15.1", text: "1,232 bytes per transaction" },
     ],
     labMs: 4_400,

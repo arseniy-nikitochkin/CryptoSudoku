@@ -440,8 +440,10 @@ export interface AdapterWorld {
 }
 
 /** A program id check, to find Bounty accounts of the program in LiteSVM. */
-export async function adapterWorld(options: { storage?: TestStorage } = {}): Promise<AdapterWorld> {
-  const base = await createWorld();
+export async function adapterWorld(
+  options: { storage?: TestStorage; build?: "plain" | "devnet" } = {},
+): Promise<AdapterWorld> {
+  const base = await createWorld(options.build ? { build: options.build } : {});
   const net = wrapTransport(base.transport);
   const storage = options.storage ?? new TestStorage();
   const genesis: { hash: string | null } = { hash: DEVNET_GENESIS };
