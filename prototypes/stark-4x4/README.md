@@ -90,7 +90,21 @@ The cost varies with the number of sibling digests. Three things make it cheap:
 - The three fixed byte strings it absorbs are compared with what Plonky3 hashes.
 - 14 checks were removed one at a time. The tests noticed 13. The other one refuses a challenge that lies in the trace's domain, which happens with a chance of about 2^-118.
 
-Not covered: a proof whose only fault is that its columns are not polynomials of low degree. The check that refuses it is reached by damaged proofs, but they also fail elsewhere. Such a proof needs a prover written to cheat.
+### Forgeries
+
+`onchain/tests/forgery.rs` is a prover that cheats. It builds proofs without Plonky3's prover and breaks one rule at a time. Its honest proofs are accepted, so each refusal comes from the lie.
+
+| Lie | Refused by |
+| --- | --- |
+| Cell values invented at the out-of-domain point, with a quotient that fits them: the attack of a solver without a solution. Over a correct grid, a wrong one and columns of noise | Folding |
+| A wrong grid, with a quotient made up to fit it | Folding |
+| A wrong grid, with a quotient of zero | Constraints |
+| A column with 130 or 256 coefficients. 129 are accepted, one more than an honest prover uses | Folding |
+| Openings of the last folding round picked after the queries are known | Merkle paths |
+| A row that was not committed, in each of the six trees | Merkle paths |
+| A witness that does not grind | Grinding |
+
+With the check on folding, constraints, Merkle roots or grinding removed, a forgery made for it is accepted.
 
 ## What follows from it
 
