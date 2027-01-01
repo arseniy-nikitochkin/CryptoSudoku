@@ -45,6 +45,7 @@ import {
   assetKindOf,
   type BountyView,
   type ChainClock,
+  type ProofUploadAccount,
   SOL,
   type SolverStatus,
 } from "../types.ts";
@@ -496,5 +497,9 @@ export class DevnetReads {
   /** Bounties with a Submission of the solver, and those this browser recorded one on, gone ones included. */
   async listSolverStatuses(solver: Address): Promise<readonly SolverStatus[]> {
     return this.solverReads.listSolverStatuses(solver);
+  }
+
+  async listProofUploads(solver: Address): Promise<readonly ProofUploadAccount[]> {
+    return this.solverReads.listProofUploads(solver);
   }
 }

@@ -7,17 +7,17 @@
  * - The stub's loading and witness stages drive the first prover stage; its
  *   proving stage is divided among the other prover stages; its serialising
  *   stage drives the proof's stage.
- * - "For a STARK, the upload and each verification step follow their
- *   transactions": step 1, steps 2 to 7 and step 8, and the final transaction,
- *   each in the order of its transactions.
- * - A step the program refuses fails its stage, and the ones after it are not
- *   reached.
+ * - The upload follows the opening and the writes of the parts. The four groups
+ *   of the verifier's checks are all in the one transaction that also pays: they
+ *   play from the moment it is sent, and the last holds until its answer.
+ * - A transaction the verifier refuses fails one group's stage, and the ones
+ *   after it are not reached.
  * - A result that names a check made before the verifier marks the verifier's
  *   stages as not reached.
  */
 
 import { beforeAll, describe, expect, it } from "vitest";
-import { LIVE_VERDICT_MS, liveFrames } from "../../src/features/hood/live.ts";
+import { LIVE_VERDICT_MS, LIVE_VERIFIER_PACE, liveFrames } from "../../src/features/hood/live.ts";
 import { starkTrack } from "../../src/features/hood/stark/track.ts";
 import {
   lastProveOp,
@@ -28,13 +28,15 @@ import {
   withProgress,
 } from "./helpers.tsx";
 import {
+  CHUNKS,
   chunkAt,
   indexOf,
   starkRun,
+  submitSent,
   throughChunks,
   txBuilt,
-  verifyStep,
-  withFailedStep,
+  VERIFIER_STAGES,
+  withFailedSubmit,
 } from "./stark-helpers.tsx";
 
 const ids = starkTrack.stages.map((s) => s.id);
@@ -48,19 +50,21 @@ const PROVER_REST = [
   "grinding",
   "queries",
 ];
-const VERIFIER = ["verify-transcript", "verify-queries", "verify-final"];
-const CHUNKS = 25; // the stub's 24,000 bytes in chunks of 960
-const STEPS = 8;
+const VERIFIER = [...VERIFIER_STAGES];
+/** How long each group of checks plays, from the moment the transaction that checks is sent. */
+const PLAY = VERIFIER.map(
+  (id) => (starkTrack.stages.find((s) => s.id === id)?.labMs ?? 0) * LIVE_VERIFIER_PACE,
+);
+const START = PLAY.map((_, k) => PLAY.slice(0, k).reduce((a, b) => a + b, 0));
+const TOTAL = PLAY.reduce((a, b) => a + b, 0);
 
 let good: ProofRun;
 let wrong: ProofRun;
 let expired: ProofRun;
-let big: ProofRun;
 beforeAll(async () => {
   good = await starkRun();
   wrong = await starkRun({ wrong: true });
   expired = await starkRun({ expire: true });
-  big = await starkRun({ boxSide: 3 });
 }, 90_000);
 
 /** The frames of a run cut to `events`, `after` ms after its last event. */
@@ -86,20 +90,26 @@ const isInOrder = (list: readonly (string | undefined)[]): boolean => {
 };
 
 describe("the run is one the engine can follow", () => {
-  it("is a real chunked run: 25 chunks of the stub's proof, 8 verification steps, then the final transaction", () => {
+  it("is a real chunked run: 49 parts of the stub's 47,092 bytes, 51 transactions, and one transaction that checks the proof", () => {
     expect(good.error).toBeNull();
     expect(good.scheme.system).toBe("stark");
     expect(starkTrack.delivery).toBe("chunked");
     const chunks = good.events.filter((e) => e.type === "chunk" && e.stage === "confirmed");
     expect(chunks).toHaveLength(CHUNKS);
-    const steps = good.events.filter((e) => e.type === "verify.step" && e.stage === "confirmed");
-    expect(steps).toHaveLength(STEPS);
-    expect(
-      good.events.some((e) => e.type === "tx.built" && e.label === "submit-buffered-proof"),
-    ).toBe(true);
+    // The events of this run alone, not those of the bounty's creation before it.
+    const built = good.events
+      .slice(good.start)
+      .filter((e) => e.type === "tx.built")
+      .map((e) => e.label);
+    expect(built.filter((l) => l === "open-proof-upload")).toHaveLength(1);
+    expect(built.filter((l) => l === "write-proof-upload")).toHaveLength(CHUNKS);
+    expect(built.filter((l) => l === "submit-proof")).toHaveLength(1);
+    expect(built).toHaveLength(51);
+    // No event says anything of steps of a verification: it is one transaction.
+    expect(good.events.some((e) => (e.type as string) === "verify.step")).toBe(false);
   });
 
-  it("the track has 17 stages, and the chunked mapping sends steps 1, 2 to 7 and 8 to their three stages", () => {
+  it("the track has 17 stages: the upload, then the four groups of the verifier's checks, then the verdict; the upload is the chunked stage", () => {
     expect(ids).toEqual([
       "statement",
       "trace",
@@ -114,25 +124,12 @@ describe("the run is one the engine can follow", () => {
       "proof",
       "upload",
       "verify-transcript",
-      "verify-queries",
-      "verify-final",
-      "final-transaction",
+      "verify-grinding",
+      "verify-folds",
+      "verify-paths",
       "verdict",
     ]);
-    const map = starkTrack.chunked;
-    expect(map?.upload).toBe("upload");
-    expect(map?.finish).toBe("final-transaction");
-    const where = Array.from({ length: STEPS }, (_, i) => map?.verifyStage(i, STEPS));
-    expect(where).toEqual([
-      "verify-transcript",
-      "verify-queries",
-      "verify-queries",
-      "verify-queries",
-      "verify-queries",
-      "verify-queries",
-      "verify-queries",
-      "verify-final",
-    ]);
+    expect(starkTrack.chunked).toEqual({ upload: "upload" });
   });
 });
 
@@ -213,21 +210,19 @@ describe("the prover's stages follow the stub's stages", () => {
   });
 });
 
-describe("the upload follows the chunk transactions", () => {
-  it("opening the buffer starts the upload; the verification steps have not begun", () => {
-    const r = at(good, upTo(good, txBuilt("open-proof-buffer")));
+describe("the upload follows the opening and the writes of the parts", () => {
+  it("opening the upload starts the stage; the checks have not begun", () => {
+    const r = at(good, upTo(good, txBuilt("open-proof-upload")));
     expect(status(r, "proof")).toBe("done");
     expect(status(r, "upload")).toBe("active");
-    expect(statuses(r, [...VERIFIER, "final-transaction", "verdict"])).toEqual(
-      Array(5).fill("upcoming"),
-    );
+    expect(statuses(r, [...VERIFIER, "verdict"])).toEqual(Array(5).fill("upcoming"));
   });
 
-  it("each confirmed chunk takes it further; it is done when the 25th is confirmed, not before", () => {
+  it("each confirmed part takes it further; it is done when the last is confirmed, not before", () => {
     const seen: number[] = [];
-    for (const n of [1, 5, 13, 24]) {
+    for (const n of [1, 5, 25, CHUNKS - 1]) {
       const r = at(good, throughChunks(good, n));
-      expect(status(r, "upload"), `${n} chunks confirmed`).toBe("active");
+      expect(status(r, "upload"), `${n} parts confirmed`).toBe("active");
       expect(r.facts.chunks).toEqual({ confirmed: n, total: CHUNKS });
       seen.push(progress(r, "upload"));
       expect(status(r, "verify-transcript")).toBe("upcoming");
@@ -239,8 +234,8 @@ describe("the upload follows the chunk transactions", () => {
     expect(all.facts.chunks).toEqual({ confirmed: CHUNKS, total: CHUNKS });
   });
 
-  it("a chunk that fails fails the upload, and the verification is not reached", () => {
-    // The shape of a refused chunk: the chunk event "failed", then the operation failed.
+  it("a part that fails fails the upload, and the checks are not reached", () => {
+    // The shape of a refused part: the chunk event "failed", then the operation failed.
     const events = [...upTo(good, chunkAt(3, "sending"))];
     const last = events[events.length - 1];
     if (!last) throw new Error("no events");
@@ -257,102 +252,65 @@ describe("the upload follows the chunk transactions", () => {
     };
     const r = at(good, [...events, failed, done] as unknown as ReturnType<typeof through>, 60_000);
     expect(status(r, "upload")).toBe("failed");
-    expect(statuses(r, [...VERIFIER, "final-transaction"])).toEqual(Array(4).fill("not-reached"));
+    expect(statuses(r, VERIFIER)).toEqual(Array(4).fill("not-reached"));
     expect(status(r, "verdict")).toBe("failed");
   });
 });
 
-describe("each verification step follows its transaction", () => {
-  const owner = (k: number) => starkTrack.chunked?.verifyStage(k, STEPS) as string;
-
-  it("step k is drawn from the moment its transaction is sent: earlier steps done, later stages not begun", () => {
-    for (let k = 0; k < STEPS; k++) {
-      const r = at(good, upTo(good, verifyStep(k, "sending")));
-      expect(status(r, owner(k)), `step ${k + 1} sending`).toBe("active");
-      expect(status(r, "upload")).toBe("done");
-      expect(status(r, "final-transaction")).toBe("upcoming");
-      expect(status(r, "verdict")).toBe("upcoming");
-      // Stages of steps still to come have not begun.
-      for (const id of VERIFIER) {
-        const before = ids.indexOf(id) < ids.indexOf(owner(k));
-        const after = ids.indexOf(id) > ids.indexOf(owner(k));
-        if (before) expect(status(r, id), `${id} at step ${k + 1}`).toBe("done");
-        if (after) expect(status(r, id), `${id} at step ${k + 1}`).toBe("upcoming");
-      }
-    }
+describe("the four groups of checks follow the one transaction that checks the proof", () => {
+  it("before that transaction is sent, no group has begun; the upload is done", () => {
+    const r = at(good, upTo(good, txBuilt("submit-proof")));
+    expect(status(r, "upload")).toBe("done");
+    expect(statuses(r, [...VERIFIER, "verdict"])).toEqual(Array(5).fill("upcoming"));
   });
 
-  it("step 1 is done when its transaction is confirmed, and not when it is only sent or passed", () => {
-    expect(status(at(good, upTo(good, verifyStep(0, "sending"))), "verify-transcript")).toBe(
-      "active",
-    );
-    expect(status(at(good, upTo(good, verifyStep(0, "passed"))), "verify-transcript")).toBe(
-      "active",
-    );
-    const done = at(good, upTo(good, verifyStep(0, "confirmed")));
-    expect(status(done, "verify-transcript")).toBe("done");
-    expect(status(done, "verify-queries")).toBe("upcoming");
-  });
-
-  it("steps 2 to 7 are one stage: it goes further with each of the six, and is done when the sixth is confirmed", () => {
-    const seen: number[] = [];
-    for (let k = 1; k <= 6; k++) {
-      const r = at(good, upTo(good, verifyStep(k, "confirmed")));
-      seen.push(progress(r, "verify-queries"));
-      expect(status(r, "verify-queries"), `step ${k + 1} confirmed`).toBe(
-        k === 6 ? "done" : "active",
+  it("from its being sent they play in order, each when the one before it is done, at the pace of the stages", () => {
+    const sent = upTo(good, submitSent(good));
+    VERIFIER.forEach((id, k) => {
+      const r = at(good, sent, (START[k] ?? 0) + (PLAY[k] ?? 0) / 2);
+      expect(statuses(r, VERIFIER), `in the middle of group ${k + 1}`).toEqual(
+        VERIFIER.map((_, j) => (j < k ? "done" : j === k ? "active" : "upcoming")),
       );
-      expect(status(r, "verify-transcript")).toBe("done");
-      expect(status(r, "verify-final")).toBe("upcoming");
-    }
-    for (let i = 1; i < seen.length - 1; i++)
-      expect(seen[i] as number, `after step ${i + 2}`).toBeGreaterThan(seen[i - 1] as number);
+      expect(status(r, "upload")).toBe("done");
+      expect(status(r, "verdict")).toBe("upcoming");
+      expect(progress(r, id)).toBeGreaterThan(0.3);
+      expect(progress(r, id)).toBeLessThan(0.7);
+    });
   });
 
-  it("step 8 is the stage after: done when it is confirmed; the final transaction has not begun", () => {
-    const r = at(good, upTo(good, verifyStep(7, "confirmed")));
-    expect(status(r, "verify-queries")).toBe("done");
-    expect(status(r, "verify-final")).toBe("done");
-    expect(status(r, "final-transaction")).toBe("upcoming");
+  it("the last group holds, active, until the answer of the transaction is in: the verdict waits for it", () => {
+    const sent = upTo(good, submitSent(good));
+    const r = at(good, sent, TOTAL + 60_000);
+    expect(statuses(r, VERIFIER)).toEqual(["done", "done", "done", "active"]);
     expect(status(r, "verdict")).toBe("upcoming");
+    expect(r.ended).toBe(false);
   });
 
-  it("the final transaction follows its own: active when built, done when it has landed", () => {
-    const built = at(good, upTo(good, txBuilt("submit-buffered-proof")));
-    expect(status(built, "verify-final")).toBe("done");
-    expect(status(built, "final-transaction")).toBe("active");
-    expect(status(built, "verdict")).toBe("upcoming");
+  it("the whole transaction is one: it is the same transaction for each of the four groups", () => {
     const op = lastProveOp(good.events);
-    const finish = Object.values(op.txs).find((t) => t.label === "submit-buffered-proof");
-    expect(finish?.status).toBe("succeeded");
+    const submits = Object.values(op.txs).filter((t) => t.label === "submit-proof");
+    expect(submits).toHaveLength(1);
+    expect(submits[0]?.status).toBe("succeeded");
     const r = liveFrames(starkTrack, op, good.scheme, op.lastAt + LIVE_VERDICT_MS * 3);
-    expect(status(r, "final-transaction")).toBe("done");
+    expect(r.facts.txBytes).toBe(submits[0]?.sizeBytes);
   });
 
   it("the verdict comes once the run has ended: accepted, with every stage done", () => {
     const op = lastProveOp(good.events);
     const early = liveFrames(starkTrack, op, good.scheme, op.lastAt);
     expect(status(early, "verdict")).not.toBe("done");
-    const r = liveFrames(starkTrack, op, good.scheme, op.lastAt + LIVE_VERDICT_MS * 3);
+    const r = liveFrames(starkTrack, op, good.scheme, op.lastAt + TOTAL + LIVE_VERDICT_MS * 3);
     expect(r.frames.map((f) => f.status)).toEqual(Array(ids.length).fill("done"));
     expect(r.ended).toBe(true);
     expect(r.outcome.failure).toBeNull();
     expect(r.facts.result).toMatch(/^Accepted/);
-    expect(r.facts.verifySteps).toEqual({ confirmed: STEPS, total: STEPS });
+    expect(r.facts.chunks).toEqual({ confirmed: CHUNKS, total: CHUNKS });
     expect(r.variation).toBe("valid");
   });
 
   it("at every point of the run no stage is ahead of the transactions: the order of the events decides the order of the stages", () => {
-    const first = good.start;
-    const order = [
-      "upload",
-      "verify-transcript",
-      "verify-queries",
-      "verify-final",
-      "final-transaction",
-      "verdict",
-    ];
-    for (let i = first; i < good.events.length; i += 1) {
+    const order = ["upload", ...VERIFIER, "verdict"];
+    for (let i = good.start; i < good.events.length; i += 1) {
       const events = good.events.slice(0, i + 1);
       const op = lastProveOp(events);
       const r = liveFrames(starkTrack, op, good.scheme, op.lastAt);
@@ -367,78 +325,70 @@ describe("each verification step follows its transaction", () => {
       }
       if (begun("upload")) expect(done("proof"), `upload at event ${i}`).toBe(true);
       if (begun("proof")) expect(done("queries"), `proof at event ${i}`).toBe(true);
-      // And only after its own transactions: done means confirmed.
+      // And only after its own transactions: done means every part confirmed.
       if (done("upload"))
         expect(
           events.filter((e) => e.type === "chunk" && e.stage === "confirmed"),
           `upload done at event ${i}`,
         ).toHaveLength(CHUNKS);
-      if (begun("verify-transcript")) expect(seen(verifyStep(0, "sending"))).toBe(true);
-      if (done("verify-transcript")) expect(seen(verifyStep(0, "confirmed"))).toBe(true);
-      if (begun("verify-queries")) expect(seen(verifyStep(1, "sending"))).toBe(true);
-      if (done("verify-queries")) expect(seen(verifyStep(6, "confirmed"))).toBe(true);
-      if (begun("verify-final")) expect(seen(verifyStep(7, "sending"))).toBe(true);
-      if (done("verify-final")) expect(seen(verifyStep(7, "confirmed"))).toBe(true);
-      if (begun("final-transaction")) expect(seen(txBuilt("submit-buffered-proof"))).toBe(true);
+      // The checks are drawn only once the transaction that checks is sent.
+      if (begun("verify-transcript")) expect(seen(submitSent(good))).toBe(true);
     }
   }, 60_000);
 });
 
-describe("a verification step the program refuses fails its stage", () => {
-  const cases: Array<[number, string]> = [
-    [0, "verify-transcript"],
-    [1, "verify-queries"],
-    [3, "verify-queries"],
-    [6, "verify-queries"],
-    [7, "verify-final"],
-  ];
+describe("a proof the verifier refuses", () => {
+  let failed: ReturnType<typeof withFailedSubmit>;
+  let op: ReturnType<typeof lastProveOp>;
+  beforeAll(() => {
+    failed = withFailedSubmit(good);
+    op = lastProveOp(failed);
+  });
 
-  it.each(cases)("step %i fails %s, and every stage after it is not reached", (k, stage) => {
-    const events = withFailedStep(good, k);
-    const op = lastProveOp(events);
+  it("fails one group's stage; the groups before it are done, the ones after it are not reached; the verdict fails", () => {
     expect(op.status).toBe("failed");
-    const r = liveFrames(starkTrack, op, good.scheme, op.lastAt + 60_000);
-    expect(status(r, stage)).toBe("failed");
-    const failedAt = ids.indexOf(stage);
-    ids.forEach((id, i) => {
-      if (id === "verdict" || id === stage) return;
-      if (i < failedAt) expect(status(r, id), id).toBe("done");
-      else expect(status(r, id), id).toBe("not-reached");
+    const r = liveFrames(starkTrack, op, good.scheme, op.lastAt + TOTAL + 60_000);
+    const list = statuses(r, VERIFIER);
+    expect(list.filter((x) => x === "failed")).toHaveLength(1);
+    const at1 = list.indexOf("failed");
+    list.forEach((x, k) => {
+      if (k < at1) expect(x, VERIFIER[k]).toBe("done");
+      if (k > at1) expect(x, VERIFIER[k]).toBe("not-reached");
     });
+    expect(status(r, "upload")).toBe("done");
     expect(status(r, "verdict")).toBe("failed");
-    expect(status(r, "final-transaction")).toBe("not-reached");
-    expect(r.outcome.failedStage).toBe(stage);
+    expect(r.outcome.failedStage).toBe(VERIFIER[at1]);
     expect(r.outcome.failure).not.toBeNull();
+    expect(r.variation).toBe("copied-proof");
     expect(r.ended).toBe(true);
   });
 
-  it("a step still in flight fails nothing: the stage is active until the program's answer is in", () => {
-    const events = withFailedStep(good, 3);
-    // Cut before the check and the failure: the step's transaction is sent, no answer yet.
-    const sent = events.findIndex(
-      (e) => e.type === "check" && e.checkId === "verify-step" && e.status === "fail",
-    );
-    const op = lastProveOp(events.slice(0, sent));
-    const r = liveFrames(starkTrack, op, good.scheme, op.lastAt);
-    expect(status(r, "verify-queries")).toBe("active");
+  it("a transaction still in flight fails nothing: the groups play and the verdict waits", () => {
+    const sent = failed.findIndex((e) => e.type === "check" && e.checkId === "verify");
+    const open = lastProveOp(failed.slice(0, sent));
+    const r = liveFrames(starkTrack, open, good.scheme, open.lastAt + 1);
+    expect(statuses(r, VERIFIER)).not.toContain("failed");
     expect(status(r, "verdict")).toBe("upcoming");
   });
 });
 
 describe("a refusal by a check before the verifier", () => {
-  it("an expired bounty: the buffer is refused, no step is reached, the final transaction is not reached, the verdict fails", () => {
+  it("an expired bounty: nothing is checked, the groups are not reached, the verdict fails", () => {
     expect(expired.error).not.toBeNull();
     const op = lastProveOp(expired.events);
     const r = liveFrames(starkTrack, op, expired.scheme, op.lastAt + 60_000);
     expect(statuses(r, ["statement", "trace", ...PROVER_REST, "proof"])).toEqual(
       Array(11).fill("done"),
     );
-    expect(status(r, "upload")).not.toBe("done");
-    expect(statuses(r, [...VERIFIER, "final-transaction"])).toEqual(Array(4).fill("not-reached"));
+    // Opening and writing an upload check no expiry: the transaction that checks the proof is the
+    // one refused, by a check that comes before the verifier's, so no group is reached.
+    const submit = Object.values(op.txs).find((t) => t.label === "submit-proof");
+    expect(submit?.status).toBe("failed");
+    expect(status(r, "upload")).toBe("done");
+    expect(statuses(r, VERIFIER)).toEqual(Array(4).fill("not-reached"));
     expect(status(r, "verdict")).toBe("failed");
     expect(r.outcome.failure).not.toBeNull();
     expect(r.ended).toBe(true);
-    expect(r.facts.verifySteps?.confirmed ?? 0).toBe(0);
   });
 });
 
@@ -464,23 +414,22 @@ describe("a wrong solution", () => {
 });
 
 describe("a board of another size", () => {
-  it("a 9x9 run follows its transactions the same way: the same 17 stages, 25 chunks and 8 steps, all done at the end", () => {
-    expect(big.board.boxSide).toBe(3);
-    const op = lastProveOp(big.events);
-    const r = liveFrames(starkTrack, op, big.scheme, op.lastAt + LIVE_VERDICT_MS * 3);
-    expect(r.frames.map((f) => f.status)).toEqual(Array(ids.length).fill("done"));
-    expect(r.facts.chunks).toEqual({ confirmed: CHUNKS, total: CHUNKS });
-    expect(r.facts.verifySteps).toEqual({ confirmed: STEPS, total: STEPS });
+  it("a STARK bounty on a 9x9 board is refused by the program's scheme table: the scheme is for 4x4 only (spec 15.17)", async () => {
+    await expect(starkRun({ boxSide: 3 })).rejects.toMatchObject({
+      detail: { kind: "precheck", error: "UnsupportedScheme" },
+    });
   });
 
-  it("the track computes nothing for it: prepare gives no toy run for a live board, so no 4x4 value can be drawn for a 9x9", async () => {
+  it("the track computes nothing for a live board: prepare gives no toy run, so no 4x4 value can be drawn for another size", async () => {
     const { SAMPLE_GIVENS, SAMPLE_SOLUTION, SAMPLE_WALLET_A } = await import(
       "../../src/features/hood/sample.ts"
     );
+    const { puzzle } = await import("../helpers/sim.ts");
+    const p = puzzle(3, 9);
     const none = await starkTrack.prepare({
       boxSide: 3,
-      givens: big.board.givens,
-      solution: big.board.solution,
+      givens: p.givens,
+      solution: p.solution,
       prover: SAMPLE_WALLET_A,
       sender: SAMPLE_WALLET_A,
       variation: "valid",

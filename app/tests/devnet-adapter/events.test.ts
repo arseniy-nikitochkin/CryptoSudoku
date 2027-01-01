@@ -36,6 +36,7 @@ import {
   TransactionFailedError,
   UnsupportedMintError,
   UnsupportedSchemeError,
+  UploadInUseError,
   WalletChangedBlockhashError,
   WalletChangedTransactionError,
   WalletRequiredError,
@@ -464,6 +465,8 @@ describe("every kind of SDK error maps to a kind of the contract", () => {
     "unsupported-scheme": [new UnsupportedSchemeError(9, 2, "unknown"), "precheck"],
     "prover-required": [new ProverRequiredError(1, 2), "client-check"],
     prover: [new ProverError(1, 2, "x"), "client-check"],
+    // An uploaded proof (spec 7.5): a solve of this client is using the upload.
+    "upload-in-use": [new UploadInUseError(B, A), "client-check"],
   };
 
   for (const [kind, [error, expected]] of Object.entries(table) as [

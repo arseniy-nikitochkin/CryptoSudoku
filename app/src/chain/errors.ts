@@ -18,7 +18,19 @@ import {
 } from "./program.ts";
 
 /** Why an action failed. */
-export type ChainErrorDetail =
+export type ChainErrorDetail = ChainErrorKind & {
+  /**
+   * For a proof that is uploaded (spec 7.5): what a run without a win left of the upload.
+   * "closed": its account was closed again and the deposit came back. "left": the account may
+   * still hold the deposit.
+   */
+  readonly upload?: "left" | "closed";
+  /** With `upload`: the transaction that submits the proof was sent, or may have been. */
+  readonly submitSent?: boolean;
+};
+
+/** What went wrong, by kind. */
+export type ChainErrorKind =
   /**
    * The program (or a program it called) rejected an instruction. `landed` is
    * false when the RPC's preflight simulation rejected it, so no fee was paid.
@@ -144,8 +156,7 @@ export type ChainErrorDetail =
   | { readonly kind: "unavailable"; readonly reason: "server" | "crypto" }
   /**
    * The bounty's `mode` is one this client does not know, so it neither shows
-   * nor acts on it (spec 7.2 "Mode-aware"; REVIEW 8). Phase 1 knows mode 0,
-   * and the simulation's preview also mode 1.
+   * nor acts on it (spec 7.2 "Mode-aware"; REVIEW 8). It knows modes 0 and 1.
    */
   | { readonly kind: "unsupported-mode"; readonly bounty: Address; readonly mode: number }
   /**
@@ -256,7 +267,6 @@ function describe(detail: ChainErrorDetail): string {
 /** The error every gateway action rejects with. */
 export class ChainError extends Error {
   readonly detail: ChainErrorDetail;
-
   constructor(detail: ChainErrorDetail) {
     super(describe(detail));
     this.name = "ChainError";

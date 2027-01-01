@@ -49,15 +49,6 @@ export function PhaseBadge({ phase, proof = false }: { phase: BountyPhase; proof
   );
 }
 
-/** The "Preview" mark of a bounty whose scheme is not built: only the simulation has it (spec 8). */
-export function PreviewMark({ view }: { view: Pick<BountyView, "preview"> }) {
-  return view.preview ? (
-    <Badge appearance="outline" data-preview="">
-      Preview
-    </Badge>
-  ) : null;
-}
-
 /** The deadline that matters while a bounty takes submissions: commit deadline, or a proof bounty's expiry. */
 export function submissionDeadline(view: BountyView): number {
   const s = view.status.schedule;

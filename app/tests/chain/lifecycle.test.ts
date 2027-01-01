@@ -564,9 +564,11 @@ describe("listing and modes", () => {
     mutable.mode = 0;
     const proofListing = await sim.gw.listBounties({ mode: 1 });
     expect(proofListing.length).toBeGreaterThan(0);
-    // A bounty is a preview only when its scheme is not built, one of the simulation's own ids (spec 8).
-    for (const v of proofListing)
-      expect(v.preview, `scheme ${v.account.scheme}`).toBe(v.account.scheme >= 65_002);
+    // Every scheme of the table is built: no listed bounty is a preview, and none has a scheme above 5.
+    for (const v of proofListing) {
+      expect("preview" in v, `scheme ${v.account.scheme}`).toBe(false);
+      expect(v.account.scheme, "a scheme of the table").toBeLessThanOrEqual(5);
+    }
     expect(proofListing.some((v) => v.account.scheme >= 1 && v.account.scheme <= 3)).toBe(true);
   });
   it("leaves a bounty of an unknown mode out of the solver's list of submissions (7.2)", async () => {

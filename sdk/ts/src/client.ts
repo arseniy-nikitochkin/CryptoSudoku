@@ -28,6 +28,7 @@ import {
   type CommitResult,
   type CreateBountyResult,
   claim,
+  claimUpload,
   closeBounty,
   commit,
   createBounty,
@@ -382,6 +383,9 @@ function buildInstructionApi(root: SdkContext): SudokuBountyInstructions {
       const ctx = fresh();
       const { identity } = ctx.signers();
       const target = await recoverChecks(ctx, input.bounty, identity.address);
+      // As the action: not while a `solve` of this client writes the upload. One that starts after
+      // this returns is not seen.
+      if (target.kind === "proof-upload") claimUpload(ctx, input.bounty, identity.address)();
       return { ...buildRecover(ctx, identity, target), closes: target.kind };
     },
     async solve(input, options) {

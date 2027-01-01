@@ -84,6 +84,7 @@ const SENTENCES: Partial<Record<ErrorName, string>> = {
   InvalidProof: "The program checked the proof, and it did not pass.",
   InvalidProofLength: "The proof does not have the length the program reads.",
   InvalidProofPoint: "Part of the proof is not a valid point, so the program could not check it.",
+  UploadOutOfBounds: "A part of the proof would not fit in its upload.",
   InvalidVerifyingKey: "The program's key for this scheme is damaged, so it cannot check proofs.",
 };
 
@@ -113,6 +114,11 @@ const INSTRUCTIONS: Record<string, string> = {
   close_bounty_token: "closing the bounty",
   close_submission: "closing the submission",
   submit_proof_sol: "the proof submission",
+  submit_uploaded_proof_sol: "the proof submission",
+  submit_uploaded_proof_token: "the proof submission",
+  resize_proof_upload: "opening the proof upload",
+  write_proof_upload: "writing a part of the proof",
+  close_proof_upload: "closing the proof upload",
   submit_proof_token: "the proof submission",
   close_winner_record: "closing the winner record",
 };
@@ -135,12 +141,36 @@ export function isProverNotLoaded(error: unknown): boolean {
   );
 }
 
+/** What is left of a proof whose upload had begun when the run ended (spec 7.5). */
+const UPLOAD_LEFT: Record<"left" | "closed", string> = {
+  closed: "What had been uploaded was closed again, and its deposit came back.",
+  left: "What had been uploaded may still hold its deposit. If you have not won, close it on the “My submissions” page to get the deposit back. While the bounty is open you can also press Prove and submit again, which goes on with it.",
+};
+
+/** A sentence that says nothing was sent or changed: false once parts of a proof were. */
+const NOTHING_SENT =
+  / ?(Nothing was sent(, so no fee was paid| now)?\.|Nothing changed( on-chain)?[^.]*\.)( Try again\.)?/g;
+
+/** {@link describeAny}, and for a proof that is uploaded what the run left behind. */
+export function describeError(
+  error: unknown,
+  options: { readonly memoryOnly?: boolean; readonly reading?: boolean } = {},
+): PlainError {
+  const plain = describeAny(error, options);
+  const upload = error instanceof ChainError ? error.detail.upload : undefined;
+  if (upload === undefined) return plain;
+  const reason = plain.summary.replace(NOTHING_SENT, "").trim();
+  const submitted =
+    error instanceof ChainError && error.detail.submitSent ? "" : " The proof was not submitted.";
+  return { ...plain, quiet: false, summary: `${reason}${submitted} ${UPLOAD_LEFT[upload]}` };
+}
+
 /**
  * Says a failed action in plain words. Every `ChainError` detail has a sentence. With `reading`
  * the error is of a screen's own read, which is repeated by itself: whether something was sent
  * is not its business (spec 8 "Refreshing").
  */
-export function describeError(
+function describeAny(
   error: unknown,
   options: { readonly memoryOnly?: boolean; readonly reading?: boolean } = {},
 ): PlainError {
@@ -370,6 +400,30 @@ export function describeError(
         return {
           summary:
             "This app has no prover for this bounty's scheme and board size, so it cannot be solved here. Nothing was sent.",
+          name: d.check,
+          quiet: false,
+        };
+      }
+      if (d.check === "upload-in-use") {
+        return {
+          summary:
+            "A proof for this bounty is being uploaded from this page. Wait until that run has ended, then try again.",
+          name: d.check,
+          quiet: false,
+        };
+      }
+      if (d.check === "state:upload-changed") {
+        return {
+          summary:
+            "The proof upload was closed or changed by something else, for example this account in another tab. Nothing was paid. Close the other run, then try again.",
+          name: d.check,
+          quiet: false,
+        };
+      }
+      if (d.check === "state:upload-incomplete") {
+        return {
+          summary:
+            "A part of the proof could not be written, even after three tries. Nothing was paid. Try again in a moment.",
           name: d.check,
           quiet: false,
         };

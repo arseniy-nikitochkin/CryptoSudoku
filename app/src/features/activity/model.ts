@@ -2,7 +2,7 @@
  * The activity model: a pure fold of `ChainEvent`s (chain/events.ts) into
  * operations, their transactions, each transaction's stages, checks, money
  * movements and account changes, and the proof pipeline of the proof-mode
- * preview (spec 8 "Showing what happens on-chain").
+ * page (spec 8 "Showing what happens on-chain").
  *
  * - No DOM, no timers, no clock reads: the state is a function of the events.
  * - Immutable with structural sharing: an event replaces only the objects on
@@ -105,7 +105,6 @@ export interface InstructionView {
   readonly name: InstructionName | ExternalInstructionName;
   readonly dataBytes: number;
   readonly accounts: number;
-  readonly provisional: boolean;
 }
 
 /** Money that moved, as reported (spec 5.3 effects). */
@@ -126,7 +125,6 @@ export interface AccountChangeView {
   readonly account: AccountChanged["account"];
   readonly change: AccountChanged["change"];
   readonly fields: readonly string[];
-  readonly provisional: boolean;
 }
 
 /** How a transaction ended. */
@@ -176,10 +174,8 @@ export interface TxView {
   readonly failure: TxFailureView | null;
   readonly balances: readonly BalanceView[];
   readonly accountChanges: readonly AccountChangeView[];
-  /** The proof chunk this transaction writes (provisional, spec 8). */
+  /** The part of an uploaded proof that this transaction writes (spec 7.5). */
   readonly chunkIndex: number | null;
-  /** The verification step this transaction runs (provisional, spec 8). */
-  readonly verifyIndex: number | null;
   /** Some of its first events are no longer in the history. */
   readonly partial: boolean;
 }
@@ -204,21 +200,13 @@ export interface StepView {
   } | null;
 }
 
-/** One chunk of a chunked proof (provisional, spec 8, 15.2). */
+/** One part of a proof that is uploaded (spec 7.5, 15.10). */
 export interface ChunkView {
   readonly index: number;
   readonly stage: "queued" | "sending" | "written" | "confirmed" | "failed";
   readonly txId: string | null;
   readonly offset: number;
   readonly bytes: number;
-}
-
-/** One verification transaction of a chunked proof (provisional, spec 8, 15.4). */
-export interface VerifyStepView {
-  readonly index: number;
-  readonly stage: "sending" | "passed" | "confirmed" | "failed";
-  readonly txId: string | null;
-  readonly computeUnits: number;
 }
 
 /** Counts of chunks by stage. */
@@ -242,13 +230,13 @@ export interface ProofView {
     /** How long proving took, in milliseconds, when the prover reported it. */
     readonly provingMs: number | null;
   } | null;
-  readonly buffer: Address | null;
+  readonly upload: Address | null;
   readonly chunkTotal: number;
-  /** By index; holes are filled with queued chunks once the total is known. */
+  /** By index; holes are filled with queued parts once the total is known. */
   readonly chunks: readonly ChunkView[];
   readonly chunkCounts: ChunkCounts;
-  readonly verifyTotal: number;
-  readonly verifySteps: readonly VerifyStepView[];
+  /** Parts that were on the chain before this run wrote any; null until the chain was read. */
+  readonly chunksHeld: number | null;
 }
 
 // ---------------------------------------------------------------- operations
@@ -415,7 +403,6 @@ function newTx(id: string, operationId: string, event: ChainEvent): TxView {
     balances: [],
     accountChanges: [],
     chunkIndex: null,
-    verifyIndex: null,
     partial: true,
   };
 }
@@ -424,12 +411,11 @@ function newProof(scheme: number | null): ProofView {
   return {
     scheme,
     generated: null,
-    buffer: null,
+    upload: null,
     chunkTotal: 0,
     chunks: [],
     chunkCounts: EMPTY_COUNTS,
-    verifyTotal: 0,
-    verifySteps: [],
+    chunksHeld: null,
   };
 }
 
@@ -481,13 +467,13 @@ const CHUNK_ORDER: Readonly<Record<ChunkView["stage"], number>> = {
 };
 
 /**
- * True for events the narrator speaks about. Chunk and verification-step
- * transactions speak through their `chunk` and `verify.step` events, except
- * when they expire, are resent or fail.
+ * True for events the narrator speaks about. The transactions that write a
+ * proof's parts speak through their `chunk` events, except when they expire,
+ * are resent or fail.
  */
 function narratable(event: ChainEvent, op: OperationView): boolean {
   const label = "txId" in event && event.txId !== null ? op.txs[event.txId]?.label : undefined;
-  const condensed = label === "write-proof-chunk" || label === "verify-proof-step";
+  const condensed = label === "write-proof-upload";
   switch (event.type) {
     case "step.progress":
       return false;
@@ -497,8 +483,6 @@ function narratable(event: ChainEvent, op: OperationView): boolean {
         (event.stage === "sending" && event.index === 0) ||
         (event.stage === "confirmed" && (op.proof?.chunkCounts.confirmed ?? 0) === event.total)
       );
-    case "verify.step":
-      return event.stage !== "confirmed";
     case "check":
       if (condensed) return event.status === "fail" || event.status === "inferred-fail";
       return event.status !== "skipped";
@@ -534,7 +518,6 @@ function applyToTx(tx: TxView, event: ChainEvent): TxView {
             name: ix.name,
             dataBytes: ix.dataBytes,
             accounts: ix.accounts,
-            provisional: ix.provisional,
           }),
         ),
         accountCount: event.accountCount,
@@ -738,14 +721,11 @@ function applyToTx(tx: TxView, event: ChainEvent): TxView {
             account: event.account,
             change: event.change,
             fields: event.fields,
-            provisional: event.provisional,
           },
         ],
       };
     case "chunk":
       return { ...tx, lastSeq, chunkIndex: event.index };
-    case "verify.step":
-      return { ...tx, lastSeq, verifyIndex: event.index };
     default:
       return tx;
   }
@@ -759,9 +739,11 @@ function applyChunk(proof: ProofView, event: Extract<ChainEvent, { type: "chunk"
   for (let i = chunks.length; i < total; i++)
     chunks.push({ index: i, stage: "queued", txId: null, offset: 0, bytes: 0 });
   const previous = chunks[event.index];
-  // Stages only move forward; a late "written" never undoes "confirmed".
+  // Stages only move forward: a late "written" never undoes "confirmed". A part whose transaction
+  // expired starts again.
+  const again = event.stage === "queued" && previous?.stage !== "confirmed";
   const stage =
-    previous && CHUNK_ORDER[previous.stage] > CHUNK_ORDER[event.stage]
+    previous && !again && CHUNK_ORDER[previous.stage] > CHUNK_ORDER[event.stage]
       ? previous.stage
       : event.stage;
   chunks[event.index] = {
@@ -773,30 +755,46 @@ function applyChunk(proof: ProofView, event: Extract<ChainEvent, { type: "chunk"
   };
   return {
     ...proof,
-    buffer: event.buffer,
+    upload: event.upload ?? proof.upload,
     chunkTotal: total,
     chunks,
     chunkCounts: countChunks(chunks),
   };
 }
 
-function applyVerify(
-  proof: ProofView,
-  event: Extract<ChainEvent, { type: "verify.step" }>,
-): ProofView {
-  const total = Math.max(proof.verifyTotal, event.total);
-  const steps = proof.verifySteps.slice();
-  steps[event.index] = {
-    index: event.index,
-    stage: event.stage,
-    txId: event.txId,
-    computeUnits: event.computeUnits,
-  };
-  for (let i = 0; i < steps.length; i++) {
-    if (steps[i] === undefined)
-      steps[i] = { index: i, stage: "confirmed", txId: null, computeUnits: event.computeUnits };
+/**
+ * What the `upload-proof` step says about the parts: how many there are when it starts, and that
+ * the chain holds them all when it ends well, those an earlier run wrote included.
+ */
+function applyUpload(
+  op: OperationView,
+  event: Extract<ChainEvent, { type: "step.started" | "step.progress" | "step.finished" }>,
+): ProofView | null {
+  if (event.step !== "upload-proof") return op.proof;
+  if (event.type === "step.progress") {
+    // The first look at the chain, before a part of this run was written.
+    if (!op.proof || op.proof.chunksHeld !== null) return op.proof;
+    const { written, confirmed } = op.proof.chunkCounts;
+    const held = written + confirmed > 0 ? 0 : Math.round(event.fraction * op.proof.chunkTotal);
+    return { ...op.proof, chunksHeld: held };
   }
-  return { ...proof, buffer: event.buffer, verifyTotal: total, verifySteps: steps };
+  const proof = op.proof ?? newProof(op.info?.scheme ?? null);
+  const all = event.type === "step.finished" && event.ok;
+  if (event.type === "step.finished" && !all) return proof;
+  const said = event.type === "step.started" ? event.detail.chunks : null;
+  const total = Math.max(proof.chunkTotal, typeof said === "number" ? said : 0);
+  const chunks = Array.from({ length: total }, (_, index): ChunkView => {
+    const known = proof.chunks[index];
+    if (known) return all ? { ...known, stage: "confirmed" } : known;
+    return {
+      index,
+      stage: all ? "confirmed" : "queued",
+      txId: null,
+      offset: 0,
+      bytes: 0,
+    };
+  });
+  return { ...proof, chunkTotal: total, chunks, chunkCounts: countChunks(chunks) };
 }
 
 // ---------------------------------------------------------------- operation events
@@ -840,7 +838,7 @@ function applyStep(op: OperationView, event: ChainEvent): OperationView {
   const steps = op.steps.slice();
   if (index >= 0) steps[index] = step;
   else steps.push(step);
-  return { ...op, steps, facts };
+  return { ...op, steps, facts, proof: applyUpload(op, event) };
 }
 
 function applyToOperation(op: OperationView, event: ChainEvent): OperationView {
@@ -907,12 +905,9 @@ function applyToOperation(op: OperationView, event: ChainEvent): OperationView {
 
   // Events of a transaction.
   if (!("txId" in event) || event.txId === null) {
-    if (event.type === "chunk" || event.type === "verify.step") {
+    if (event.type === "chunk") {
       const proof = op.proof ?? newProof(op.info?.scheme ?? null);
-      return {
-        ...touched,
-        proof: event.type === "chunk" ? applyChunk(proof, event) : applyVerify(proof, event),
-      };
+      return { ...touched, proof: applyChunk(proof, event) };
     }
     return touched;
   }
@@ -922,8 +917,6 @@ function applyToOperation(op: OperationView, event: ChainEvent): OperationView {
   const txOrder = op.txs[txId] ? op.txOrder : [...op.txOrder, txId];
   let proof = op.proof;
   if (event.type === "chunk") proof = applyChunk(proof ?? newProof(op.info?.scheme ?? null), event);
-  if (event.type === "verify.step")
-    proof = applyVerify(proof ?? newProof(op.info?.scheme ?? null), event);
   return { ...touched, txs: { ...op.txs, [txId]: tx }, txOrder, proof };
 }
 
@@ -1061,7 +1054,6 @@ export interface InstructionRow {
   readonly index: number;
   readonly program: ProgramLabel;
   readonly name: InstructionName | ExternalInstructionName;
-  readonly provisional: boolean;
   readonly checks: readonly CheckView[];
 }
 
@@ -1077,7 +1069,6 @@ export function instructionRows(tx: TxView): InstructionRow[] {
       index: ix.index,
       program: ix.program,
       name: ix.name,
-      provisional: ix.provisional,
       checks: tx.checks[ix.index] ?? NO_CHECKS,
     }));
   }
@@ -1093,7 +1084,6 @@ export function instructionRows(tx: TxView): InstructionRow[] {
               index,
               program: "sudoku-bounty" as const,
               name: first.instruction,
-              provisional: false,
               checks,
             },
           ]

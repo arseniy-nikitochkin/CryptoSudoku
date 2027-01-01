@@ -272,7 +272,7 @@ export function OutOfDomainDrawing(props: StarkDrawingProps) {
     ) : mode === "not-reached" ? null : (
       <Part>
         <Para x={TRACE_X} y={120} width={X1 - TRACE_X}>
-          The stub draws no ζ: drawn, not computed.
+          The point ζ is drawn, not computed.
         </Para>
       </Part>
     );

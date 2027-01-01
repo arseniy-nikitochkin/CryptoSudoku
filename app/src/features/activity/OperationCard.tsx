@@ -19,8 +19,8 @@ import {
 import { StageDots } from "./StageTrack.tsx";
 import { TxCard, TxRow } from "./TxCard.tsx";
 
-/** Transactions of a chunked proof that are shown one line each. */
-const CONDENSED = new Set(["write-proof-chunk", "verify-proof-step"]);
+/** Transactions of an uploaded proof that are shown one line each. */
+const CONDENSED = new Set(["write-proof-upload"]);
 
 /** Board values for a failing board check, when the caller knows them (the walkthrough does). */
 export type BoardValues = {
@@ -42,9 +42,9 @@ export type OperationCardProps = {
 /**
  * One operation: a header that says what, who and how far, and, opened, the
  * narrator's account, the proof pipeline in proof mode, and every
- * transaction with its stages and the program's checks. The long runs of a
- * chunked proof (25 uploads, 4 verification steps) are one line each, so a
- * STARK's 31 transactions stay readable and cheap to draw.
+ * transaction with its stages and the program's checks. The transactions that
+ * write an uploaded proof's parts are one line each, so a STARK's run of
+ * about 50 transactions stays readable and cheap to draw.
  */
 export function OperationCard({
   op,
@@ -173,11 +173,7 @@ export function OperationBody({
             boardGivens={board?.givens ?? null}
           />
         ) : (
-          <TxRuns
-            key={item.label}
-            title={item.label === "write-proof-chunk" ? "Chunk uploads" : "Verification steps"}
-            txs={item.txs}
-          />
+          <TxRuns key={item.label} title="Parts of the proof" txs={item.txs} />
         ),
       )}
       {troubled.map((tx) => (

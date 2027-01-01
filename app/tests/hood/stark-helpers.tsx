@@ -1,7 +1,7 @@
 /**
  * Helpers of the STARK tests (spec 8, "Under the hood"): real simulated STARK
  * proof runs on a board of any size, with their events retimed to a fixed
- * spacing, and a way to cut one at a verification step and make that step
+ * spacing, and a way to cut one at the transaction that checks the proof and make it
  * fail. The shared helpers do the rest.
  */
 
@@ -94,12 +94,6 @@ function repeated(solution: Uint8Array, givens: Uint8Array): Uint8Array {
 export const indexOf = (run: ProofRun, match: (e: ChainEvent) => boolean): number =>
   run.events.findIndex((e, i) => i >= run.start && match(e));
 
-/** True for the `verify.step` event of step `index` at `stage`. */
-export const verifyStep =
-  (index: number, stage: "sending" | "passed" | "confirmed" | "failed") =>
-  (e: ChainEvent): boolean =>
-    e.type === "verify.step" && e.index === index && e.stage === stage;
-
 /** True for the `chunk` event of chunk `index` at `stage`. */
 export const chunkAt =
   (index: number, stage: "queued" | "sending" | "written" | "confirmed" | "failed") =>
@@ -127,31 +121,33 @@ export const txBuilt =
   (e: ChainEvent): boolean =>
     e.type === "tx.built" && e.label === label;
 
-/** The id of the transaction a `verify.step` event or a `tx.built` of the step names. */
-function txOfStep(run: ProofRun, index: number): string {
-  const e = run.events.find(
-    (x) => x.type === "verify.step" && x.index === index && x.stage === "sending",
-  );
-  if (e?.type !== "verify.step" || !e.txId) throw new Error(`no transaction for step ${index}`);
+/** The id of the transaction that checks the uploaded proof: the first built as `submit-proof`. */
+function submitTxId(run: ProofRun): string {
+  const e = run.events.find((x) => x.type === "tx.built" && x.label === "submit-proof");
+  if (e?.type !== "tx.built") throw new Error("no submit-proof transaction");
   return e.txId;
 }
 
+/** True for the `tx.sent` event of the transaction that checks the uploaded proof. */
+export const submitSent =
+  (run: ProofRun) =>
+  (e: ChainEvent): boolean =>
+    e.type === "tx.sent" && e.txId === submitTxId(run);
+
 /**
- * The run cut so that verification step `index` is refused by the program:
- * every event up to the step's transaction being sent, then the step's check
- * `verify-step` failing with `InvalidProof`, the step marked failed and the
- * operation failed. The program does not refuse a step in the simulation on
- * its own for an honest run, so this is the shape a real refusal takes
- * (a failed program check, a landed transaction, a failed step), written out.
+ * The run cut so that the transaction that checks the proof is refused by the verifier: every
+ * event up to its being sent, then the check `verify` failing with `InvalidProof`, the transaction
+ * failed and the operation failed. The simulation does not refuse an honest run's proof on its own,
+ * so this is the shape a real refusal takes (a failed program check, a landed transaction),
+ * written out. One transaction carries all four groups of checks (spec 8), so the refusal does
+ * not say which group failed.
  */
-export function withFailedStep(run: ProofRun, index: number): ChainEvent[] {
-  const txId = txOfStep(run, index);
+export function withFailedSubmit(run: ProofRun): ChainEvent[] {
+  const txId = submitTxId(run);
   const sent = run.events.findIndex((e) => e.type === "tx.sent" && e.txId === txId);
-  if (sent < 0) throw new Error("the step's transaction was never sent");
+  if (sent < 0) throw new Error("the submit transaction was never sent");
   const kept = run.events.slice(0, sent + 1);
   const last = kept[kept.length - 1] as ChainEvent;
-  const buffer = (run.events.find((e) => e.type === "verify.step") as unknown as { buffer: never })
-    .buffer;
   const operationId = last.operationId;
   let seq = last.seq;
   let at = last.at;
@@ -168,24 +164,18 @@ export function withFailedStep(run: ProofRun, index: number): ChainEvent[] {
       ...body,
     } as unknown as ChainEvent;
   };
-  const verifyStepEvent = run.events.find(
-    (e) => e.type === "verify.step" && e.index === index && e.stage === "sending",
-  ) as Extract<ChainEvent, { type: "verify.step" }>;
   const error = {
     kind: "program",
     error: "InvalidProof",
     code: null,
-    instruction: "verify_proof_step",
+    instruction: "submit_uploaded_proof_sol",
     instructionIndex: 0,
-    checkId: "verify-step",
+    checkId: "verify",
     landed: true,
     txId,
     signature: "synthetic",
     slot: last.slot,
   } as const;
-  const verifyProofStep = run.events.find(
-    (e) => e.type === "step.started" && e.step === "verify-proof",
-  ) as Extract<ChainEvent, { type: "step.started" }>;
   return [
     ...kept,
     next({
@@ -193,8 +183,8 @@ export function withFailedStep(run: ProofRun, index: number): ChainEvent[] {
       txId,
       run: "execution",
       instructionIndex: 0,
-      instruction: "verify_proof_step",
-      checkId: "verify-step",
+      instruction: "submit_uploaded_proof_sol",
+      checkId: "verify",
       kind: "state",
       status: "fail",
       error: "InvalidProof",
@@ -207,26 +197,8 @@ export function withFailedStep(run: ProofRun, index: number): ChainEvent[] {
       landed: true,
       stage: "execution",
       error,
-      computeUnits: verifyStepEvent.computeUnits,
+      computeUnits: 508_802,
       feeLamports: 5_000n,
-    }),
-    next({
-      type: "verify.step",
-      txId,
-      buffer,
-      index,
-      total: verifyStepEvent.total,
-      computeUnits: verifyStepEvent.computeUnits,
-      stage: "failed",
-      provisional: true,
-    }),
-    next({
-      type: "step.finished",
-      stepId: verifyProofStep.stepId,
-      step: "verify-proof",
-      ok: false,
-      detail: { error: "InvalidProof" },
-      durationMs: 1,
     }),
     next({
       type: "operation.finished",
@@ -239,7 +211,15 @@ export function withFailedStep(run: ProofRun, index: number): ChainEvent[] {
 }
 
 const ids = starkTrack.stages.map((s) => s.id);
-const CHUNKS = 25;
+/** The stub's proof is 47,092 bytes, in parts of 967 bytes (spec 15.17). */
+export const CHUNKS = 49;
+/** The four groups of the verifier's checks, each a stage (spec 8). */
+export const VERIFIER_STAGES = [
+  "verify-transcript",
+  "verify-grinding",
+  "verify-folds",
+  "verify-paths",
+] as const;
 
 /**
  * What the page may show at each moment, set against what the chain had said by then: no stage is
@@ -279,42 +259,30 @@ export function expectFollowsTheStarkRun(snaps: readonly Snapshot[], withEvents 
       expect(at("queries")).toBe("done");
       expect(has(s, "step.started:serialise")).toBe(true);
     }
-    // The upload follows the chunk transactions: it cannot begin before the proof exists, and is
-    // done only when every chunk is confirmed.
+    // The upload follows the opening and the parts' transactions: it cannot begin before the
+    // proof exists, and is done only when every part is confirmed.
     if (begun("upload")) {
       expect(at("proof")).toBe("done");
       expect(has(s, "proof.generated")).toBe(true);
     }
     if (at("upload") === "done") expect(allSeen(s, chunkNames)).toBe(true);
-    // Each verification step follows its transaction.
+    // The four groups of checks play once the one transaction that checks the proof is sent, and
+    // each starts when the one before it is done.
     if (begun("verify-transcript")) {
       expect(at("upload")).toBe("done");
-      expect(has(s, "verify.step:0:sending")).toBe(true);
+      expect(has(s, "tx.built:submit-proof")).toBe(true);
     }
-    if (at("verify-transcript") === "done") expect(has(s, "verify.step:0:confirmed")).toBe(true);
-    if (begun("verify-queries")) {
-      expect(at("verify-transcript")).toBe("done");
-      expect(has(s, "verify.step:1:sending")).toBe(true);
+    VERIFIER_STAGES.forEach((id, k) => {
+      if (k > 0 && begun(id)) expect(at(VERIFIER_STAGES[k - 1] as string), id).toBe("done");
+    });
+    if (begun("verdict")) expect(at("verify-paths")).toBe("done");
+    // The page waits for the transaction's result only while the verdict has not come, and the
+    // last group of checks is never done before the result is there.
+    if (s.waiting) {
+      expect(at("verdict")).toBe("upcoming");
+      expect(at("verify-paths")).not.toBe("done");
+      expect(begun("verify-transcript"), "the checks play while the page waits").toBe(true);
     }
-    if (at("verify-queries") === "done")
-      expect(
-        allSeen(
-          s,
-          [1, 2, 3, 4, 5, 6].map((i) => `verify.step:${i}:confirmed`),
-        ),
-      ).toBe(true);
-    if (begun("verify-final")) {
-      expect(at("verify-queries")).toBe("done");
-      expect(has(s, "verify.step:7:sending")).toBe(true);
-    }
-    if (at("verify-final") === "done") expect(has(s, "verify.step:7:confirmed")).toBe(true);
-    if (begun("final-transaction")) {
-      expect(at("verify-final")).toBe("done");
-      expect(has(s, "tx.built:submit-buffered-proof")).toBe(true);
-    }
-    if (begun("verdict")) expect(at("final-transaction")).toBe("done");
-    // The chunked run never waits on an inline verifier.
-    expect(s.waiting).toBe(false);
   }
   // Every stage was drawn, in the order of the stages.
   const firstSeen = ids.map((id) =>
@@ -325,15 +293,9 @@ export function expectFollowsTheStarkRun(snaps: readonly Snapshot[], withEvents 
     `every stage was shown: ${firstSeen}`,
   ).toBe(true);
   expect([...firstSeen].sort((a, b) => a - b)).toEqual(firstSeen);
-  // Every step was drawn on its own: the batches stage was active before it was done.
+  // Every stage of the delivery and the checks was drawn while it happened.
   const sawActive = (id: string) => snaps.some((s) => s.stages[id] === "active");
-  for (const id of [
-    "upload",
-    "verify-transcript",
-    "verify-queries",
-    "verify-final",
-    "final-transaction",
-  ])
+  for (const id of ["upload", ...VERIFIER_STAGES])
     expect(sawActive(id), `${id} was drawn while it happened`).toBe(true);
   expect(snaps.at(-1)?.stages.verdict).toBe("done");
 }

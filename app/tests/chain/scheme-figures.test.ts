@@ -1,8 +1,8 @@
 /**
  * The schemes (spec 15.2, 15.4, 15.5, 15.16, 8 "Figures"): ids 1 to 3 are built (arkworks, gnark,
  * Circom), all Groth16 over BLS12-381 with a 192-byte proof; id 4 is PLONK with gnark, built, for 4x4
- * and 9x9, with a 624-byte proof; the STARK is a preview of the simulation with an id of its own, and
- * 65001 and 65002 are not used. A figure that is measured is marked as measured, with the numbers of
+ * and 9x9, with a 624-byte proof; id 5 is the STARK with Plonky3, built, for 4x4 only, whose proof is
+ * uploaded in parts (15.17); ids above 5 are unknown. A figure that is measured is marked as measured, with the numbers of
  * `docs/compute.md` and 15.12, 15.14 to 15.16; Noir with Sunspot is not a candidate.
  */
 
@@ -11,7 +11,6 @@ import {
   measuredFor,
   PLONK_EXTRA_UNITS,
   SCHEMES,
-  SIMULATION_SCHEME_IDS_FROM,
   schemeById,
   schemeByKey,
 } from "../../src/chain/index.ts";
@@ -35,19 +34,13 @@ describe("the schemes", () => {
     }
   });
 
-  it("have the ids of 15.2, 1 arkworks, 2 gnark, 3 Circom, 4 PLONK, and the preview 65003, with 65001 and 65002 unused", () => {
-    expect(SCHEMES.map((s) => s.id)).toEqual([1, 2, 3, 4, 65_003]);
-    expect(SCHEMES.map((s) => s.built)).toEqual([true, true, true, true, false]);
-    expect(schemeById(65_001)).toBeNull();
-    expect(schemeById(65_002)).toBeNull();
-    expect(schemeById(0)).toBeNull();
-    expect(schemeById(5)).toBeNull();
+  it("have the ids of 15.2, 1 arkworks, 2 gnark, 3 Circom, 4 PLONK, 5 the STARK, and no other", () => {
+    expect(SCHEMES.map((s) => s.id)).toEqual([1, 2, 3, 4, 5]);
+    expect("built" in (SCHEMES[0] ?? {})).toBe(false);
+    for (const id of [0, 6, 65_001, 65_002, 65_003, 65_535])
+      expect(schemeById(id), String(id)).toBeNull();
     expect(schemeById(4)?.key).toBe("plonk-gnark");
-    expect(schemeById(65_003)?.key).toBe("stark-plonky3");
-    for (const s of SCHEMES.filter((x) => !x.built)) {
-      expect(s.id).toBeGreaterThanOrEqual(SIMULATION_SCHEME_IDS_FROM);
-    }
-    for (const s of SCHEMES.filter((x) => x.built)) expect(s.id).toBeLessThan(10);
+    expect(schemeById(5)?.key).toBe("stark-plonky3");
   });
 
   it("carry no bitmask: the ids are numbers of a table, not bits", () => {
@@ -55,14 +48,15 @@ describe("the schemes", () => {
   });
 
   it("have a key for every board size, the first three as 15.2, 15.12, 15.14 and 15.15 say, and PLONK for 4x4 and 9x9 only (15.16)", () => {
-    for (const s of SCHEMES.filter((x) => x.built && x.system === "groth16")) {
+    for (const s of SCHEMES.filter((x) => x.system === "groth16")) {
       expect(s.boxSides).toEqual([2, 3, 4]);
     }
     expect(schemeByKey("plonk-gnark").boxSides).toEqual([2, 3]);
+    expect(schemeByKey("stark-plonky3").boxSides).toEqual([2]);
   });
 
-  it("mark the keys of the three Groth16 schemes as coming from one party (15.6), and those of PLONK as not, and all four as for devnet only", () => {
-    for (const s of SCHEMES.filter((x) => x.built)) {
+  it("mark the keys of the three Groth16 schemes as coming from one party (15.6), and those of PLONK and the STARK as not, and all five as for devnet only", () => {
+    for (const s of SCHEMES) {
       expect(s.onePartySetup, s.key).toBe(s.system === "groth16");
       expect(s.devnetOnly, s.key).toBe(true);
     }
@@ -146,7 +140,6 @@ describe("the Groth16 schemes' figures (15.4, 15.12, 15.14, 15.15, docs/compute.
     const plonk = schemeByKey("plonk-gnark");
     expect(plonk.label).toBe("PLONK · gnark");
     expect(plonk.system).toBe("plonk");
-    expect(plonk.built).toBe(true);
     expect(plonk.figures.proofSize).toMatchObject({ known: true, measured: true, unit: "bytes" });
     for (const box of [2, 3] as const) expect(measuredFor(plonk.figures.proofSize, box)).toBe(624);
     expect(plonk.stub.proofBytes).toBe(624);
@@ -201,10 +194,32 @@ describe("the Groth16 schemes' figures (15.4, 15.12, 15.14, 15.15, docs/compute.
     expect(`${plonk.verifier} ${plonk.notes.join(" ")}`).not.toMatch(/one-party|one party/i);
   });
 
-  it("the STARK keeps its own figures, as estimates and placeholders, never as measurements", () => {
+  it("the STARK (15.17) is uploaded, for 4x4, with a stub proof of 47,092 bytes and the figures of the prototype and of docs/compute.md", () => {
     const stark = schemeByKey("stark-plonky3");
-    expect(stark.stub.proofBytes).toBe(24_000);
-    expect(stark.figures.verifyCompute.measured).toBe(false);
-    expect(stark.figures.browserProvingTime.known).toBe(false);
+    expect(stark.delivery).toBe("chunked");
+    expect(stark.stub.proofBytes).toBe(47_092);
+    expect(stark.stub.chunkBytes).toBe(967);
+    expect(stark.setup).toBe("none");
+    expect(measuredFor(stark.figures.verifyCompute, 2)).toBe(508_802);
+    expect(measuredFor(stark.figures.verifyCompute, 3)).toBeNull();
+    expect(measuredFor(stark.figures.browserProvingTime, 2)).toBe(600);
+    expect(stark.figures.proofSize).toMatchObject({ measured: true, unit: "bytes" });
+    expect(`${stark.verifier} ${stark.notes.join(" ")}`).toMatch(/unaudited/);
+    expect(stark.notes.join(" ")).toMatch(/deposit for the upload comes back with the prize/);
+  });
+
+  it("the STARK's transactions are an estimate from spec 15.17, never a measurement: 51 for the proof of 47,092 bytes", () => {
+    const f = schemeByKey("stark-plonky3").figures.transactions;
+    expect(f.measured).toBe(false);
+    expect(f).toMatchObject({
+      known: true,
+      measured: false,
+      unit: "transactions",
+      min: 51,
+      max: 51,
+      source: "spec 15.17",
+    });
+    // One that opens, ceil(47,092 / 967) = 49 parts, one that verifies and pays.
+    expect(1 + Math.ceil(47_092 / 967) + 1).toBe(51);
   });
 });

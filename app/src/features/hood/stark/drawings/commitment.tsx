@@ -290,9 +290,7 @@ export function TraceCommitmentDrawing(props: StarkDrawingProps) {
     <RibbonRow
       items={ribbon}
       t={span(p, 0.86, 1)}
-      drawn={
-        mode === "drawn" ? "The stub commits to nothing: the tree is drawn, not computed." : null
-      }
+      drawn={mode === "drawn" ? "The tree is drawn, not computed." : null}
     />
   );
   return (

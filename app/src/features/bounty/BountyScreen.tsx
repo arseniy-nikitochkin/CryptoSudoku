@@ -46,7 +46,6 @@ import {
   keyDeadline,
   NotWellKnownMark,
   PhaseBadge,
-  PreviewMark,
   submissionDeadline,
 } from "./present.tsx";
 import { RepeatCommitWarning } from "./RepeatCommitWarning.tsx";
@@ -381,7 +380,6 @@ export function BountyScreen({ view }: { view: BountyView }) {
               {network === "devnet" ? (
                 <ExplorerLink kind="address" value={account.address} />
               ) : null}
-              <PreviewMark view={view} />
               <PhaseBadge phase={status.phase} proof={status.schedule.kind === "proof"} />
             </span>
           </header>

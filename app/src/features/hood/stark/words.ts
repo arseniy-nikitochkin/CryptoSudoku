@@ -1,23 +1,41 @@
 /**
  * The STARK track's words: each stage's summary in plain words, the values
  * listed beside its drawing, its notes and its honesty labels. The lab's
- * values come from the toy run; a live run's from its transactions.
+ * values come from the toy run; a live run's from its transactions, and none
+ * of them is a value of its proof.
  */
 
-import { VERIFY_STEP_COMPUTE_LIMIT } from "../../../chain/schemes.ts";
+import { MAX_COMPUTE_UNITS_PER_TRANSACTION } from "../../../chain/program.ts";
+import { STARK_SUBMIT_UNITS } from "../../../chain/schemes.ts";
 import { formatInteger, shortenAddress } from "../../../lib/format.ts";
 import type { HonestyLabel, HoodContext, StageFact } from "../model.ts";
 import { NO_WITNESS_REASON } from "../model.ts";
-import { STUB_CHUNK_BYTES, STUB_PROOF_BYTES, STUB_VERIFY_STEPS } from "./drawings/props.ts";
+import { PART_BYTES, TYPICAL_PROOF_BYTES } from "./drawings/props.ts";
 import { STARK_HIDING_SEED, STARK_PARAMS, STARK_TOY_NOTES } from "./params.ts";
 import { type StarkData, shownRun } from "./stages.tsx";
-import { STEP_COMPUTE_UNITS } from "./verifier.ts";
+import type { CheckGroupIndex } from "./titles.ts";
 
 type Ctx = HoodContext<StarkData>;
 
 const toyNote = (key: string) => STARK_TOY_NOTES.find((n) => n.key === key)?.text ?? "";
 
 const hex = (h: string, n = 8) => `${h.slice(0, n)}…`;
+
+/** What the scheme itself uses (spec 15.17), where the lab's toy uses smaller numbers. */
+const SCHEME = { columns: 16, rows: 64, blowup: 64, queries: 22, grindingBits: 16 } as const;
+
+/** The sizes a stage's words name: the toy's in the lab, the scheme's in a live run. */
+const sizes = (ctx: Ctx) => (ctx.mode === "lab" ? STARK_PARAMS : SCHEME);
+
+/** What the words of a live run say of the scheme where its drawing keeps the lab's toy STARK. */
+const LIVE_NOTES = {
+  trace: `The drawing shows the lab's table, with one row per cell. The real one has ${SCHEME.columns} columns, one per cell, and ${SCHEME.rows} rows that each hold the whole solution.`,
+  lde: `The drawing goes to 4 times as many points. The real proof goes to ${SCHEME.blowup} times as many.`,
+  quotient: "The 16 in the drawing's formulas is the lab's number of rows.",
+  fri: "The drawing folds in half, four times. The real proof folds by 8, by 8 and by 2.",
+  grinding: `The drawing asks for ${STARK_PARAMS.grindingBits} zero bits. The real proof needs ${SCHEME.grindingBits}.`,
+  queries: `The drawing shows ${STARK_PARAMS.queries} queries. The real proof answers ${SCHEME.queries}.`,
+} as const;
 
 /** The board's side and its cell count. */
 function board(ctx: Ctx): { side: number; cells: number } {
@@ -30,22 +48,15 @@ function board(ctx: Ctx): { side: number; cells: number } {
 const TOY: HonestyLabel = { kind: "toy" };
 const DRAWN: HonestyLabel = { kind: "drawn" };
 const SEED: HonestyLabel = { kind: "fixed-seed", seed: STARK_HIDING_SEED };
+const STUB: HonestyLabel = { kind: "stub" };
 const SHARE: HonestyLabel = {
   kind: "placeholder",
-  text: "this stage's share of the stub's proving time",
+  text: "this stage's share of the proving time",
 };
-const STEP_COMPUTE: HonestyLabel = {
-  kind: "placeholder",
-  text: `${formatInteger(STEP_COMPUTE_UNITS)} compute units per step, the stub's average`,
-};
-const LIVE_STEP_COMPUTE: HonestyLabel = {
-  kind: "placeholder",
-  text: "the compute each step reports, from the stub",
-};
-const TOTAL_COMPUTE: HonestyLabel = {
-  kind: "estimate",
-  source: "spec 15.7",
-  text: "about 9.4 million compute units in all, the target of an unfinished verifier",
+/** The whole transaction that checks the proof, as measured (spec 15.17, `docs/compute.md`). */
+const COMPUTE: HonestyLabel = {
+  kind: "measured",
+  text: `about ${formatInteger(Math.round(STARK_SUBMIT_UNITS.sol / 1_000) * 1_000)} compute units for the whole transaction, on the devnet build. It changes a little with each proof.`,
 };
 
 /** A prover stage's labels: toy values in the lab, a placeholder share of a drawing in a live run. */
@@ -54,11 +65,22 @@ function proverHonesty(ctx: Ctx, salted: boolean): readonly HonestyLabel[] {
   return salted ? [TOY, SEED] : [TOY];
 }
 
-/** A verification step's labels. */
+/** The labels of a group of the verifier's checks. */
 function verifierHonesty(ctx: Ctx): readonly HonestyLabel[] {
-  return ctx.mode === "live"
-    ? [DRAWN, { kind: "stub" }, LIVE_STEP_COMPUTE, TOTAL_COMPUTE]
-    : [TOY, STEP_COMPUTE, TOTAL_COMPUTE];
+  if (ctx.mode === "lab") return [TOY, COMPUTE];
+  return ctx.live?.stub ? [DRAWN, STUB, COMPUTE] : [DRAWN];
+}
+
+/** A live run's proof bytes, as they are labelled: random ones from a stub, or the real ones. */
+function liveBytes(ctx: Ctx): readonly HonestyLabel[] {
+  if (!ctx.live?.stub) return [];
+  return [
+    STUB,
+    {
+      kind: "placeholder",
+      text: `the stub's ${formatInteger(ctx.live.proofBytes ?? TYPICAL_PROOF_BYTES)} random bytes, the size measured for a typical proof`,
+    },
+  ];
 }
 
 export const honesty = {
@@ -73,31 +95,23 @@ export const honesty = {
   fri: (ctx: Ctx) => proverHonesty(ctx, false),
   grinding: (ctx: Ctx) => proverHonesty(ctx, false),
   queries: (ctx: Ctx) => proverHonesty(ctx, true),
-  proof: (ctx: Ctx): readonly HonestyLabel[] => [
-    ...(ctx.mode === "live"
-      ? [
-          DRAWN,
-          {
-            kind: "placeholder" as const,
-            text: `the stub's ${formatInteger(ctx.live?.proofBytes ?? STUB_PROOF_BYTES)} proof bytes, in the toy proof's proportions`,
-          },
-        ]
-      : [TOY]),
-    { kind: "estimate", source: "spec 15.4", text: "kilobytes to about a hundred kilobytes" },
-  ],
-  upload: (ctx: Ctx): readonly HonestyLabel[] =>
+  proof: (ctx: Ctx): readonly HonestyLabel[] =>
     ctx.mode === "live"
       ? [
-          { kind: "stub" },
-          {
-            kind: "placeholder",
-            text: `the stub's ${formatInteger(ctx.live?.proofBytes ?? STUB_PROOF_BYTES)} proof bytes`,
-          },
+          DRAWN,
+          ...liveBytes(ctx),
+          { kind: "placeholder", text: "how the bytes divide, taken from the toy proof" },
         ]
-      : [TOY, DRAWN],
+      : [
+          TOY,
+          {
+            kind: "measured",
+            text: `${formatInteger(TYPICAL_PROOF_BYTES)} bytes for a typical real proof`,
+          },
+        ],
+  upload: (ctx: Ctx): readonly HonestyLabel[] =>
+    ctx.mode === "live" ? liveBytes(ctx) : [TOY, DRAWN],
   verify: verifierHonesty,
-  finish: (ctx: Ctx): readonly HonestyLabel[] =>
-    ctx.mode === "live" ? [{ kind: "stub" }] : [DRAWN],
 };
 
 // ---------------------------------------------------------------- summaries
@@ -128,7 +142,7 @@ export const summary = {
     const head =
       ctx.mode === "lab"
         ? `A STARK starts from a table called the execution trace, with one row per step. Here a step is one cell, so there are ${cells} rows. Each row holds the cell's value and three running products, for its row, column and box. The dots mark the constraints, the rules checked on each row: the value is 1 to 4, a given is kept, and each product ends at the one result that only 1, 2, 3 and 4 can give.`
-        : `A STARK starts from a table called the execution trace, with one row per step: here one row per cell, ${formatInteger(cells)} rows. Every row is checked against the constraints, the rules it must obey: each value is in range, each given is kept, and each row, column and box holds every value once.`;
+        : "A STARK starts from a table called the execution trace. Every row is checked against the constraints, the rules it must obey: each value is in range, each given is kept, and each row, column and box of the board holds every value once. Only a correct solution passes them all.";
     const broken = brokenWords(ctx);
     if (broken)
       return `${head} While building it, the browser finds that ${broken}. No valid trace exists, so no valid proof can be made.`;
@@ -140,7 +154,7 @@ export const summary = {
     const run = shownRun(ctx);
     return run
       ? `Each column of the trace becomes a curve, a polynomial, through its ${STARK_PARAMS.traceLength} values. Its degree, roughly how often it can bend, stays below ${STARK_PARAMS.traceLength}. The browser then reads it at ${STARK_PARAMS.ldeSize} new points, ${STARK_PARAMS.blowup} times as many. This stretching is the low-degree extension. It spreads the data out, so that one wrong value would show up almost everywhere. Each stretched row also gets a salt, a few bytes that stand in for the hiding mode's randomness.`
-      : "Each column of the trace becomes a curve, a polynomial, through its values. Its degree, roughly how often it can bend, stays low. The browser then reads it at four times as many new points. This stretching is the low-degree extension. It spreads the data out, so that one wrong value would show up almost everywhere. In hiding mode the rows also carry randomness.";
+      : `Each column of the trace becomes a curve, a polynomial, through its values. Its degree, roughly how often it can bend, stays low. The browser then reads it at ${SCHEME.blowup} times as many new points. This stretching is the low-degree extension. It spreads the data out, so that one wrong value would show up almost everywhere. In hiding mode the rows also carry randomness.`;
   },
   traceCommitment(ctx: Ctx): string {
     const n = shownRun(ctx) ? `${STARK_PARAMS.ldeSize} extended rows` : "extended rows";
@@ -151,9 +165,14 @@ export const summary = {
     const degrees = q
       ? ` Here C has degree ${q.composition.degree} and Q ${q.quotient.degree}.`
       : "";
-    return `All the rules are merged into one curve, the composition polynomial C, using a random number α. If every rule holds on every row, C is zero at each of the trace's points. Then it divides evenly by x¹⁶ − 1, a curve that is zero at exactly those points. The result, the quotient Q, exists only for a valid trace.${degrees} Q is cut into parts and committed with a Merkle tree, like the trace.`;
+    const points = q
+      ? "x¹⁶ − 1, a curve that is zero at exactly those points"
+      : "the curve that is zero at exactly those points";
+    return `All the rules are merged into one curve, the composition polynomial C, using a random number α. If every rule holds on every row, C is zero at each of the trace's points. Then it divides evenly by ${points}. The result, the quotient Q, exists only for a valid trace.${degrees} Q is cut into parts and committed with a Merkle tree, like the trace.`;
   },
-  outOfDomain(): string {
+  outOfDomain(ctx: Ctx): string {
+    if (!shownRun(ctx))
+      return "The transcript draws a random point, ζ, that is none of the points used so far: it is out of domain. The browser reads every committed curve there and writes the values down. With them the program can test at one random point that C really is Q times the curve that is zero on the trace. A wrong trace would almost surely fail that test.";
     return "The transcript draws a random point, ζ, that is none of the points used so far: it is out of domain. The browser reads every committed curve there and writes the values down. With them the program can test the key equation, C(ζ) = Q(ζ)·(ζ¹⁶ − 1), at one random point. In a real, far larger field, a wrong trace would almost surely fail it.";
   },
   deep(): string {
@@ -161,65 +180,100 @@ export const summary = {
   },
   fri(ctx: Ctx): string {
     const f = shownRun(ctx)?.prover?.fri;
-    const end = f
-      ? ` After ${f.rounds.length} rounds, ${f.final.values.length} values are left, all ${f.final.constant}: a constant. Only a curve of low degree folds down to one.`
-      : " It ends in a small final polynomial.";
-    return `FRI shows that D is a simple curve by folding it. Each round pairs up the values and merges every pair into one, with a fresh random number β. That halves the number of values and the curve's degree. Each round is committed with a Merkle tree before its β is drawn.${end}`;
+    if (!f)
+      return "FRI shows that D is a simple curve by folding it. Each round takes the values in small groups and merges each group into one value, with a fresh random number β. That shrinks the list of values and the curve's degree by the same factor. Each round is committed with a Merkle tree before its β is drawn. Only a curve of low degree ends as a single constant.";
+    return `FRI shows that D is a simple curve by folding it. Each round pairs up the values and merges every pair into one, with a fresh random number β. That halves the number of values and the curve's degree. Each round is committed with a Merkle tree before its β is drawn. After ${f.rounds.length} rounds, ${f.final.values.length} values are left, all ${f.final.constant}: a constant. Only a curve of low degree folds down to one.`;
   },
-  grinding(): string {
-    return `A small proof of work. The browser tries one number after another, called a nonce, until the hash of the transcript and the nonce starts with ${STARK_PARAMS.grindingBits} zero bits. That takes about ${2 ** STARK_PARAMS.grindingBits} tries, and the program checks it with one hash. It makes it costly to retry a false proof until the queries, drawn next, happen to miss the fault.`;
+  grinding(ctx: Ctx): string {
+    const bits = sizes(ctx).grindingBits;
+    const target =
+      ctx.mode === "lab"
+        ? `the hash of the transcript and the nonce starts with ${bits} zero bits`
+        : `the number that the transcript gives with it ends in ${bits} zero bits`;
+    return `A small proof of work. The browser tries one number after another, called a nonce, until ${target}. That takes about ${formatInteger(2 ** bits)} tries, and the program checks it with one hash. It makes it costly to retry a false proof until the queries, drawn next, happen to miss the fault.`;
   },
   queries(ctx: Ctx): string {
     const q = shownRun(ctx)?.prover?.challenges.queryPositions;
     const where = q ? ` (${q.join(", ")})` : "";
-    return `Now the spot checks, called queries. The transcript draws ${STARK_PARAMS.queries} random query positions${where}. At each one the browser opens what it committed there: the extended trace's row, the quotient's row and a pair of values from every FRI round. Each comes with its Merkle path, the hashes that link it to the committed root.`;
+    return `Now the spot checks, called queries. The transcript draws ${sizes(ctx).queries} random query positions${where}. At each one the browser opens what it committed there: the extended trace's row, the quotient's row and ${ctx.mode === "lab" ? "a pair" : "a group"} of values from every FRI round. Each comes with its Merkle path, the hashes that link it to the committed root.`;
   },
   proof(ctx: Ctx): string {
     const run = shownRun(ctx);
     const size = run?.proof
       ? `This toy proof is ${formatInteger(run.proof.size)} bytes, and ${formatInteger(run.proof.anatomy.queryOpenings.paths)} of them are path hashes.`
       : ctx.mode === "live"
-        ? `The stub sends ${formatInteger(ctx.live?.proofBytes ?? STUB_PROOF_BYTES)} placeholder bytes. The parts are drawn in the toy proof's proportions.`
+        ? `This run's proof has ${formatInteger(ctx.live?.proofBytes ?? TYPICAL_PROOF_BYTES)} bytes, drawn in the toy proof's proportions.`
         : "";
-    return `Everything the browser sends, in order: the commitments (two Merkle roots), the evaluations at the out-of-domain point, the FRI roots and the final layer (the final polynomial's values), the grinding nonce, and the query openings with their Merkle paths. The paths take most of the space. ${size}`.trim();
+    return `Everything the browser sends, in order: the commitments (${run ? "two " : ""}Merkle roots), the evaluations at the out-of-domain point, the FRI roots and the final layer (the final polynomial's values), the grinding nonce, and the query openings with their Merkle paths. The paths take most of the space. ${size}`.trim();
   },
   upload(ctx: Ctx): string {
     const run = shownRun(ctx);
-    const bytes = run?.proof?.size ?? ctx.live?.proofBytes ?? STUB_PROOF_BYTES;
-    const chunk = run?.upload?.chunkBytes ?? STUB_CHUNK_BYTES;
+    const bytes = run?.proof?.size ?? ctx.live?.proofBytes ?? TYPICAL_PROOF_BYTES;
+    const chunk = run?.upload?.chunkBytes ?? PART_BYTES;
     const count = Math.ceil(bytes / chunk);
-    return `A STARK proof is too large for one transaction, which holds at most 1,232 bytes. So it is cut into chunks of ${formatInteger(chunk)} bytes. Each chunk travels in its own transaction and is written into a buffer account bound to the signer. ${formatInteger(bytes)} bytes take ${count} transactions.`;
+    return `A STARK proof is too large for one transaction, which holds at most 1,232 bytes. So it is cut into parts of at most ${formatInteger(chunk)} bytes. Each part travels in its own transaction and is written into an upload account, an account that belongs to this solver and this bounty. ${formatInteger(bytes)} bytes take ${count} transactions. The account needs a deposit, which comes back when it is closed.`;
   },
   verifyTranscript(ctx: Ctx): string {
-    const head =
-      "This preview assumes that checking a STARK takes more compute than one transaction allows, so the check is split into steps. The first verification transaction replays the transcript from the public inputs, the givens and the signer's wallet, and the proof's commitments. That gives it the challenges the browser drew. It then checks the key equation, C(ζ) = Q(ζ)·(ζ¹⁶ − 1), at the out-of-domain point, and the grinding.";
+    const equation = shownRun(ctx) ? ", C(ζ) = Q(ζ)·(ζ¹⁶ − 1)," : " between C and Q";
+    const head = `One transaction now checks the whole proof. The program starts by replaying the transcript from the public inputs, the givens and the signer's wallet, and the proof's commitments. That gives it the challenges the browser drew. It then checks the key equation${equation} at the out-of-domain point.`;
     const copied = divergenceWords(ctx);
     if (copied) return `${head} Here ${copied}.`;
     if (ctx.mode === "live" && ctx.input.variation === "copied-proof")
       return `${head} The proof was not made for these public inputs, so the challenges differ and the check fails.`;
     return head;
   },
-  verifyQueries(): string {
-    return `Steps 2 to ${STUB_VERIFY_STEPS - 1} go through the ${STARK_PARAMS.queries} queries, one transaction per step. First they check that each opened row hashes up its path to the committed root. Then that D matches the opened rows. Then that every FRI round was folded correctly.`;
+  verifyGrinding(): string {
+    return "The browser had to try many nonces to find one that works. The program checks it with a single hash: the hash of the transcript and the nonce must give enough zero bits. Only then does it draw the query positions.";
   },
-  verifyFinal(ctx: Ctx): string {
+  verifyFolds(ctx: Ctx): string {
     const f = shownRun(ctx)?.prover?.fri.final;
-    return `The last step checks where the folding ends. The final layer's values must be one constant, so the final polynomial has degree below 1${f ? `: all ${f.values.length} are ${f.constant}` : ""}. Only a curve of low degree folds down to a constant. Together with the query checks, this is what convinces the program that D had a low degree, and so that the values claimed at ζ were true.`;
+    const queries = shownRun(ctx) ? `each of the ${STARK_PARAMS.queries} queries` : "each query";
+    return `For ${queries}, the program works out D from the opened rows. Then it repeats every fold: the values opened in one round must fold into the value opened in the next. The last fold must lie on the final polynomial${f ? `, here the constant ${f.constant}` : ""}. Only a curve of low degree ends there. This is what convinces the program that the values claimed at ζ were true.`;
   },
-  finish(): string {
-    return "Every step has passed. One last transaction records the winner and pays one prize from the bounty's vault.";
+  verifyPaths(): string {
+    return "So far the program has trusted that the opened values are the ones the browser committed to. Now it checks that. It hashes every opened row and pair, then goes up its Merkle path, hash by hash, and must arrive at the committed root. If every path does, the proof is accepted, and the same transaction records the winner and pays the prize.";
   },
 };
 
 // ---------------------------------------------------------------- facts
 
-const liveStep = (ctx: Ctx, index: number) =>
-  ctx.live?.proof?.verifySteps.find((s) => s.index === index) ?? null;
+/**
+ * The compute of the whole transaction: what a devnet run used, else the figure measured on the
+ * devnet build, which the simulation and the lab show.
+ */
+function computeFacts(ctx: Ctx): readonly StageFact[] {
+  const units = ctx.live?.computeUnits ?? null;
+  const limit: StageFact = {
+    label: "Limit per transaction",
+    value: `${formatInteger(MAX_COMPUTE_UNITS_PER_TRANSACTION)} CU`,
+  };
+  if (ctx.mode === "live" && !ctx.live?.stub)
+    return units === null
+      ? [limit]
+      : [{ label: "Compute used, whole transaction", value: `${formatInteger(units)} CU` }, limit];
+  return [
+    {
+      label: units === null ? "Compute, measured on the devnet build" : "Compute in the simulation",
+      value: `${formatInteger(units ?? STARK_SUBMIT_UNITS.sol)} CU`,
+    },
+    limit,
+  ];
+}
+
+/** How many checks the toy's verifier made in a group. */
+const checkCount = (ctx: Ctx, group: CheckGroupIndex): readonly StageFact[] => {
+  const g = shownRun(ctx)?.verification?.groups[group];
+  return g ? [{ label: "Checks", value: String(g.checks.length) }] : [];
+};
 
 export const facts = {
   trace(ctx: Ctx): readonly StageFact[] {
     const run = shownRun(ctx);
-    if (!run) return [{ label: "Rows", value: formatInteger(board(ctx).cells) }];
+    if (!run)
+      return [
+        { label: "Rows", value: String(SCHEME.rows) },
+        { label: "Columns", value: String(SCHEME.columns) },
+      ];
     const t = run.trace;
     const out: StageFact[] = [
       { label: "Rows", value: String(t.rows.length) },
@@ -234,7 +288,7 @@ export const facts = {
   },
   lde(ctx: Ctx): readonly StageFact[] {
     const lde = shownRun(ctx)?.prover?.lde;
-    if (!lde) return [{ label: "Blowup", value: "4" }];
+    if (!lde) return [{ label: "Blowup", value: String(sizes(ctx).blowup) }];
     return [
       { label: "Trace points", value: `${lde.traceDomain.size}, ω = ${lde.traceDomain.generator}` },
       {
@@ -247,7 +301,7 @@ export const facts = {
   },
   traceCommitment(ctx: Ctx): readonly StageFact[] {
     const tree = shownRun(ctx)?.prover?.traceCommitment;
-    if (!tree) return [{ label: "Hash", value: "drawn" }];
+    if (!tree) return [{ label: "Hash", value: "SHA-256" }];
     return [
       { label: "Leaves", value: String(tree.leaves.length) },
       { label: "Salt per leaf", value: `${STARK_PARAMS.saltBytes} B` },
@@ -298,7 +352,7 @@ export const facts = {
   },
   grinding(ctx: Ctx): readonly StageFact[] {
     const g = shownRun(ctx)?.prover?.grinding;
-    if (!g) return [{ label: "Bits", value: String(STARK_PARAMS.grindingBits) }];
+    if (!g) return [{ label: "Bits", value: String(sizes(ctx).grindingBits) }];
     return [
       { label: "Bits", value: String(g.bits) },
       { label: "Nonce", value: String(g.nonce) },
@@ -309,7 +363,7 @@ export const facts = {
   queries(ctx: Ctx): readonly StageFact[] {
     const run = shownRun(ctx);
     const q = run?.prover?.queries;
-    if (!q) return [{ label: "Queries", value: String(STARK_PARAMS.queries) }];
+    if (!q) return [{ label: "Queries", value: String(sizes(ctx).queries) }];
     const depth = q[0]?.trace.path.siblings.length ?? 0;
     return [
       { label: "Positions", value: q.map((x) => x.position).join(", ") },
@@ -335,8 +389,8 @@ export const facts = {
     if (ctx.mode === "live")
       return [
         {
-          label: "Stub's proof",
-          value: `${formatInteger(ctx.live?.proofBytes ?? STUB_PROOF_BYTES)} B`,
+          label: "Proof",
+          value: `${formatInteger(ctx.live?.proofBytes ?? TYPICAL_PROOF_BYTES)} B`,
         },
       ];
     return [];
@@ -346,14 +400,14 @@ export const facts = {
     if (run?.upload && run.proof)
       return [
         { label: "Proof", value: `${formatInteger(run.proof.size)} B` },
-        { label: "Chunk", value: `${formatInteger(run.upload.chunkBytes)} B` },
+        { label: "Largest part", value: `${formatInteger(run.upload.chunkBytes)} B` },
         { label: "Transactions", value: String(run.upload.chunks.length) },
       ];
     if (ctx.mode !== "live") return [];
     const chunks = ctx.live?.chunks;
     return [
-      { label: "Proof", value: `${formatInteger(ctx.live?.proofBytes ?? STUB_PROOF_BYTES)} B` },
-      { label: "Chunk", value: `${formatInteger(STUB_CHUNK_BYTES)} B` },
+      { label: "Proof", value: `${formatInteger(ctx.live?.proofBytes ?? TYPICAL_PROOF_BYTES)} B` },
+      { label: "Largest part", value: `${formatInteger(PART_BYTES)} B` },
       {
         label: "Confirmed",
         value: chunks ? `${chunks.confirmed} of ${chunks.total}` : "none yet",
@@ -361,93 +415,65 @@ export const facts = {
     ];
   },
   verifyTranscript(ctx: Ctx): readonly StageFact[] {
-    const run = shownRun(ctx);
-    const ood = run?.verification?.outOfDomain;
-    const compute = {
-      label: "Compute, per step",
-      value: `${formatInteger(STEP_COMPUTE_UNITS)} CU`,
-    };
-    if (ood)
-      return [
-        { label: "Point", value: `ζ = ${ood.zeta}` },
-        { label: "Composition", value: `C(ζ) = ${ood.composition}` },
-        { label: "Quotient side", value: `Q(ζ)·(ζ¹⁶ − 1) = ${ood.expected}` },
-        compute,
-      ];
-    if (ctx.mode !== "live") return [];
-    return liveStepFacts(ctx, [0]);
-  },
-  verifyQueries(ctx: Ctx): readonly StageFact[] {
-    const run = shownRun(ctx);
-    const steps = Array.from({ length: STUB_VERIFY_STEPS - 2 }, (_, k) => k + 1);
-    if (run?.verification) {
-      const checks = steps.flatMap((i) => run.verification?.steps[i]?.checks ?? []);
-      return [
-        { label: "Transactions", value: String(steps.length) },
-        { label: "Queries", value: String(run.verification.queries.length) },
-        { label: "Checks", value: String(checks.length) },
-        { label: "Compute, per step", value: `${formatInteger(STEP_COMPUTE_UNITS)} CU` },
-      ];
-    }
-    if (ctx.mode !== "live") return [];
-    return liveStepFacts(ctx, steps);
-  },
-  verifyFinal(ctx: Ctx): readonly StageFact[] {
-    const run = shownRun(ctx);
-    const f = run?.prover?.fri.final;
-    if (f && run?.verification)
-      return [
-        { label: "Final layer", value: f.values.join(", ") },
-        { label: "Degree", value: String(f.degree) },
-        { label: "Compute", value: `${formatInteger(STEP_COMPUTE_UNITS)} CU` },
-      ];
-    if (ctx.mode !== "live") return [];
-    return liveStepFacts(ctx, [(ctx.live?.verifySteps?.total ?? STUB_VERIFY_STEPS) - 1]);
-  },
-  finish(ctx: Ctx): readonly StageFact[] {
-    if (ctx.mode !== "live" || ctx.live?.txBytes == null) return [];
+    const ood = shownRun(ctx)?.verification?.outOfDomain;
     return [
-      {
-        label: "Transaction",
-        value: `${formatInteger(ctx.live.txBytes)} of ${formatInteger(ctx.live.txMaxBytes ?? 1_232)} B`,
-      },
+      ...(ood
+        ? [
+            { label: "Point", value: `ζ = ${ood.zeta}` },
+            { label: "Composition", value: `C(ζ) = ${ood.composition}` },
+            { label: "Quotient side", value: `Q(ζ)·(ζ¹⁶ − 1) = ${ood.expected}` },
+          ]
+        : []),
+      ...computeFacts(ctx),
     ];
+  },
+  verifyGrinding(ctx: Ctx): readonly StageFact[] {
+    const g = shownRun(ctx)?.prover?.grinding;
+    return g
+      ? [
+          { label: "Nonce", value: String(g.nonce) },
+          { label: "Zero bits needed", value: String(g.bits) },
+        ]
+      : [];
+  },
+  verifyFolds(ctx: Ctx): readonly StageFact[] {
+    const f = shownRun(ctx)?.prover?.fri.final;
+    return [
+      ...checkCount(ctx, 2),
+      ...(f
+        ? [
+            { label: "Final layer", value: f.values.join(", ") },
+            { label: "Degree", value: String(f.degree) },
+          ]
+        : []),
+    ];
+  },
+  verifyPaths(ctx: Ctx): readonly StageFact[] {
+    return [...checkCount(ctx, 3), ...computeFacts(ctx)];
   },
 };
 
-/** A live run's steps: how many are confirmed and the compute the stub reported. */
-function liveStepFacts(ctx: Ctx, indices: readonly number[]): StageFact[] {
-  const seen = indices.map((i) => liveStep(ctx, i));
-  const confirmed = seen.filter((s) => s?.stage === "confirmed").length;
-  const units = seen.reduce((a, s) => a + (s?.computeUnits ?? 0), 0);
-  const out: StageFact[] = [
-    {
-      label: indices.length === 1 ? "Step" : "Steps",
-      value:
-        indices.length === 1
-          ? `${(indices[0] ?? 0) + 1} of ${ctx.live?.verifySteps?.total ?? STUB_VERIFY_STEPS}`
-          : `${(indices[0] ?? 0) + 1} to ${(indices[indices.length - 1] ?? 0) + 1}`,
-    },
-    { label: "Confirmed", value: `${confirmed} of ${indices.length}` },
-  ];
-  if (units > 0) out.push({ label: "Stub's compute", value: `${formatInteger(units)} CU` });
-  out.push({ label: "Limit per step", value: `${formatInteger(VERIFY_STEP_COMPUTE_LIMIT)} CU` });
-  return out;
-}
-
 // ---------------------------------------------------------------- notes
 
-/** Lab notes: the toy simplifications each stage meets, a few short sentences each. */
+/** One stage's notes: the toy simplifications it meets in the lab, or how the scheme differs in a live run. */
+const notesOf =
+  (toys: readonly string[], live: readonly string[] = []) =>
+  (ctx: Ctx): readonly string[] =>
+    ctx.mode === "lab" ? toys.map(toyNote) : live;
+
+/** The stages' notes, a few short sentences each. */
 export const notes = {
-  trace: (ctx: Ctx): readonly string[] => (ctx.mode === "lab" ? [toyNote("permutation")] : []),
-  lde: (ctx: Ctx): readonly string[] => (ctx.mode === "lab" ? [toyNote("field")] : []),
-  traceCommitment: (ctx: Ctx): readonly string[] =>
-    ctx.mode === "lab" ? [toyNote("hiding"), toyNote("hash")] : [],
-  outOfDomain: (ctx: Ctx): readonly string[] => (ctx.mode === "lab" ? [toyNote("challenges")] : []),
-  queries: (ctx: Ctx): readonly string[] => (ctx.mode === "lab" ? [toyNote("sizes")] : []),
-  proof: (ctx: Ctx): readonly string[] => (ctx.mode === "lab" ? [toyNote("openings")] : []),
-  verifyTranscript: (ctx: Ctx): readonly string[] =>
-    ctx.mode === "lab" ? [toyNote("wallet")] : [],
+  trace: notesOf(["permutation"], [LIVE_NOTES.trace]),
+  lde: notesOf(["field"], [LIVE_NOTES.lde]),
+  traceCommitment: notesOf(["hiding", "hash"]),
+  quotient: notesOf([], [LIVE_NOTES.quotient]),
+  outOfDomain: notesOf(["challenges"]),
+  fri: notesOf([], [LIVE_NOTES.fri]),
+  grinding: notesOf([], [LIVE_NOTES.grinding]),
+  queries: notesOf(["sizes"], [LIVE_NOTES.queries]),
+  proof: notesOf(["openings"]),
+  verifyTranscript: notesOf(["wallet"]),
+  verifyFolds: notesOf(["folding"]),
 };
 
 // ---------------------------------------------------------------- failures
@@ -462,7 +488,7 @@ export function starkFailureReason(failure: "wrong-solution" | "copied-proof", c
   }
   const copied = divergenceWords(ctx);
   const head =
-    "The out-of-domain check fails at step 1. The program builds the public inputs from the wallet that sends the proof";
+    "The out-of-domain check fails. The program builds the public inputs from the wallet that sends the proof";
   return copied
     ? `${head}. Here ${copied}.`
     : `${head}, and the proof was made for another wallet.`;

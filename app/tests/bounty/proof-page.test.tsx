@@ -152,8 +152,8 @@ describe("the one-party setup warning on the bounty's page (spec 8)", () => {
     expect(document.body.textContent).not.toMatch(/forge a proof/);
   });
 
-  it("a preview scheme's page does not carry it, since its keys are not from a one-party setup", async () => {
-    await open({ scheme: 65_003 });
+  it("scheme 5 (STARK): it has no keys at all, so the page carries no one-party warning", async () => {
+    await open({ scheme: 5 });
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: /Prove and submit/ })).not.toBeNull(),
     );
@@ -181,8 +181,22 @@ describe("the one-party setup warning on the bounty's page (spec 8)", () => {
     );
   });
 
-  it.each([1, 2, 3, 65_003])(
-    "scheme %i: the page carries no unaudited-verifier warning, which is PLONK's alone",
+  it('scheme 5 (STARK): the page says the verifier is unaudited and for devnet only, and names its 81 proven bits (15.17 "What clients say")', async () => {
+    await open({ scheme: 5 });
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: /Prove and submit/ })).not.toBeNull(),
+    );
+    const text = document.body.textContent ?? "";
+    expect(text).toMatch(/nobody outside it has audited|unaudited/i);
+    expect(text).toMatch(/devnet only/i);
+    expect(text).toMatch(/\b81\b[^.]*bits|bits[^.]*\b81\b/i);
+    expect(document.querySelectorAll('[data-warning="unaudited-verifier"]').length).toBeGreaterThan(
+      0,
+    );
+  });
+
+  it.each([1, 2, 3])(
+    "scheme %i: the page carries no unaudited-verifier warning, which is for PLONK and the STARK alone",
     async (scheme) => {
       await open({ scheme });
       await waitFor(() =>

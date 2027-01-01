@@ -3,6 +3,7 @@
  * drawings follow. A drawing is a pure function of these props.
  */
 
+import { schemeByKey } from "../../../../chain/schemes.ts";
 import type { BoxSide } from "../../../../sudoku/board.ts";
 import type { ProofView } from "../../../activity/model.ts";
 import type { StarkRun } from "../types.ts";
@@ -18,7 +19,7 @@ export interface StarkFrame {
   readonly progress: number;
 }
 
-/** One upload chunk of a live run. */
+/** One part of a live run's upload. */
 export interface LiveChunk {
   readonly index: number;
   readonly stage: "queued" | "sending" | "written" | "confirmed" | "failed";
@@ -26,18 +27,9 @@ export interface LiveChunk {
   readonly bytes: number;
 }
 
-/** One verification step of a live run. */
-export interface LiveVerifyStep {
-  readonly index: number;
-  readonly stage: "pending" | "sending" | "passed" | "confirmed" | "failed";
-  /** Placeholder compute the stub reported; null until reported. */
-  readonly computeUnits: number | null;
-}
-
 /**
- * What a live run tells the drawings. The stub computes no STARK, so nothing
- * here is a value of a proof: the board, the stub's placeholder sizes, and
- * the progress of its transactions.
+ * What a live run tells the drawings: the board, the proof's size and the
+ * progress of its upload. Nothing here is a value inside the proof.
  */
 export interface LiveStarkFacts {
   /** The live board's box side: 2, 3 or 4. */
@@ -46,18 +38,12 @@ export interface LiveStarkFacts {
   readonly givens: Uint8Array | null;
   /** The solver's wallet, base58; null when not known. */
   readonly wallet: string | null;
-  /** Bytes of the stub's proof: a placeholder. */
+  /** Bytes of the proof: the run's, or a typical proof's before it exists. */
   readonly proofBytes: number;
   /** Bytes per upload transaction. */
   readonly chunkBytes: number;
-  /** By index; empty until the stub's proof exists. */
+  /** By index; empty until the proof exists. */
   readonly chunks: readonly LiveChunk[];
-  /** Verification steps in all: 8 for the stub. */
-  readonly verifyTotal: number;
-  /** By index; a step not yet sent is "pending". */
-  readonly verifySteps: readonly LiveVerifyStep[];
-  /** The final transaction's state. */
-  readonly finish: "pending" | "sending" | "confirmed" | "failed";
   /** The run's outcome, once known. */
   readonly outcome: "accepted" | "rejected" | null;
   /** The outcome in words, such as the error a failed transaction returned. */
@@ -87,14 +73,15 @@ export function shownProgress({ frame, reducedMotion }: StarkDrawingProps): numb
   return clamp01(frame.progress);
 }
 
-/** The stub's placeholder sizes, when a live run has not reported its own. */
-export const STUB_PROOF_BYTES = 24_000;
-export const STUB_CHUNK_BYTES = 960;
-export const STUB_VERIFY_STEPS = 8;
+const { proofBytes, chunkBytes } = schemeByKey("stark-plonky3").stub;
+
+/** A typical proof's size and what one upload transaction writes, until a run reports its own. */
+export const TYPICAL_PROOF_BYTES = proofBytes;
+export const PART_BYTES = chunkBytes;
 
 /**
  * Live facts from a proof operation of the activity model (`ProofView`): the
- * stub's sizes and the state of every chunk and verification step.
+ * proof's size and the state of every part of its upload.
  */
 export function liveStarkFactsFrom(
   proof: ProofView | null,
@@ -107,36 +94,28 @@ export function liveStarkFactsFrom(
     outcome: null,
     text: null,
   },
-  finish: LiveStarkFacts["finish"] = "pending",
 ): LiveStarkFacts {
-  const proofBytes = proof?.generated?.bytes ?? STUB_PROOF_BYTES;
+  const bytes = proof?.generated?.bytes ?? TYPICAL_PROOF_BYTES;
   const chunkTotal = proof?.chunkTotal || proof?.generated?.chunks || 0;
+  // A part without a transaction of its own in this run has no offset yet: it follows from the size
+  // the parts have in common.
+  const partBytes = Math.max(0, ...(proof?.chunks ?? []).map((c) => c.bytes)) || PART_BYTES;
   const chunks: LiveChunk[] = Array.from({ length: chunkTotal }, (_, index) => {
     const seen = proof?.chunks[index];
-    return seen
+    return seen && seen.bytes > 0
       ? { index, stage: seen.stage, offset: seen.offset, bytes: seen.bytes }
       : {
           index,
-          stage: "queued" as const,
-          offset: index * STUB_CHUNK_BYTES,
-          bytes: Math.min(STUB_CHUNK_BYTES, proofBytes - index * STUB_CHUNK_BYTES),
+          stage: seen?.stage ?? ("queued" as const),
+          offset: Math.min(bytes, index * partBytes),
+          bytes: Math.max(0, Math.min(partBytes, bytes - index * partBytes)),
         };
-  });
-  const verifyTotal = proof?.verifyTotal || STUB_VERIFY_STEPS;
-  const verifySteps: LiveVerifyStep[] = Array.from({ length: verifyTotal }, (_, index) => {
-    const seen = proof?.verifySteps.find((s) => s.index === index);
-    return seen
-      ? { index, stage: seen.stage, computeUnits: seen.computeUnits }
-      : { index, stage: "pending" as const, computeUnits: null };
   });
   return {
     ...board,
-    proofBytes,
-    chunkBytes: chunks[0]?.bytes && chunkTotal > 1 ? chunks[0].bytes : STUB_CHUNK_BYTES,
+    proofBytes: bytes,
+    chunkBytes: partBytes,
     chunks,
-    verifyTotal,
-    verifySteps,
-    finish,
     outcome: outcome.outcome,
     outcomeText: outcome.text,
   };

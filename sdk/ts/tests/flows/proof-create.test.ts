@@ -173,7 +173,7 @@ describe("create with { scheme, expiresAt }", () => {
 describe("a scheme the SDK or the program does not know", () => {
   it("an id that is not in the table is refused before anything is sent, with its own error", async () => {
     const s = await proofSetup();
-    for (const scheme of [0, 5, 99, 65_002, 65_003, 65_535, 65_536, -1, 1.5]) {
+    for (const scheme of [0, 6, 99, 65_002, 65_003, 65_535, 65_536, -1, 1.5]) {
       s.world.sent.length = 0;
       const e = await rejectsWith(
         s.creatorClient.sudokuBounty.createBounty({
@@ -191,16 +191,44 @@ describe("a scheme the SDK or the program does not know", () => {
     }
   });
 
-  it("the table has the four schemes of spec 15.2: 1 to 3 for every board size from a one-party setup, 4 for 4x4 and 9x9 from a public ceremony", () => {
-    expect(PROOF_SCHEMES.map((x) => x.id)).toEqual([1, 2, 3, 4]);
+  it("the table has the five schemes of spec 15.2: 1 to 3 for every board size from a one-party setup, 4 for 4x4 and 9x9 from a public ceremony, 5 for 4x4 with no key, uploaded", () => {
+    expect(PROOF_SCHEMES.map((x) => x.id)).toEqual([1, 2, 3, 4, 5]);
     for (const scheme of PROOF_SCHEMES.filter((x) => x.id <= 3)) {
       expect([...scheme.boxSides]).toEqual([2, 3, 4]);
       expect(scheme.onePartySetup).toBe(true);
+      expect(scheme.uploaded).toBe(false);
     }
     const plonk = PROOF_SCHEMES.find((x) => x.id === 4);
     expect(plonk?.name).toBe("PLONK over BLS12-381, gnark");
     expect([...(plonk?.boxSides ?? [])]).toEqual([2, 3]);
     expect(plonk?.onePartySetup).toBe(false);
+    expect(plonk?.uploaded).toBe(false);
+    const stark = PROOF_SCHEMES.find((x) => x.id === 5);
+    expect(stark?.name).toBe("STARK with hashes only, Plonky3");
+    expect([...(stark?.boxSides ?? [])]).toEqual([2]);
+    expect(stark?.onePartySetup).toBe(false);
+    expect(stark?.uploaded).toBe(true);
+  });
+
+  it("scheme 5 on a 9x9 or a 16x16 board is refused as having no key for it (15.17), before anything is sent", async () => {
+    const s = await proofSetup();
+    for (const side of [3, 4] as const) {
+      s.world.sent.length = 0;
+      const e = await rejectsWith(
+        s.creatorClient.sudokuBounty.createBounty({
+          board: board(side),
+          prize: s.asset.prize(s.prize),
+          winners: 1,
+          schedule: { scheme: 5, expiresIn: EXPIRES_IN },
+        }),
+        UnsupportedSchemeError,
+        String(side),
+      );
+      expect(e.reason).toBe("board-size");
+      expect(e.scheme).toBe(5);
+      expect(e.boxSide).toBe(side);
+      expect(s.world.sent).toHaveLength(0);
+    }
   });
 
   it("scheme 4 on a 16x16 board is refused as having no key for it (15.16), before anything is sent", async () => {
@@ -223,7 +251,13 @@ describe("a scheme the SDK or the program does not know", () => {
   it("a scheme without keys for the board size is refused as such, before anything is sent", async () => {
     const s = await proofSetup();
     // The table is a plain array: add a scheme that has no key for 3x3 boards, and take it out again.
-    const extra = { id: 77, name: "test", boxSides: [2] as const, onePartySetup: false };
+    const extra = {
+      id: 77,
+      name: "test",
+      boxSides: [2] as const,
+      onePartySetup: false,
+      uploaded: false,
+    };
     (PROOF_SCHEMES as unknown as (typeof extra)[]).push(extra);
     try {
       const e = await rejectsWith(
@@ -241,7 +275,7 @@ describe("a scheme the SDK or the program does not know", () => {
     } finally {
       (PROOF_SCHEMES as unknown as unknown[]).pop();
     }
-    expect(PROOF_SCHEMES).toHaveLength(4);
+    expect(PROOF_SCHEMES).toHaveLength(5);
   });
 });
 

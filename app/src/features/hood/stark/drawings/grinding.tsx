@@ -127,7 +127,7 @@ export function GrindingDrawing(props: StarkDrawingProps) {
   const head = (
     <g>
       <Eyebrow x={X0} y={30}>
-        {`Grinding · ${bits} leading zero bits`}
+        {run ? `Grinding · ${bits} leading zero bits` : "Grinding · leading zero bits"}
       </Eyebrow>
       <Part hint="hash" shown={span(p, 0, 0.08) > 0}>
         <Label x={X0} y={48} size={9.5} className="fill-ink-muted" mono opacity={span(p, 0, 0.08)}>
@@ -294,7 +294,7 @@ export function GrindingDrawing(props: StarkDrawingProps) {
       items={ribbon}
       t={p}
       at={[0.02, 0.92]}
-      drawn={mode === "drawn" ? "The stub grinds nothing: drawn, not computed." : null}
+      drawn={mode === "drawn" ? "The tries are drawn, not computed." : null}
     />
   );
 

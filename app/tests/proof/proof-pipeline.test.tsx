@@ -1,7 +1,7 @@
 /**
  * The proof pipeline of the preview (spec 8 "Proof-mode preview in phase 1",
  * 15.2): an inline scheme is one transaction; a chunked one is a cell per
- * chunk and the verification steps. The operation comes from a real run on
+ * part of the upload, then the one transaction that checks. The operation comes from a real run on
  * the simulation, with its stub prover.
  */
 
@@ -56,7 +56,7 @@ const starkOperation = () => {
 const count = (selector: string) => document.querySelectorAll(selector).length;
 
 describe("ProofPipeline", () => {
-  it("inline delivery: one transaction, no chunk grid, no verification steps", async () => {
+  it("inline delivery: one transaction, no grid of parts", async () => {
     const op = await proveWith("groth16-arkworks");
     expect(operationTxs(op).map((t) => t.label)).toEqual(["submit-proof"]);
     render(<ProofPipeline op={op} />);
@@ -65,7 +65,7 @@ describe("ProofPipeline", () => {
     expect(count("[data-verify]")).toBe(0);
     expect(document.body.textContent).toContain("it fits one transaction next to the accounts");
     expect(document.body.textContent).toContain("Submit the proof and pay one prize");
-    expect(document.body.textContent).not.toContain("Chunked upload");
+    expect(document.body.textContent).not.toContain("Upload in");
     // The four prover stages are shown, each finished.
     const stages = [...document.querySelectorAll("[data-step]")];
     expect(stages.map((s) => s.getAttribute("data-step"))).toEqual([
@@ -77,38 +77,43 @@ describe("ProofPipeline", () => {
     expect(stages.every((s) => s.getAttribute("data-state") === "done")).toBe(true);
   }, 30_000);
 
-  it("chunked delivery: one cell per chunk, all confirmed, and one cell per verification step", async () => {
+  it("uploaded delivery: the opening, one cell per part, all confirmed, and the one transaction that checks", async () => {
     const op = await starkOperation();
     const scheme = schemeByKey("stark-plonky3");
-    const chunks = Math.ceil(scheme.stub.proofBytes / scheme.stub.chunkBytes);
-    expect(chunks).toBeGreaterThan(1);
+    const parts = Math.ceil(scheme.stub.proofBytes / scheme.stub.chunkBytes);
+    expect(parts).toBe(49);
     const labels = operationTxs(op).map((t) => t.label);
-    expect(labels.filter((l) => l === "write-proof-chunk")).toHaveLength(chunks);
-    expect(labels.filter((l) => l === "verify-proof-step")).toHaveLength(
-      scheme.stub.verifyTransactions,
-    );
-    expect(labels[0]).toBe("open-proof-buffer");
-    expect(labels.at(-1)).toBe("submit-buffered-proof");
+    expect(labels.filter((l) => l === "write-proof-upload")).toHaveLength(parts);
+    expect(labels.filter((l) => l === "submit-proof")).toHaveLength(1);
+    expect(labels.filter((l) => l === "open-proof-upload")).toHaveLength(1);
+    expect(labels).toHaveLength(parts + 2);
+    expect(labels[0]).toBe("open-proof-upload");
+    expect(labels.at(-1)).toBe("submit-proof");
 
     render(<ProofPipeline op={op} />);
-    expect(count("[data-chunk]")).toBe(chunks);
-    expect(count('[data-chunk][data-stage="confirmed"]')).toBe(chunks);
+    expect(count("[data-chunk]")).toBe(parts);
+    expect(count('[data-chunk][data-stage="confirmed"]')).toBe(parts);
     expect(
       [...document.querySelectorAll("[data-chunk]")].map((c) => c.getAttribute("data-chunk")),
-    ).toEqual(Array.from({ length: chunks }, (_, i) => String(i)));
-    expect(document.body.textContent).toContain(`Upload in ${chunks} chunks`);
-    expect(document.body.textContent).toContain(`${chunks}/${chunks} confirmed`);
-    expect(count("[data-verify]")).toBe(scheme.stub.verifyTransactions);
-    expect(count('[data-verify][data-stage="confirmed"]')).toBe(scheme.stub.verifyTransactions);
+    ).toEqual(Array.from({ length: parts }, (_, i) => String(i)));
+    expect(document.body.textContent).toContain(`Upload in ${parts} parts`);
+    expect(document.body.textContent).toContain(`${parts}/${parts} confirmed`);
+    expect(document.body.textContent).toContain("up to 967 B each");
+    expect(document.body.textContent).toContain("Open the upload and pay its deposit");
     expect(document.body.textContent).toContain(
-      `Verify over ${scheme.stub.verifyTransactions} transactions`,
+      "Check the proof, pay one prize and return the deposit",
     );
-    expect(document.body.textContent).toContain("Finish: checks again, then pay one prize");
+    expect(document.body.textContent).toContain(
+      "Every part is written. One more transaction checks the whole proof.",
+    );
+    // There are no verification steps: the checks are one transaction.
+    expect(count("[data-verify]")).toBe(0);
+    expect(document.body.textContent).not.toMatch(/Verify over/);
   }, 60_000);
 
-  it("a chunked upload in progress shows the chunks that are not yet confirmed as such", async () => {
+  it("an upload in progress shows the parts that are not yet confirmed as such", async () => {
     const op = await starkOperation();
-    // Cut the history after the second chunk's confirmation: the rest is queued or in flight.
+    // Cut the history after the second part's confirmation: the rest is queued or in flight.
     const cut = op.proof;
     expect(cut).not.toBeNull();
     const partial: OperationView = {
@@ -128,7 +133,6 @@ describe("ProofPipeline", () => {
               confirmed: 2,
               failed: 0,
             },
-            verifySteps: [],
           }
         : null,
     };
@@ -136,9 +140,8 @@ describe("ProofPipeline", () => {
     expect(count('[data-chunk][data-stage="confirmed"]')).toBe(2);
     expect(count('[data-chunk][data-stage="sending"]')).toBe(1);
     expect(count('[data-chunk][data-stage="queued"]')).toBe((cut?.chunkTotal ?? 0) - 3);
-    expect(count('[data-verify][data-stage="waiting"]')).toBe(
-      schemeByKey("stark-plonky3").stub.verifyTransactions,
-    );
+    expect(document.body.textContent).not.toContain("Every part is written");
+    expect(document.body.textContent).toContain("2/49 confirmed");
   }, 60_000);
 
   it("renders nothing for an operation that is not a proof", async () => {

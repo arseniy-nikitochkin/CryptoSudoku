@@ -60,7 +60,7 @@ function traceHints(t: StarkTraceView | null, side: number, failed: boolean): Ho
       name: "The board, as the trace",
       text: lab
         ? "Trace row i holds cell i, reading the board left to right and top to bottom. So the solution's values run down column v."
-        : "One trace row per cell, in reading order. The stub builds no trace, so the rows are drawn, not computed.",
+        : "One trace row per cell, in reading order. The rows are drawn, not computed.",
       links: ["col-v"],
     },
     ...(lab && (t?.rows.length ?? 0) > 0 && failed
@@ -903,7 +903,7 @@ function schematicTrace(
   const lines = wrapText(
     failed
       ? "The browser stops at the first constraint the solution breaks: no valid proof can exist."
-      : "The stub builds no trace: the rows and marks are drawn, not computed.",
+      : "The rows and marks are drawn, not computed.",
     sizes.foot,
     (narrow ? 342 : X1) - X0,
   );

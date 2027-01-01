@@ -13,8 +13,9 @@ import type {
 } from "./air.ts";
 import type { MerklePathView, MerkleTreeView } from "./merkle.ts";
 import type { StarkParams, ToyNote } from "./params.ts";
-import type { ProofAnatomy, ScaledProofAnatomy } from "./proof.ts";
+import type { ProofAnatomy } from "./proof.ts";
 import type { DeepTerm, OpeningPoint, OutOfDomainCheck } from "./protocol.ts";
+import type { CheckGroupIndex } from "./titles.ts";
 import type { TranscriptEvent } from "./transcript.ts";
 
 /** The lab's three variations (spec 8, "Proof lab"). */
@@ -307,11 +308,9 @@ export interface StarkProofView {
   readonly bytes: Uint8Array;
   readonly size: number;
   readonly anatomy: ProofAnatomy;
-  /** The same parts scaled to the stub's placeholder proof, for the live run. */
-  readonly stubAnatomy: ScaledProofAnatomy;
 }
 
-/** The chunked upload of the toy proof into the buffer (spec 8). */
+/** The upload of the toy proof, cut into parts as the real one is (spec 7.5). */
 export interface StarkUploadView {
   readonly chunkBytes: number;
   readonly chunks: readonly {
@@ -339,8 +338,8 @@ export interface StarkCheck {
   /** Unique: "ood", "query-2-fri-1-path". */
   readonly id: string;
   readonly kind: StarkCheckKind;
-  /** On-chain step, 1 to 8. */
-  readonly step: number;
+  /** Its group in `CHECK_GROUPS`. */
+  readonly group: CheckGroupIndex;
   readonly label: string;
   readonly detail: string;
   readonly pass: boolean;
@@ -350,20 +349,14 @@ export interface StarkCheck {
   readonly actual: string | null;
 }
 
-/** One on-chain verification step (spec 8): placeholder compute, illustrative grouping. */
-export interface StarkVerifyStep {
-  readonly index: number;
-  /** 1 to 8. */
-  readonly number: number;
-  /** From `verifyStepTopic`. */
+/** One group of the verifier's checks. */
+export interface StarkCheckGroup {
+  readonly index: CheckGroupIndex;
   readonly title: string;
-  /** What this toy groups into the step. */
   readonly summary: string;
   readonly checks: readonly StarkCheck[];
-  /** "not-reached" after an earlier step failed: its transaction is never sent. */
+  /** "not-reached" after an earlier group failed: the verifier stops there. */
   readonly outcome: "pass" | "fail" | "not-reached";
-  readonly computeUnits: number;
-  readonly computePlaceholder: true;
 }
 
 /** The verifier's recomputed values for one query, as drawn. */
@@ -386,7 +379,8 @@ export interface VerifierQueryView {
 export interface StarkVerification {
   readonly accepted: boolean;
   readonly firstFailure: StarkCheck | null;
-  readonly steps: readonly StarkVerifyStep[];
+  /** In the order of the program's verifier (spec 15.17). */
+  readonly groups: readonly StarkCheckGroup[];
   readonly checks: readonly StarkCheck[];
   readonly publicInputs: { readonly givens: readonly number[]; readonly wallet: WalletView };
   readonly transcript: readonly TranscriptEvent[];
@@ -394,8 +388,6 @@ export interface StarkVerification {
   readonly challenges: StarkChallenges | null;
   readonly outOfDomain: OutOfDomainCheck | null;
   readonly queries: readonly VerifierQueryView[];
-  /** The step order and grouping are illustrative (spec 8). */
-  readonly orderIllustrative: true;
 }
 
 /** Where the verifier's transcript first differs from the prover's. */
@@ -420,41 +412,6 @@ export interface StarkVerdict {
   readonly check: StarkCheck | null;
 }
 
-/** The stages in drawing order (spec 8, "Under the hood", STARK). */
-export type StarkStageKey =
-  | "statement"
-  | "trace"
-  | "lde"
-  | "trace-commitment"
-  | "quotient"
-  | "out-of-domain"
-  | "deep"
-  | "fri"
-  | "grinding"
-  | "queries"
-  | "proof"
-  | "upload"
-  | "verify-1"
-  | "verify-2"
-  | "verify-3"
-  | "verify-4"
-  | "verify-5"
-  | "verify-6"
-  | "verify-7"
-  | "verify-8"
-  | "final-transaction"
-  | "verdict";
-
-/** One stage and how far the run got. */
-export interface StarkStage {
-  readonly key: StarkStageKey;
-  readonly side: "statement" | "prover" | "proof" | "on-chain" | "verdict";
-  readonly title: string;
-  readonly status: "done" | "failed" | "not-reached";
-  /** True where the lab draws the stage without computing it: the upload's transactions and the final transaction. */
-  readonly drawnOnly: boolean;
-}
-
 /** Everything the STARK track draws for one run, ordered for drawing. */
 export interface StarkRun {
   readonly variation: StarkVariation;
@@ -473,5 +430,4 @@ export interface StarkRun {
   /** Copied proof only. */
   readonly divergence: TranscriptDivergence | null;
   readonly verdict: StarkVerdict;
-  readonly timeline: readonly StarkStage[];
 }

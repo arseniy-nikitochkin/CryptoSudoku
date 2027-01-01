@@ -436,7 +436,9 @@ export function SolverNotices({
         <p className="text-ink-muted text-sm">
           {closeSubmission.state.result.closed === "winner-record"
             ? "The winner record is closed and its rent returned."
-            : "The submission is closed and its rent returned."}
+            : closeSubmission.state.result.closed === "proof-upload"
+              ? "The proof upload is closed and its deposit returned."
+              : "The submission is closed and its rent returned."}
         </p>
       ) : null}
       {closeSubmission.state.status === "done" ? (
@@ -462,16 +464,14 @@ function ProveResult({ result, asset }: { result: ProveAndSubmitResult; asset: A
       </p>
     );
   }
-  const scheme = schemeById(result.scheme);
+  const uploaded = schemeById(result.scheme)?.delivery === "chunked";
   const units = result.computeUnits?.toLocaleString("en-US");
   const compute =
     units === undefined
       ? "The compute it used could not be read."
       : !result.stub
         ? `The transaction used ${units} compute units.`
-        : scheme?.built
-          ? `The simulation counted ${units} compute units for the transaction: the figure measured for the program's proof instruction on the devnet build, plus placeholders for the rest.`
-          : `The simulation counted ${units} compute units for the transaction, a placeholder.`;
+        : `The simulation counted ${units} compute units for the transaction: the figure measured for the program's proof instruction on the devnet build, plus placeholders for the rest.`;
   return (
     <div className="flex flex-col gap-1 text-ink-muted text-sm" data-prove-result="paid">
       <p className="text-ink">
@@ -483,6 +483,7 @@ function ProveResult({ result, asset }: { result: ProveAndSubmitResult; asset: A
           : `Proving took ${msText(result.provingMs)} in this browser. The proof is ${result.proofBytes.toLocaleString("en-US")} bytes.`}{" "}
         {compute}
       </p>
+      {uploaded ? <p>The deposit for the upload came back with the prize.</p> : null}
       <ActionTransaction signatures={result.signatures} simulated={result.simulated} />
     </div>
   );

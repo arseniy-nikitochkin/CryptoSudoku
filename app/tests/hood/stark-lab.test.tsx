@@ -51,9 +51,9 @@ const IDS = [
   "proof",
   "upload",
   "verify-transcript",
-  "verify-queries",
-  "verify-final",
-  "final-transaction",
+  "verify-grinding",
+  "verify-folds",
+  "verify-paths",
   "verdict",
 ];
 const N = IDS.length;
@@ -120,7 +120,7 @@ async function switchTo(variation: string, id: string, ready: RegExp) {
 }
 
 describe("the 17 stages, in the order of the spec", () => {
-  it("the rail lists the statement, the prover's nine stages, the proof, the upload, the three verification stages, the final transaction and the verdict", async () => {
+  it("the rail lists the statement, the prover's nine stages, the proof, the upload, the four groups of the verifier's checks and the verdict", async () => {
     await openStark();
     expect(Object.keys(railStatuses())).toEqual(IDS);
     expect(IDS).toHaveLength(17);
@@ -242,54 +242,55 @@ describe("the 17 stages, in the order of the spec", () => {
     },
     {
       id: "upload",
-      title: /^Chunked upload$/,
-      words: [/1,232 bytes/, /chunks of 960 bytes/, /buffer account bound to the signer/],
+      title: /^Upload in parts$/,
+      words: [/1,232 bytes/, /parts of at most 967 bytes/, /upload account/, /deposit/],
       desc: [
-        /chunks of at most 960 bytes/,
-        /buffer account bound to the signer/,
+        /toy proof is cut into \d+ parts of at most 967 bytes/,
+        /upload account that belongs to this solver and bounty/,
         /nothing is sent/,
       ],
     },
     {
       id: "verify-transcript",
-      title: /^Step 1: transcript, grinding and out-of-domain check$/,
+      title: /^Transcript and out-of-domain check$/,
       words: [
-        /replays the transcript/,
+        /One transaction now checks the whole proof/,
+        /replaying the transcript/,
         /public inputs/,
         /wallet/,
         /C\(ζ\) = Q\(ζ\)·\(ζ¹⁶ − 1\)/,
-        /grinding/,
       ],
       desc: [
-        /Verification step 1 of 8/,
-        /Transcript, grinding and out-of-domain check/,
-        /1,200,000/,
-        /illustrative/,
+        /group 1 of 4 of the verifier's checks/,
+        /All four groups run inside one transaction/,
+        /Proof layout: passes/,
       ],
     },
     {
-      id: "verify-queries",
-      title: /^Steps 2 to 7: queries, in 6 batches$/,
-      words: [
-        /Steps 2 to 7/,
-        /4 queries/,
-        /path/,
-        /D matches the opened rows/,
-        /every FRI round was folded correctly/,
+      id: "verify-grinding",
+      title: /^Grinding check$/,
+      words: [/nonce/, /single hash/, /zero bits/],
+      desc: [/group 2 of 4 of the verifier's checks/, /counts the zero bits/, /Grinding: passes/],
+    },
+    {
+      id: "verify-folds",
+      title: /^Folding check$/,
+      words: [/each of the 4 queries/, /works out D from the opened rows/, /every fold/],
+      desc: [
+        /group 3 of 4 of the verifier's checks/,
+        /follows each query/,
+        /Final polynomial has degree below 1: passes/,
       ],
-      desc: [/Steps 2 to 7 of 8/, /6 batches/],
     },
     {
-      id: "verify-final",
-      title: /^Step 8: final polynomial$/,
-      words: [/final layer/, /degree below 1/],
-      desc: [/Verification step 8 of 8/, /Final polynomial/, /degree below 1/],
-    },
-    {
-      id: "final-transaction",
-      title: /^Final transaction$/,
-      words: [/records the winner/, /pays one prize/],
-      desc: [/records .* as a winner/, /pays the share from the bounty's vault/],
+      id: "verify-paths",
+      title: /^Merkle path check$/,
+      words: [/Merkle path/, /committed root/, /records the winner and pays the prize/],
+      desc: [
+        /group 4 of 4 of the verifier's checks/,
+        /compares the result with the committed root/,
+        /Query 0: extended trace row/,
+      ],
     },
     {
       id: "verdict",
@@ -411,11 +412,11 @@ describe("the 17 stages, in the order of the spec", () => {
       "Grinding",
       "Query openings",
       "Commitments, evaluations and openings",
-      "Chunked upload",
-      "Step 1: transcript, grinding and out-of-domain check",
-      "Steps 2 to 7: queries, in 6 batches",
-      "Step 8: final polynomial",
-      "Final transaction",
+      "Upload in parts",
+      "Transcript and out-of-domain check",
+      "Grinding check",
+      "Folding check",
+      "Merkle path check",
       "The verdict",
     ];
     const escapeRe = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -440,7 +441,7 @@ describe("what the lab says about its values", () => {
   it("every stage the lab computes carries the toy-parameter label", async () => {
     await openStark();
     await pause();
-    for (const id of IDS.filter((i) => i !== "final-transaction" && i !== "verdict")) {
+    for (const id of IDS.filter((i) => i !== "verdict")) {
       const { kinds, texts } = await labelsAt(id);
       expect(kinds, id).toContain("toy");
       expect(opens(texts, "Toy parameters"), id).toBe(true);
@@ -482,33 +483,26 @@ describe("what the lab says about its values", () => {
     }
   });
 
-  it("the upload and the final transaction are labelled as drawn, not computed: the lab sends nothing", async () => {
+  it("the upload is labelled as drawn, not computed: the lab sends nothing", async () => {
     await openStark();
     await pause();
-    for (const id of ["upload", "final-transaction"]) {
-      const { kinds, texts } = await labelsAt(id);
-      expect(kinds, id).toContain("drawn");
-      expect(opens(texts, "Drawn, not computed"), id).toBe(true);
-    }
-    await jump("final-transaction");
-    expect(drawingText()?.desc).toMatch(/The lab draws this transaction; nothing is sent/);
+    const { kinds, texts } = await labelsAt("upload");
+    expect(kinds).toContain("drawn");
+    expect(opens(texts, "Drawn, not computed")).toBe(true);
+    expect(drawingText()?.desc).toMatch(/The lab draws these transactions; nothing is sent/);
   });
 
-  it("a size or a compute figure is a spec estimate with its section, or a placeholder marked as such", async () => {
+  it("a size or a compute figure is marked as measured, with what was measured", async () => {
     await openStark();
     await pause();
     const proof = await labelsAt("proof");
-    expect(proof.texts).toContain("Spec 15.4: kilobytes to about a hundred kilobytes");
-    expect(proof.kinds).toContain("estimate");
-    for (const id of ["verify-transcript", "verify-queries", "verify-final"]) {
+    expect(proof.texts).toContain("Measured: 47,092 bytes for a typical real proof");
+    expect(proof.kinds).toContain("measured");
+    for (const id of ["verify-transcript", "verify-grinding", "verify-folds", "verify-paths"]) {
       const { texts, kinds } = await labelsAt(id);
-      expect(kinds, id).toEqual(expect.arrayContaining(["placeholder", "estimate"]));
-      expect(
-        texts.find((t) => t.startsWith("Placeholder:")),
-        id,
-      ).toContain("compute units per step");
+      expect(kinds, id).toContain("measured");
       expect(texts, id).toContain(
-        "Spec 15.7: about 9.4 million compute units in all, the target of an unfinished verifier",
+        "Measured: about 509,000 compute units for the whole transaction, on the devnet build. It changes a little with each proof.",
       );
     }
   });
@@ -604,7 +598,7 @@ describe("a wrong solution: the prover stops at the trace", () => {
   });
 });
 
-describe("a copied proof: it fails at step 1, at the out-of-domain check", () => {
+describe("a copied proof: it fails in the first group, at the out-of-domain check", () => {
   async function copied() {
     await openStark();
     await switchTo("Copied proof", "verify-transcript", /wallet B/);
@@ -620,7 +614,7 @@ describe("a copied proof: it fails at step 1, at the out-of-domain check", () =>
     expect(b.textContent).toContain("It is sent from");
   });
 
-  it("every stage up to the upload is done, step 1 fails, and the later verification stages and the final transaction are not reached", async () => {
+  it("every stage up to the upload is done, the first group fails, and the later groups are not reached", async () => {
     await copied();
     await jump("verify-transcript");
     await waitFor(() => expect(shownStatus()).toBe("failed"));
@@ -630,15 +624,14 @@ describe("a copied proof: it fails at step 1, at the out-of-domain check", () =>
     await press("Next stage").catch(() => undefined);
     await waitFor(() => expect(railStatuses().verdict).not.toBe("upcoming"));
     const after = railStatuses();
-    expect(after["verify-queries"]).toBe("not-reached");
-    expect(after["verify-final"]).toBe("not-reached");
-    expect(after["final-transaction"]).toBe("not-reached");
+    for (const id of ["verify-grinding", "verify-folds", "verify-paths"])
+      expect(after[id], id).toBe("not-reached");
     expect(after.verdict).toBe("failed");
-    for (const id of ["verify-queries", "verify-final", "final-transaction"])
+    for (const id of ["verify-grinding", "verify-folds", "verify-paths"])
       expect(railButton(id), id).toBeNull();
   });
 
-  it("step 1 says what failed: the out-of-domain equation fails, the transcripts part at the wallet, and ζ differs", async () => {
+  it("the first group says what failed: the out-of-domain equation fails, the transcripts part at the wallet, and ζ differs", async () => {
     await copied();
     await jump("verify-transcript");
     await waitFor(() => expect(shownStatus()).toBe("failed"));
@@ -653,21 +646,21 @@ describe("a copied proof: it fails at step 1, at the out-of-domain check", () =>
     expect(summary()).toMatch(/C\(ζ\) = \d+ while Q\(ζ\)·\(ζ¹⁶ − 1\) = \d+/);
   });
 
-  it("the verdict says the out-of-domain check fails at step 1, because the program builds the public inputs from the wallet that sends", async () => {
+  it("the verdict says the out-of-domain check fails, because the program builds the public inputs from the wallet that sends", async () => {
     await copied();
     await jump("verify-transcript");
     await waitFor(() => expect(shownStatus()).toBe("failed"));
     await press("Next stage");
     expect(shownStage()).toBe("verdict");
     await waitFor(() => expect(shownStatus()).toBe("failed"));
-    expect(summary()).toMatch(/The out-of-domain check fails at step 1/);
+    expect(summary()).toMatch(/^The out-of-domain check fails\./);
     expect(view()).toContain("Rejected");
     expect(summary()).toMatch(
       /[Tt]he program builds the public inputs from the wallet that sends the proof/,
     );
   });
 
-  it("an honest run's step 1 passes: the equation holds, ζ is the prover's, and the verdict is accepted", async () => {
+  it("an honest run's first group passes: the equation holds, ζ is the prover's, and the verdict is accepted", async () => {
     await openStark();
     await pause();
     await jump("verify-transcript");
@@ -692,8 +685,8 @@ describe("a valid run", () => {
   });
 });
 
-describe("the verification stages name what they check", () => {
-  it("step 1: the transcript with the public inputs absorbed, the grinding and the out-of-domain point", async () => {
+describe("the groups of checks name what they check", () => {
+  it("group 1: the transcript with the public inputs absorbed, and the out-of-domain point", async () => {
     await openStark();
     await pause();
     await jump("verify-transcript");
@@ -701,46 +694,58 @@ describe("the verification stages name what they check", () => {
     expect(words).toMatch(/transcript/);
     expect(words).toMatch(/public inputs, the givens and the signer's wallet/);
     expect(words).toMatch(/out-of-domain point/);
-    expect(words).toMatch(/grinding/);
-    expect(drawingText()?.desc).toMatch(
-      /Proof layout: passes; Out-of-domain check: passes; Grinding: passes/,
-    );
+    expect(drawingText()?.desc).toMatch(/Proof layout: passes; Out-of-domain check: passes/);
   });
 
-  it("steps 2 to 7: the six query batches, each named with its topic, in order", async () => {
+  it("group 2: the grinding, by one hash of the transcript and the nonce", async () => {
     await openStark();
     await pause();
-    await jump("verify-queries");
+    await jump("verify-grinding");
+    expect(summary()).toMatch(/single hash/);
+    expect(summary()).toMatch(/zero bits/);
+    expect(drawingText()?.desc).toMatch(/Grinding: passes/);
+  });
+
+  it("group 3: each query folded through every round to the final polynomial, of degree below 1, with the constant the folds end in", async () => {
+    await openStark();
+    await pause();
+    await jump("verify-folds");
     const desc = drawingText()?.desc ?? "";
-    const batches = [
-      /step 2, queries, batch 1 of 6: the extended trace's rows and paths/,
-      /step 3, queries, batch 2 of 6: the quotient's rows and paths/,
-      /step 4, queries, batch 3 of 6: D\(x\) against FRI round 0/,
-      /step 5, queries, batch 4 of 6: FRI round 1's pairs and paths; fold 0 → 1/,
-      /step 6, queries, batch 5 of 6: FRI round 2's pairs and paths; fold 1 → 2/,
-      /step 7, queries, batch 6 of 6: FRI round 3's pairs and paths; fold 2 → 3/,
-    ];
-    let at = -1;
-    for (const b of batches) {
-      const m = desc.match(b);
-      expect(m, b.source).not.toBeNull();
-      expect(m?.index as number, b.source).toBeGreaterThan(at);
-      at = m?.index as number;
+    for (const q of [0, 1, 2, 3]) {
+      expect(desc, `query ${q}`).toMatch(
+        new RegExp(`Query ${q}: combined value at x = \\d+: passes`),
+      );
+      for (const r of [0, 1, 2])
+        expect(desc, `query ${q} round ${r}`).toContain(
+          `Query ${q}: fold of round ${r} into round ${r + 1}: passes`,
+        );
+      expect(desc).toContain(`Query ${q}: fold of round 3 into the final layer: passes`);
     }
-    expect(desc).not.toMatch(/step 8/);
-    expect(summary()).toMatch(/4 queries/);
-  });
-
-  it("step 8: the final polynomial, degree below 1, with the constant the folds end in", async () => {
-    await openStark();
-    await pause();
-    await jump("verify-final");
-    expect(summary()).toMatch(/final polynomial has degree below 1: all 4 are \d+/);
-    expect(drawingText()?.desc).toMatch(/Final polynomial has degree below 1: passes/);
+    expect(desc).toMatch(/Final polynomial has degree below 1: passes/);
+    expect(summary()).toMatch(/For each of the 4 queries/);
     // The constant is the one FRI ended on.
-    const constant = summary().match(/all 4 are (\d+)/)?.[1];
+    const constant = summary().match(/here the constant (\d+)/)?.[1];
+    expect(constant).toBeDefined();
     await jump("fri");
     expect(summary()).toContain(`all ${constant}: a constant`);
+  });
+
+  it("group 4: every opened row and pair of each query climbs its Merkle path to the committed root", async () => {
+    await openStark();
+    await pause();
+    await jump("verify-paths");
+    const desc = drawingText()?.desc ?? "";
+    for (const q of [0, 1, 2, 3]) {
+      expect(desc, `query ${q}`).toMatch(new RegExp(`Query ${q}: extended trace row \\d+: passes`));
+      expect(desc, `query ${q}`).toMatch(new RegExp(`Query ${q}: quotient row \\d+: passes`));
+      for (const r of [0, 1, 2, 3])
+        expect(desc, `query ${q}`).toMatch(
+          new RegExp(`Query ${q}: FRI round ${r} pair \\d+: passes`),
+        );
+    }
+    expect(summary()).toMatch(
+      /goes up its Merkle path, hash by hash, and must arrive at the committed root/,
+    );
   });
 });
 

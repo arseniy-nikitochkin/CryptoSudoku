@@ -45,13 +45,15 @@ function estimateText(figure: Extract<Figure, { measured: false; known: true }>)
   return "none in the spec";
 }
 
-/** Transactions the stub sends for one proof: one inline; buffer, chunks, verify steps and the final one, chunked. */
-export function stubTransactions(scheme: SchemeInfo): number {
-  if (scheme.delivery === "inline") return 1;
-  return 1 + stubChunks(scheme) + scheme.stub.verifyTransactions + 1;
+/**
+ * Transactions for one typical proof: one, or for a proof that is uploaded (7.5) one that opens
+ * the upload, one for each part, and one that verifies and pays.
+ */
+export function proofTransactions(scheme: SchemeInfo): number {
+  return scheme.delivery === "inline" ? 1 : 1 + stubChunks(scheme) + 1;
 }
 
-/** Upload transactions of a chunked stub proof. */
+/** Parts of a typical uploaded proof. */
 export function stubChunks(scheme: SchemeInfo): number {
   if (scheme.delivery === "inline" || scheme.stub.chunkBytes <= 0) return 0;
   return Math.ceil(scheme.stub.proofBytes / scheme.stub.chunkBytes);
@@ -61,20 +63,6 @@ export function stubChunks(scheme: SchemeInfo): number {
 export function stubProveMs(scheme: SchemeInfo): number {
   const s = scheme.stub;
   return s.loadProverMs + s.witnessMs + s.proveMs + s.serialiseMs;
-}
-
-/**
- * What one verification step of a chunked STARK proof checks (spec 8): the
- * first replays the transcript and makes the grinding and out-of-domain
- * checks, the last
- * checks the final polynomial, and the ones between check batches of queries.
- */
-export function verifyStepTopic(index: number, total: number): string {
-  if (total <= 1) return "The whole proof";
-  if (index === 0) return "Transcript, grinding and out-of-domain check";
-  if (index === total - 1) return "Final polynomial";
-  const batches = total - 2;
-  return batches === 1 ? "Queries" : `Queries, batch ${index} of ${batches}`;
 }
 
 /** Milliseconds as "2.7 s" or "800 ms". */
@@ -154,25 +142,19 @@ function row(
 /** The four figures the menus show for a board size, each with its mark. */
 export function figureRows(scheme: SchemeInfo, boxSide: BoxSide): readonly FigureRow[] {
   const f = scheme.figures;
-  const txs = stubTransactions(scheme);
+  const txs = proofTransactions(scheme);
   return [
     row("proof", "Proof size", f.proofSize, boxSide, `${formatInteger(scheme.stub.proofBytes)} B`),
     row("time", "Proving", f.browserProvingTime, boxSide, msText(stubProveMs(scheme))),
-    row(
-      "verify",
-      "Compute",
-      f.verifyCompute,
-      boxSide,
-      `${formatInteger(scheme.stub.verifyComputeUnits)} CU`,
-    ),
+    row("verify", "Compute", f.verifyCompute, boxSide, "unknown"),
     row("transactions", "Transactions", f.transactions, boxSide, formatInteger(txs)),
   ];
 }
 
-/** How the proof travels, in a few words: "Inline · 1 transaction", "Chunked · 31 transactions". */
+/** How the proof travels, in a few words: "Inline · 1 transaction", "Sent in parts · about 51 transactions". */
 export function deliveryText(scheme: SchemeInfo): string {
-  const txs = stubTransactions(scheme);
+  const txs = proofTransactions(scheme);
   return scheme.delivery === "inline"
     ? "Inline · 1 transaction"
-    : `Chunked · ${formatInteger(txs)} transactions`;
+    : `Sent in parts · about ${formatInteger(txs)} transactions`;
 }

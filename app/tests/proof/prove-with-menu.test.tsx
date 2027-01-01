@@ -99,17 +99,22 @@ describe("ProveWithMenu", () => {
     },
   );
 
-  it("the preview scheme shows no such warning, nor does a scheme that cannot be solved here", () => {
-    render(<ProveWithMenu scheme={65_003} boxSide={2} network="simulation" />);
+  it("the STARK scheme shows no one-party warning, nor does a scheme that cannot be solved here", () => {
+    render(<ProveWithMenu scheme={5} boxSide={2} network="simulation" />);
     expect(document.querySelector('[data-warning="one-party-setup"]')).toBeNull();
     cleanup();
     render(<ProveWithMenu scheme={777} boxSide={2} network="devnet" />);
     expect(document.querySelector('[data-warning="one-party-setup"]')).toBeNull();
   });
 
-  it("a preview scheme is marked as one on the simulation", () => {
-    render(<ProveWithMenu scheme={65_003} boxSide={2} network="simulation" />);
-    expect(document.body.textContent).toMatch(/preview/);
+  it("the STARK scheme is not marked as a preview on the simulation, and is offered on devnet", () => {
+    render(<ProveWithMenu scheme={5} boxSide={2} network="simulation" />);
+    expect(document.body.textContent).not.toMatch(/preview/i);
+    cleanup();
+    render(<ProveWithMenu scheme={5} boxSide={2} network="devnet" />);
+    expect(document.body.textContent).not.toMatch(/preview/i);
+    expect(document.querySelector("[data-scheme-unsupported]")).toBeNull();
+    expect(document.querySelector("input[type=radio]")).not.toBeNull();
   });
 
   it.each([
@@ -168,10 +173,10 @@ describe("ProveWithMenu", () => {
   it.each([
     ["an unknown id", 777, "devnet"],
     ["the unused 65001", 65_001, "simulation"],
-    ["a preview on devnet", 65_003, "devnet"],
+    ["the former preview id 65003 on devnet", 65_003, "devnet"],
     ["the retired preview 65002 on devnet", 65_002, "devnet"],
     ["the retired preview 65002 on the simulation", 65_002, "simulation"],
-    ["the unknown id 5", 5, "devnet"],
+    ["the unknown id 6", 6, "devnet"],
     ["scheme 0", 0, "simulation"],
   ] as const)(
     "%s is shown by its id, and the menu says it cannot be solved here",

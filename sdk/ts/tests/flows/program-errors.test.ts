@@ -161,7 +161,7 @@ describe("error names (spec 5.7)", () => {
     "DuplicateAccounts",
     "MintMismatch",
     "InvalidVault",
-    // Proof mode, 6032 to 6039.
+    // Proof mode, 6032 to 6040.
     "UnsupportedScheme",
     "BountyExpired",
     "BountyFull",
@@ -170,14 +170,15 @@ describe("error names (spec 5.7)", () => {
     "InvalidProofPoint",
     "InvalidProof",
     "InvalidVerifyingKey",
+    "UploadOutOfBounds",
   ];
 
-  it("codes 6000 to 6039 map to their names and nothing else does", () => {
+  it("codes 6000 to 6040 map to their names and nothing else does", () => {
     for (const [i, name] of names.entries()) {
       expect(programErrorName(6000 + i), String(6000 + i)).toBe(name);
     }
-    expect(names).toHaveLength(40);
-    for (const code of [0, 5999, 6040, 7000]) expect(programErrorName(code)).toBeNull();
+    expect(names).toHaveLength(41);
+    for (const code of [0, 5999, 6041, 7000]) expect(programErrorName(code)).toBeNull();
   });
 });
 

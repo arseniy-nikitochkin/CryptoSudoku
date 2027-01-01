@@ -14,6 +14,11 @@
  *   twice the limit). When a version sent may
  *   still land, it becomes `outcome-unknown`. When nothing reached the chain,
  *   it stays as it is.
+ * - A proof that is uploaded (spec 7.5): only the transaction that submits it
+ *   can win, so `signatures` and `fate` are of that one alone. An outcome that
+ *   is unknown while the proof was still being uploaded is no unknown win: the
+ *   network failed, or the action was stopped. What the upload left behind is
+ *   on the error as shown (`upload`).
  */
 
 import type { Address } from "@solana/kit";
@@ -41,9 +46,13 @@ function saysNothingSent(detail: ChainErrorDetail): boolean {
 /** What happened in the operation, besides its error. */
 export interface AfterSend {
   readonly action: OperationKind;
-  /** Every signature the operation made, in order. */
+  /** The signatures the operation's outcome depends on, in order. */
   readonly signatures: readonly string[];
   readonly fate: SentFate;
+  /** Whether parts of a proof were sent to its upload. */
+  readonly uploading: boolean;
+  /** The action was stopped from outside. */
+  readonly stopped: boolean;
   /** The SDK said the phase the transaction needed is over (`WrongPhaseError`). */
   readonly phaseOver: boolean;
   /** The bounty was fully won, or closed, before a version landed. */
@@ -60,6 +69,17 @@ export function afterSend(detail: ChainErrorDetail, what: AfterSend): ChainError
     signatures: what.signatures,
     bounty: what.bounty,
   };
+  if (detail.kind === "outcome-unknown" && what.uploading && what.signatures.length === 0) {
+    return what.stopped
+      ? { kind: "cancelled" }
+      : {
+          kind: "network",
+          reason: "timeout",
+          raw: "no answer while the proof was being uploaded",
+          txId: null,
+          mayHaveLanded: false,
+        };
+  }
   if (detail.kind === "cancelled") return what.signatures.length > 0 ? unknown : detail;
   if (detail.kind === "expired" && what.fate.kind === "failed") return { ...detail, feePaid: true };
   if (!saysNothingSent(detail)) return detail;

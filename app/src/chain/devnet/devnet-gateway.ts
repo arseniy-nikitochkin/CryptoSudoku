@@ -51,6 +51,7 @@ import {
   type BountyStatus,
   type BountyView,
   type ChainClock,
+  type ProofUploadAccount,
   SOL,
   type SolverStatus,
   type TokenAsset,
@@ -498,6 +499,10 @@ export class DevnetGateway implements ChainGateway {
 
   listSolverStatuses(solver: Address): Promise<readonly SolverStatus[]> {
     return this.reads.listSolverStatuses(solver);
+  }
+
+  listProofUploads(solver: Address): Promise<readonly ProofUploadAccount[]> {
+    return this.reads.listProofUploads(solver);
   }
 
   // ---------------------------------------------------------------- actions

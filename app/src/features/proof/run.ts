@@ -51,3 +51,16 @@ export function proverStartedAt(op: OperationView): number | null {
 export function isProving(op: OperationView | null): boolean {
   return op !== null && op.status === "running" && op.proof?.generated == null;
 }
+
+/** Whether an operation of `account` on `bounty` runs on the selected network, as far as this page knows. */
+export function useRunsOn(bounty: string, account: string | null): boolean {
+  const network = useSelectedNetwork();
+  const gateway = useChainGateway(network);
+  const state = useActivityState(gateway ? storesFor(gateway).activity : null);
+  return state.order.some((id) => {
+    const op = state.operations[id];
+    return (
+      op?.status === "running" && op.info?.bounty === bounty && op.info.actor.address === account
+    );
+  });
+}

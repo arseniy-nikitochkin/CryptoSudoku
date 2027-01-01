@@ -1,12 +1,11 @@
 /**
  * Proof schemes (spec 8 "Proof mode", 15.2, 15.5).
  *
- * The program's table has the built schemes, ids 1 to 4 (15.2). A scheme
- * that is not built has an id of the simulation's own, from 65,001, which the
- * program will not use; only the simulation offers it, marked as a preview.
+ * The app knows the schemes of the program's table, ids 1 to 5 (15.2), and
+ * offers the same ones on the simulation and on devnet.
  *
  * Figures (spec 8 "Figures"): what is measured, marked as measured and on
- * what (15.12, 15.14 to 15.16, `docs/compute.md`); otherwise the estimates of 15.4 and
+ * what (15.12, 15.14 to 15.17, `docs/compute.md`); otherwise the estimates of 15.4 and
  * 15.7, marked as estimates; where the spec gives none, the stub's
  * placeholder, marked as such. The stub provers' durations and proof sizes
  * drive the simulation's animation and are not figures of any scheme.
@@ -17,11 +16,11 @@ import type { BoxSide } from "../sudoku/board.ts";
 /** The three proof systems of 15.4, tried in that order. */
 export type ProofSystem = "groth16" | "plonk" | "stark";
 
-/** How a proof reaches the program: in the transaction that pays, or uploaded in chunks first (15.2). */
+/** How a proof reaches the program: in the transaction that pays, or uploaded in parts first (15.10). */
 export type ProofDelivery = "inline" | "chunked";
 
 /** Where an estimate comes from. */
-export type FigureSource = "spec 15.4" | "spec 15.5" | "spec 15.7";
+export type FigureSource = "spec 15.4" | "spec 15.5" | "spec 15.7" | "spec 15.17";
 
 /** The unit of a figure. */
 export type FigureUnit = "bytes" | "compute-units" | "transactions" | "seconds";
@@ -72,45 +71,29 @@ export interface StubPlaceholders {
   readonly witnessMs: number;
   readonly proveMs: number;
   readonly serialiseMs: number;
-  /** Compute units the stub verifier reports in total. */
-  readonly verifyComputeUnits: number;
   /**
-   * Transactions the verification is spread over: 1 when inline, else the
-   * total compute over {@link VERIFY_STEP_COMPUTE_LIMIT}, rounded up.
-   */
-  readonly verifyTransactions: number;
-  /**
-   * Chunked delivery only: proof bytes per upload transaction. Spec 15.7 says
-   * about 1,000; 960 is the round size that fits 1,232 bytes next to the
-   * compute-budget instructions (5.8).
+   * Chunked delivery only: proof bytes per upload transaction. 967 is the most
+   * that fits 1,232 bytes when the solver pays the fee (docs/compute.md).
    */
   readonly chunkBytes: number;
 }
 
-/** The scheme keys: the four built schemes, then the one of 15.4 that is not built. */
+/** The scheme keys, in the order of their ids. */
 export type SchemeKey =
   "groth16-arkworks" | "groth16-gnark" | "groth16-circom" | "plonk-gnark" | "stark-plonky3";
-
-/** The first id of the schemes only the simulation has (spec 8). */
-export const SIMULATION_SCHEME_IDS_FROM = 65_001;
 
 /** One proof scheme: a proof system and the toolchain that makes its proofs (15.2). */
 export interface SchemeInfo {
   readonly key: SchemeKey;
-  /** The `scheme` id: the program's (15.2), or the simulation's own from 65,001. */
+  /** The program's `scheme` id (15.2). */
   readonly id: number;
-  /** True for a scheme in the program's table (15.2); false for a preview the simulation alone offers. */
-  readonly built: boolean;
   readonly label: string;
   readonly system: ProofSystem;
   readonly toolchain: string;
   /** Step of 15.4 in which it is tried. */
   readonly step: 1 | 2 | 3;
   readonly delivery: ProofDelivery;
-  /**
-   * Board sizes it is offered for. A built scheme: the sizes its keys exist
-   * for (15.2). A preview: every size, so that it can be tried on any board.
-   */
+  /** Board sizes the program can check its proofs for (15.2). */
   readonly boxSides: readonly BoxSide[];
   readonly setup: "per-circuit" | "universal" | "none";
   /** The keys come from a setup run by one party, who could forge proofs (15.6). */
@@ -138,13 +121,6 @@ const range = (
   note: string | null = null,
 ): EstimatedFigure => ({ known: true, measured: false, min, max, unit, approximate, source, note });
 
-const unknown = (unit: FigureUnit, note: string): UnknownFigure => ({
-  known: false,
-  measured: false,
-  unit,
-  note,
-});
-
 const measured = (
   value: MeasuredFigure["value"],
   unit: FigureUnit,
@@ -158,21 +134,7 @@ export function measuredFor(figure: Figure, boxSide: BoxSide): number | null {
   return typeof figure.value === "number" ? figure.value : (figure.value[boxSide] ?? null);
 }
 
-/**
- * The most compute one verification step of a chunked proof may use, which
- * leaves room for the rest of its transaction (spec 8).
- */
-export const VERIFY_STEP_COMPUTE_LIMIT = 1_200_000;
-
-/** Verification steps for a total compute: as few as keep each step within the limit. */
-export function verifyStepsFor(totalComputeUnits: number): number {
-  return Math.max(1, Math.ceil(totalComputeUnits / VERIFY_STEP_COMPUTE_LIMIT));
-}
-
-/** Placeholder total of the STARK stub's verifier: the target of Mosaic's FRI-STARK verifier (spec 8, 15.7). */
-const STARK_VERIFY_COMPUTE = 9_400_000;
-
-/** Every board size: a preview is offered on all of them. */
+/** Every board size. */
 const ALL_SIZES: readonly BoxSide[] = [2, 3, 4];
 /** Three points of BLS12-381, compressed (15.4, 15.11). */
 const GROTH16_PROOF_MEASURED = measured(
@@ -197,6 +159,16 @@ export const PLONK_EXTRA_UNITS: Readonly<Record<BoxSide, number>> = {
 };
 /** What creating a bounty of scheme 4 costs above another: the program reads the scheme's key (docs/compute.md). */
 export const PLONK_CREATE_EXTRA_UNITS = 4_576;
+/** The scheme that uploads its proof, with the measured size of the stub's proof and of one part (spec 8, 15.17). */
+const STARK_PROOF_BYTES = 47_092;
+const STARK_PART_BYTES = 967;
+const STARK_TRANSACTIONS = 1 + Math.ceil(STARK_PROOF_BYTES / STARK_PART_BYTES) + 1;
+/**
+ * `submit_uploaded_proof_*` with a proof of scheme 5 (docs/compute.md, one
+ * run). It moves by some thousands of units from proof to proof, because the
+ * proof is random.
+ */
+export const STARK_SUBMIT_UNITS = { sol: 508_802, token: 510_411 } as const;
 /** The program's own verifier over the runtime's BLS12-381 syscalls (15.4, 15.11). */
 const OWN_VERIFIER = "The program's own BLS12-381 verifier, over the runtime's syscalls, unaudited";
 const ONE_TX = range(1, 1, "transactions", "spec 15.4", false);
@@ -209,17 +181,14 @@ const groth16Stub = (loadProverMs: number, proveMs: number): StubPlaceholders =>
   witnessMs: 300,
   proveMs,
   serialiseMs: 120,
-  verifyComputeUnits: 95_000,
-  verifyTransactions: 1,
   chunkBytes: 0,
 });
 
-/** Every scheme the app knows, built ones first, by id. */
+/** Every scheme the app knows, by id. */
 export const SCHEMES: readonly SchemeInfo[] = [
   {
     key: "groth16-arkworks",
     id: 1,
-    built: true,
     label: "Groth16 · arkworks",
     system: "groth16",
     toolchain: "arkworks 0.6.0 with ark-bls12-381",
@@ -256,7 +225,6 @@ export const SCHEMES: readonly SchemeInfo[] = [
   {
     key: "groth16-gnark",
     id: 2,
-    built: true,
     label: "Groth16 · gnark",
     system: "groth16",
     toolchain: "gnark 0.16.5",
@@ -292,7 +260,6 @@ export const SCHEMES: readonly SchemeInfo[] = [
   {
     key: "groth16-circom",
     id: 3,
-    built: true,
     label: "Groth16 · Circom",
     system: "groth16",
     toolchain: "Circom 2.2.3 with snarkjs 0.8.1",
@@ -328,7 +295,6 @@ export const SCHEMES: readonly SchemeInfo[] = [
   {
     key: "plonk-gnark",
     id: 4,
-    built: true,
     label: "PLONK · gnark",
     system: "plonk",
     toolchain: "gnark 0.16.5",
@@ -366,8 +332,6 @@ export const SCHEMES: readonly SchemeInfo[] = [
       witnessMs: 400,
       proveMs: 4_000,
       serialiseMs: 150,
-      verifyComputeUnits: 400_000,
-      verifyTransactions: 1,
       chunkBytes: 0,
     },
     notes: [
@@ -378,66 +342,59 @@ export const SCHEMES: readonly SchemeInfo[] = [
   },
   {
     key: "stark-plonky3",
-    id: SIMULATION_SCHEME_IDS_FROM + 2,
-    built: false,
+    id: 5,
     label: "STARK · Plonky3 (hiding)",
     system: "stark",
-    toolchain: "Plonky3 in hiding mode",
+    toolchain: "Plonky3 0.8.0 in its hiding mode",
     step: 3,
     delivery: "chunked",
-    boxSides: ALL_SIZES,
+    boxSides: [2],
     setup: "none",
     onePartySetup: false,
     postQuantum: "believed",
     devnetOnly: true,
-    browserProver: "Plonky3 compiled to WebAssembly (not built)",
-    verifier: "None reusable: ours to write (15.7)",
+    browserProver: "Our Rust prover over Plonky3 compiled to WebAssembly",
+    verifier: "The program's own verifier, written for this one statement, unaudited (15.17)",
     figures: {
-      proofSize: range(
-        1_000,
-        100_000,
+      proofSize: measured(
+        STARK_PROOF_BYTES,
         "bytes",
-        "spec 15.4",
-        true,
-        "kilobytes to about a hundred kilobytes; a 64-step Fibonacci proof is about 99 KB (15.7)",
+        "one proof (spec 15.17); the size changes with each proof, up to 48,660 bytes",
       ),
-      verifyCompute: range(
-        STARK_VERIFY_COMPUTE,
-        STARK_VERIFY_COMPUTE,
+      verifyCompute: measured(
+        { 2: STARK_SUBMIT_UNITS.sol },
         "compute-units",
-        "spec 15.7",
-        true,
-        "the target of Mosaic's unfinished FRI-STARK verifier, assumed for want of a measurement: neither a Plonky3 figure nor one for this statement. The two examples of 15.4 that verify in one transaction after their upload, 1.1 to 1.3 million, verify other statements",
+        "the whole submit_uploaded_proof_sol instruction, measured with Mollusk on the devnet build (docs/compute.md); it changes a little with each proof",
       ),
       transactions: range(
-        null,
-        100,
+        STARK_TRANSACTIONS,
+        STARK_TRANSACTIONS,
         "transactions",
-        "spec 15.7",
+        "spec 15.17",
         true,
-        "on the order of a hundred upload transactions for a 99 KB proof at about 1,000 bytes each",
+        "one that opens the upload, one for each part of a proof, and one that verifies and pays",
       ),
-      browserProvingTime: unknown(
+      browserProvingTime: measured(
+        { 2: 600 },
         "seconds",
-        "The spec gives none; ShorStop reports hiding adds 50 to 80 percent to proving time (15.7).",
+        "headless Chrome on one laptop, in one thread, 0.5 to 0.7 s from proof to proof (spec 15.17)",
       ),
     },
     stub: {
       placeholder: true,
-      proofBytes: 24_000,
+      proofBytes: STARK_PROOF_BYTES,
       loadProverMs: 900,
       witnessMs: 300,
-      proveMs: 6_000,
+      proveMs: 2_500,
       serialiseMs: 200,
-      verifyComputeUnits: STARK_VERIFY_COMPUTE,
-      verifyTransactions: verifyStepsFor(STARK_VERIFY_COMPUTE),
-      chunkBytes: 960,
+      chunkBytes: STARK_PART_BYTES,
     },
     notes: [
-      "Not built: only the simulation offers it.",
-      "A time-boxed experiment (15.4 step 3); the chunked path is designed only if it starts, so the preview only illustrates it.",
-      "The stub's 24,000-byte proof is a placeholder chosen to keep the animation short.",
-      "Chunks are needed for the proof's size, over 1,232 bytes. The preview also assumes its verification needs more than one transaction's 1.4 million compute units, so it verifies in steps.",
+      "It needs no setup, so there are no keys that anyone could misuse.",
+      "The proof is too large for one transaction, so it is uploaded in parts first. The deposit for the upload comes back with the prize.",
+      "It is built for 4x4 boards only, as an experiment (15.17).",
+      "Its settings give 81 proven bits of security. Real money would need 100 or more, which makes the proof several times larger.",
+      "The verifier is ours and unaudited, so it is for devnet only (15.17).",
     ],
   },
 ];
@@ -454,13 +411,8 @@ export function schemeByKey(key: SchemeKey): SchemeInfo {
   return found;
 }
 
-/** Whether a scheme is a preview: not built, offered by the simulation alone (spec 8). */
-export function isPreviewScheme(id: number): boolean {
-  return schemeById(id)?.built === false;
-}
-
 /** The schemes this app has a prover for on devnet (`devnet/provers.ts`). */
-export const DEVNET_PROVER_SCHEMES: readonly number[] = [1, 2, 3, 4];
+export const DEVNET_PROVER_SCHEMES: readonly number[] = [1, 2, 3, 4, 5];
 
 /**
  * Whether this app can prove for a scheme and board size: on the simulation

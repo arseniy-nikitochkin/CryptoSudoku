@@ -21,6 +21,7 @@ import { EmptyState } from "../../ui/EmptyState.tsx";
 import { IconGrid } from "../../ui/icons.tsx";
 import { Loading } from "../../ui/Skeleton.tsx";
 import { MINE_COLUMNS, MineRowsSkeleton, MineTable } from "./MineRows.tsx";
+import { ProofUploads } from "./ProofUploads.tsx";
 
 const COLUMNS = ["Bounty", "Status", "Next action"] as const;
 
@@ -218,6 +219,7 @@ export function MySubmissionsList() {
     return (
       <>
         <StaleNotice error={query.error} onRetry={query.retry} />
+        <ProofUploads solver={signer.address} />
         <EmptyState
           name="my-submissions"
           figure="track"
@@ -239,6 +241,7 @@ export function MySubmissionsList() {
   return (
     <>
       <StaleNotice error={query.error} onRetry={query.retry} />
+      <ProofUploads solver={signer.address} />
       <MineTable columns={COLUMNS}>
         {query.data.map((row) => (
           <Row key={row.status.bounty} row={row} />

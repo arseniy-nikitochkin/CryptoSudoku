@@ -287,20 +287,15 @@ export interface WinnerRecordAccount {
   readonly bountyCreatedSlot: number;
 }
 
-/** A buffer that receives a chunked proof: the simulation's STARK preview only (spec 8, 15.7). */
-export interface ProofBufferAccount {
+/** A ProofUpload account (15.10): it holds a proof that does not fit one transaction, until it is submitted. */
+export interface ProofUploadAccount {
   readonly address: Address;
-  readonly provisional: true;
   readonly bounty: Address;
-  readonly owner: Address;
-  readonly bountyCreatedSlot: number;
-  readonly scheme: number;
+  readonly solver: Address;
+  /** Bytes it has room for; they may not all be written. */
   readonly proofBytes: number;
-  readonly chunkBytes: number;
-  readonly chunksWritten: number;
-  readonly chunkCount: number;
-  readonly verifySteps: number;
-  readonly verifyStepsDone: number;
+  /** Its deposit, returned to the solver when it is closed. */
+  readonly lamports: bigint;
 }
 
 // ---------------------------------------------------------------- phases and status
@@ -427,8 +422,6 @@ export interface BountyView {
   readonly asset: Asset;
   readonly status: BountyStatus;
   readonly winners: readonly WinnerEntry[];
-  /** True for a proof-mode bounty whose scheme is a preview, not built (spec 8): the simulation's only. */
-  readonly preview: boolean;
 }
 
 /** The solver's result (spec 8 "Solver mode"). */

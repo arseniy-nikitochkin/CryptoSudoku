@@ -393,9 +393,7 @@ export function QuotientDrawing(props: StarkDrawingProps) {
     <RibbonRow
       items={ribbon}
       t={span(p, 0.88, 1)}
-      drawn={
-        mode === "drawn" ? "The stub composes nothing: the shapes are drawn, not computed." : null
-      }
+      drawn={mode === "drawn" ? "The shapes are drawn, not computed." : null}
     />
   );
 

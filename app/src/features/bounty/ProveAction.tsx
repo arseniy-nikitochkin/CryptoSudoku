@@ -3,9 +3,10 @@ import type { ProveAndSubmitResult } from "../../chain/gateway.ts";
 import { measuredFor, schemeById } from "../../chain/schemes.ts";
 import { intentHandlers, lazyWithPreload, usePreloadOnIdle } from "../../lib/preload.ts";
 import { Button } from "../../ui/Button.tsx";
+import type { ProofView } from "../activity/model.ts";
 import type { BoxSide } from "../board/index.ts";
 import { LiveTheatre } from "../hood/lazy.ts";
-import { msText } from "../proof/figures.ts";
+import { msText, proofTransactions } from "../proof/figures.ts";
 import { canSolveHere, type ProofNetwork } from "../proof/offered.ts";
 import { ProveWithMenu } from "../proof/ProveWithMenu.tsx";
 import { isProving, proverStartedAt, useProofOperation } from "../proof/run.ts";
@@ -72,9 +73,11 @@ export function ProveAction({
           network={network}
           proving={proving}
           startedAt={op ? proverStartedAt(op) : null}
+          parts={op?.proof ?? null}
           onCancel={onCancel}
         />
       ) : null}
+      {provable && !running ? <UploadNote scheme={scheme} /> : null}
       {provable ? (
         <Button
           {...intentHandlers(LiveTheatre.preload)}
@@ -101,6 +104,19 @@ export function ProveAction({
   );
 }
 
+/** Before the start of a proof that is uploaded (spec 7.5): how many transactions, and the deposit. */
+function UploadNote({ scheme: id }: { scheme: number }) {
+  const scheme = schemeById(id);
+  if (scheme?.delivery !== "chunked") return null;
+  return (
+    <p className="text-ink-muted text-sm" data-upload-note="">
+      This proof is too large for one transaction, so it is sent in about{" "}
+      {proofTransactions(scheme)} transactions. Your wallet pays a deposit for the upload, up to
+      0.13 SOL, and it comes back with the prize.
+    </p>
+  );
+}
+
 /** The proof while it runs: where, the time so far beside the time measured, and the cancel. */
 function Proving({
   scheme: id,
@@ -108,6 +124,7 @@ function Proving({
   network,
   proving,
   startedAt,
+  parts,
   onCancel,
 }: {
   scheme: number;
@@ -115,6 +132,8 @@ function Proving({
   network: ProofNetwork;
   proving: boolean;
   startedAt: number | null;
+  /** The proof's parts, for one that is uploaded. */
+  parts: Pick<ProofView, "chunkTotal" | "chunkCounts" | "chunksHeld"> | null;
   onCancel: () => void;
 }) {
   const [now, setNow] = useState(() => Date.now());
@@ -129,6 +148,28 @@ function Proving({
   const size = `${boxSide * boxSide}x${boxSide * boxSide}`;
   const elapsed = startedAt === null ? 0 : Math.max(0, now - startedAt);
   if (!proving) {
+    const uploaded = scheme?.delivery === "chunked";
+    const total = uploaded ? (parts?.chunkTotal ?? 0) : 0;
+    const written = Math.min(
+      total,
+      (parts?.chunksHeld ?? 0) +
+        (parts?.chunkCounts.written ?? 0) +
+        (parts?.chunkCounts.confirmed ?? 0),
+    );
+    if (uploaded && total === 0) {
+      return (
+        <p className="text-ink-muted text-sm animate-enter" data-proving="opening">
+          The proof is ready. Opening the upload, which takes the deposit from your wallet.
+        </p>
+      );
+    }
+    if (total > 0 && written < total) {
+      return (
+        <p className="text-ink-muted text-sm animate-enter" data-proving="uploading">
+          The proof is ready. Sending it in parts: {written} of {total} written.
+        </p>
+      );
+    }
     return (
       <p className="text-ink-muted text-sm animate-enter" data-proving="sending">
         The proof is ready. Sending it to the program, which checks it and pays in the same

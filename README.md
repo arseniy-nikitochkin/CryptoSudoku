@@ -118,9 +118,10 @@ The provers that make proofs in a browser and in Node are built from Rust and Go
 pnpm build:prover arkworks   # Rust
 pnpm build:prover gnark      # Go
 pnpm build:prover gnark-plonk
+pnpm build:prover plonky3    # Rust
 ```
 
-The first adds the `wasm32-unknown-unknown` target to the Rust toolchain and installs `wasm-bindgen-cli` into `target/tools/` on the first run (it compiles, a few minutes). Building the SDKs and the app needs none of this. The keys the provers read are in `circuits/*/keys/` and stay as they are: bounties already made depend on them (spec 15.2).
+The Rust ones add the `wasm32-unknown-unknown` target to the Rust toolchain and install `wasm-bindgen-cli` into `target/tools/` on the first run (it compiles, a few minutes). Building the SDKs and the app needs none of this. The keys the provers read are in `circuits/*/keys/` and stay as they are: bounties already made depend on them (spec 15.2).
 
 The keys of the PLONK scheme are derived from the published output of Ethereum's KZG ceremony, so anyone can repeat the derivation and compare. This checks the downloaded file against its SHA-256 and the committed keys against what it derives, and writes nothing in the repository:
 
@@ -343,6 +344,7 @@ program/              Pinocchio program
 crates/sudoku-core/   no_std board and solution checks, with property tests and shared vectors
 circuits/arkworks/    circuit, native prover, keys and test-key setup of the first proof scheme
 circuits/arkworks-wasm/  the same prover for browsers and Node, built by `pnpm build:prover`
+circuits/plonky3-wasm/   the fifth scheme's prover for browsers and Node, built the same way
 circuits/gnark/       circuit, prover, keys and test-key setup of the second proof scheme, in Go; plonk/ and keys/plonk/ of the fourth
 circuits/circom/      circuit and keys of the third proof scheme, in Circom
 circuits/vectors/     test vectors shared by the program, the circuits and the SDKs

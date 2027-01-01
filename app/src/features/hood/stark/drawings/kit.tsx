@@ -142,11 +142,9 @@ const NOT_REACHED_TEXT: Readonly<Record<string, string>> = {
   "Not reached: there is no proof to upload.":
     "The browser made no proof, so nothing is uploaded and no transaction is sent.",
   "Not reached: there is no proof to verify.":
-    "The browser made no proof, so no verification transaction is sent.",
-  "Not reached: an earlier step failed.":
-    "An earlier verification step failed. The program stops there, and this step's transaction is never sent.",
-  "Not reached: the proof was not accepted.":
-    "The proof was not accepted, so the program records no winner and pays nothing.",
+    "The browser made no proof, so the program has nothing to check.",
+  "Not reached: an earlier check failed.":
+    "An earlier check failed. The program stops there, and the whole transaction fails.",
 };
 
 /** The one hint of a drawing that was not reached: its reason. */

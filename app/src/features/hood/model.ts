@@ -70,18 +70,16 @@ export interface LiveFacts {
   readonly stub: boolean;
   /** Bytes of the proof: the stub's on the simulation. */
   readonly proofBytes: number | null;
-  /** The transaction that carries the proof, inline: its size and the limit. */
+  /** The transaction that carries the proof, or checks the uploaded one: its size and the limit. */
   readonly txBytes: number | null;
   readonly txMaxBytes: number | null;
-  /** Compute units the proof's transaction used: the simulation's figure, or the one read on devnet. */
+  /** Compute units that transaction used: the simulation's figure, or the one read on devnet. */
   readonly computeUnits: number | null;
   /** Chunked delivery: chunks confirmed of the total. */
   readonly chunks: { readonly confirmed: number; readonly total: number } | null;
-  /** Chunked delivery: verification steps confirmed of the total. */
-  readonly verifySteps: { readonly confirmed: number; readonly total: number } | null;
   /** The run's outcome in words, once known. */
   readonly result: string | null;
-  /** The operation's proof, for a track that draws each chunk and verification step. */
+  /** The operation's proof, for a track that draws each part of an upload. */
   readonly proof: ProofView | null;
 }
 
@@ -191,16 +189,13 @@ export interface HoodStage<D = unknown> {
 }
 
 /**
- * How a chunked track's stages follow the run's transactions (spec 8: "For a
- * STARK, the upload and each verification step follow their transactions").
+ * How a chunked track's stages follow the run's transactions (spec 8). The
+ * verifier's stages need no mapping: one transaction checks the uploaded
+ * proof, and they play as they do for a proof inside its transaction.
  */
 export interface ChunkedMapping {
-  /** The stage driven by opening the proof buffer and the chunk uploads. */
+  /** The stage driven by opening the proof upload and writing its parts. */
   readonly upload: string;
-  /** The stage driven by verification step `index` (from 0) of `total`. */
-  verifyStage(index: number, total: number): string;
-  /** The stage driven by the final transaction, which checks again, records the winner and pays. */
-  readonly finish: string;
 }
 
 /** A proof system's show: its stages in order and how to compute their data. */

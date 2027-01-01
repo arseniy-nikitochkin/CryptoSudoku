@@ -5,7 +5,7 @@
  * (STARK)"). The verifier reads only the public inputs (the givens and the
  * wallet) and the proof bytes.
  *
- * - An honest proof is accepted.
+ * - An honest proof is accepted by all four groups of checks.
  * - Flipping any one byte of a sample of the proof's bytes, spread over every
  *   part of it and over every one of its segments, is rejected.
  * - A proof made for one sample wallet fails for the other, at the
@@ -49,17 +49,19 @@ const verify = (
   wallet = SAMPLE_WALLET_A,
 ) => verifyStarkProof(bytes, givens, wallet);
 
-/** The step and check that failed, for a message that says where. */
+/** The group and check that failed, for a message that says where. */
 const where = (v: StarkVerification) =>
-  v.firstFailure ? `${v.firstFailure.id} (step ${v.firstFailure.step})` : "accepted";
+  v.firstFailure ? `${v.firstFailure.id} (group ${v.firstFailure.group})` : "accepted";
 
 describe("an honest proof", () => {
-  it("is accepted for the givens and wallet it was made for, by all 8 steps", async () => {
+  it("is accepted for the givens and wallet it was made for, by all four groups of checks", async () => {
     const v = await verify(proof);
     expect(where(v)).toBe("accepted");
     expect(v.accepted).toBe(true);
-    expect(v.steps).toHaveLength(8);
-    expect(v.steps.map((s) => s.outcome)).toEqual(Array(8).fill("pass"));
+    expect(v.groups).toHaveLength(4);
+    expect(v.groups.map((g) => g.outcome)).toEqual(Array(4).fill("pass"));
+    expect(v.groups.map((g) => g.index)).toEqual([0, 1, 2, 3]);
+    expect(v.groups.every((g) => g.checks.length > 0)).toBe(true);
   });
 
   it("is accepted from the verifier's side alone: only the givens, the wallet and the bytes are read", async () => {
@@ -102,7 +104,7 @@ describe("flipping one byte of the proof", () => {
     expect(accepted, `bytes whose flip was accepted, of ${positions.length} tried`).toEqual([]);
   }, 120_000);
 
-  it("a flip in each kind of segment fails at the check that owns it: roots and paths at the Merkle checks, the nonce at grinding", async () => {
+  it("a flip in each kind of segment fails at the check that owns it: paths at the Merkle path group, the nonce never accepted", async () => {
     const firstOfKind = (kind: string, query: number | null = 0) =>
       anatomy.segments.find((s) => s.kind === kind && (s.query === null || s.query === query));
     const failure = async (at: number) => {
@@ -117,15 +119,15 @@ describe("flipping one byte of the proof", () => {
     expect(salt).toBeDefined();
     const bySalt = await failure((salt as { offset: number }).offset);
     expect(bySalt.firstFailure?.kind).toBe("trace-path");
-    expect(bySalt.firstFailure?.step).toBe(2);
+    expect(bySalt.firstFailure?.group).toBe(3);
     // The quotient opening's path.
     const path = anatomy.segments.find(
       (s) => s.kind === "path" && s.query === 0 && s.opening === "quotient",
     );
     const byPath = await failure((path as { offset: number }).offset);
     expect(byPath.firstFailure?.kind).toBe("quotient-path");
-    expect(byPath.firstFailure?.step).toBe(3);
-    // The nonce: grinding fails (or, with 1 in 256, the new queries' paths do), always at step 1 or later, never accepted.
+    expect(byPath.firstFailure?.group).toBe(3);
+    // The nonce: grinding fails (or, with 1 in 256, the new queries' paths do), never accepted.
     const nonce = firstOfKind("nonce");
     const byNonce = await failure((nonce as { offset: number }).offset);
     expect(byNonce.accepted).toBe(false);
@@ -133,7 +135,7 @@ describe("flipping one byte of the proof", () => {
     const root = firstOfKind("root");
     const byRoot = await failure((root as { offset: number }).offset);
     expect(byRoot.accepted).toBe(false);
-    expect(byRoot.firstFailure?.step).toBeLessThanOrEqual(2);
+    expect([0, 3]).toContain(byRoot.firstFailure?.group);
   });
 
   it("a proof one byte short or one byte long is rejected at its layout", async () => {
@@ -141,7 +143,7 @@ describe("flipping one byte of the proof", () => {
       const v = await verify(bytes);
       expect(v.accepted).toBe(false);
       expect(v.firstFailure?.kind).toBe("layout");
-      expect(v.firstFailure?.step).toBe(1);
+      expect(v.firstFailure?.group).toBe(0);
     }
   });
 
@@ -152,16 +154,16 @@ describe("flipping one byte of the proof", () => {
 });
 
 describe("a proof made for one wallet and sent from another", () => {
-  it("made for sample wallet A, verified for B, fails at the out-of-domain check, step 1, with a different ζ", async () => {
+  it("made for sample wallet A, verified for B, fails at the out-of-domain check, in the first group, with a different ζ", async () => {
     const forB = await verify(proof, SAMPLE_GIVENS, SAMPLE_WALLET_B);
     expect(forB.accepted).toBe(false);
     expect(forB.firstFailure?.id).toBe("ood");
     expect(forB.firstFailure?.kind).toBe("out-of-domain");
-    expect(forB.firstFailure?.step).toBe(1);
+    expect(forB.firstFailure?.group).toBe(0);
     expect(forB.outOfDomain?.holds).toBe(false);
-    // Step 1 fails; the later steps are never sent.
-    expect(forB.steps[0]?.outcome).toBe("fail");
-    expect(forB.steps.slice(1).map((s) => s.outcome)).toEqual(Array(7).fill("not-reached"));
+    // The first group fails; the verifier stops there, so the later groups are not reached.
+    expect(forB.groups[0]?.outcome).toBe("fail");
+    expect(forB.groups.slice(1).map((g) => g.outcome)).toEqual(Array(3).fill("not-reached"));
     const forA = await verify(proof);
     expect(forB.challenges?.zeta).not.toBe(forA.challenges?.zeta);
     expect(forA.outOfDomain?.holds).toBe(true);
@@ -180,7 +182,7 @@ describe("a proof made for one wallet and sent from another", () => {
     const forA = await verify(bytes, SAMPLE_GIVENS, SAMPLE_WALLET_A);
     expect(forA.accepted).toBe(false);
     expect(forA.firstFailure?.id).toBe("ood");
-    expect(forA.firstFailure?.step).toBe(1);
+    expect(forA.firstFailure?.group).toBe(0);
   });
 
   it("the other pair of fixed sample wallets, and the other board, behave the same", async () => {
@@ -194,10 +196,10 @@ describe("a proof made for one wallet and sent from another", () => {
     });
     expect(made.verdict.outcome).toBe("rejected");
     expect(made.verification?.firstFailure?.id).toBe("ood");
-    expect(made.verification?.firstFailure?.step).toBe(1);
+    expect(made.verification?.firstFailure?.group).toBe(0);
   });
 
-  it("the copied-proof variation of the lab: the proof is rejected at step 1, with the two transcripts parting at the wallet", async () => {
+  it("the copied-proof variation of the lab: the proof is rejected in the first group, with the two transcripts parting at the wallet", async () => {
     const run = (await starkTrack.prepare(labInput("copied-proof"))) as StarkRun;
     expect(run.verdict.outcome).toBe("rejected");
     expect(run.verification?.firstFailure?.id).toBe("ood");
@@ -233,7 +235,7 @@ describe("givens that differ in one cell", () => {
     other[0] = 2; // the solution's own value at an empty cell: still not the statement the proof was made for
     const v = await verify(proof, other);
     expect(v.firstFailure?.id).toBe("ood");
-    expect(v.firstFailure?.step).toBe(1);
+    expect(v.firstFailure?.group).toBe(0);
   });
 
   it("givens of the wrong length are refused rather than read", () => {

@@ -56,7 +56,7 @@ import {
   waitFor,
 } from "./helpers.tsx";
 import { plonkRun, submitTx, withRejectedProof } from "./plonk-helpers.tsx";
-import { starkRun, withFailedStep } from "./stark-helpers.tsx";
+import { starkRun, withFailedSubmit } from "./stark-helpers.tsx";
 
 vi.setConfig({ testTimeout: 60_000 });
 
@@ -257,7 +257,6 @@ const more = {} as Record<
   | "plonkNeverLands"
   | "starkOpen"
   | "starkUpload"
-  | "starkStep"
   | "starkFinal"
   | "starkExpiresMidway"
   | "starkCancelledWitness",
@@ -292,14 +291,13 @@ beforeAll(async () => {
   more.starkUpload = await endedRun("stark-plonky3", (e, l) => {
     if (e.type === "chunk" && e.stage === "written") l.drop();
   });
-  more.starkStep = await endedRun("stark-plonky3", (e, l) => {
-    if (e.type === "verify.step" && e.stage === "confirmed" && e.index === 2) l.drop();
-  });
+  // The upload is complete: the transaction that checks, and whatever follows it, is lost.
   more.starkFinal = await endedRun("stark-plonky3", (e, l) => {
-    if (e.type === "verify.step" && e.stage === "confirmed" && e.index === e.total - 1) l.drop();
+    if (e.type === "step.finished" && e.step === "upload-proof") l.drop();
   });
+  // The bounty expires after the upload: the transaction that checks is refused before the verifier.
   more.starkExpiresMidway = await endedRun("stark-plonky3", (e, l) => {
-    if (e.type === "verify.step" && e.stage === "confirmed" && e.index === 1) l.expire();
+    if (e.type === "step.finished" && e.step === "upload-proof") l.expire();
   });
   more.starkCancelledWitness = await endedRun("stark-plonky3", (e, l) => {
     if (e.type === "step.started" && e.step === "compute-witness") l.abort();
@@ -619,8 +617,8 @@ const ENDINGS: readonly Ending[] = [
     never: /before the verifier/i,
   },
   {
-    name: "stark: a verification step is rejected",
-    scene: () => liveScene(STARK, stark, withFailedStep(stark, 2)),
+    name: "stark: the transaction that checks the proof is rejected by the verifier",
+    scene: () => liveScene(STARK, stark, withFailedSubmit(stark)),
     variation: "copied-proof",
     says: /reject|did not accept/i,
     never: /before the verifier/i,
@@ -661,7 +659,7 @@ const ENDINGS: readonly Ending[] = [
     not: ["copied-proof", "wrong-solution"],
   },
   {
-    name: "stark: the transaction that opens the buffer is lost",
+    name: "stark: the transaction that opens the upload is lost",
     scene: () => liveScene(STARK, more.starkOpen),
     says: /land|expire|gave up|given up|not sent|did not/i,
     never: NOT_THE_VERIFIER,
@@ -675,24 +673,17 @@ const ENDINGS: readonly Ending[] = [
     not: ["copied-proof", "wrong-solution"],
   },
   {
-    name: "stark: a transaction is lost during a verification step",
-    scene: () => liveScene(STARK, more.starkStep),
-    says: /land|expire|gave up|given up|not sent|did not/i,
-    never: NOT_THE_VERIFIER,
-    not: ["copied-proof", "wrong-solution"],
-  },
-  {
-    name: "stark: the final transaction is lost",
+    name: "stark: the transaction that checks the proof is lost",
     scene: () => liveScene(STARK, more.starkFinal),
     says: /land|expire|gave up|given up|not sent|did not/i,
     never: NOT_THE_VERIFIER,
     not: ["copied-proof", "wrong-solution"],
   },
   {
-    name: "stark: the bounty expires while the steps run, so the final transaction refuses a proof that passed",
+    name: "stark: the bounty expires while the upload runs, so the transaction that checks refuses it before the verifier",
     scene: () => liveScene(STARK, more.starkExpiresMidway),
-    says: /after|passed|later/i,
-    never: /before the verifier|did not accept the proof|rejected/i,
+    says: /before the verifier|refused/i,
+    never: /did not accept the proof|rejected/i,
     not: ["copied-proof", "wrong-solution"],
   },
   {
@@ -721,21 +712,26 @@ const ENDINGS: readonly Ending[] = [
 
 describe("how a live run can end", () => {
   it("the runs behave as the endings below assume", () => {
-    // Each STARK run was cut at the transaction its name says.
+    // Each STARK run was cut at the transaction its name says, not counting the close of its upload
+    // that follows a failure.
     const lastTx = (r: ProofRun) =>
-      (r.events.filter((e) => e.type === "tx.built").at(-1) as unknown as { label: string }).label;
-    expect(lastTx(more.starkOpen)).toBe("open-proof-buffer");
-    expect(lastTx(more.starkUpload)).toBe("write-proof-chunk");
-    expect(lastTx(more.starkStep)).toBe("verify-proof-step");
-    expect(lastTx(more.starkFinal)).toBe("submit-buffered-proof");
-    expect(lastTx(more.starkExpiresMidway)).toBe("submit-buffered-proof");
+      (
+        r.events
+          .filter((e) => e.type === "tx.built")
+          .filter((e) => (e as unknown as { label: string }).label !== "close-proof-upload")
+          .at(-1) as unknown as { label: string }
+      ).label;
+    expect(lastTx(more.starkOpen)).toBe("open-proof-upload");
+    expect(lastTx(more.starkUpload)).toBe("write-proof-upload");
+    expect(lastTx(more.starkFinal)).toBe("submit-proof");
+    expect(lastTx(more.starkExpiresMidway)).toBe("submit-proof");
     expect(g16.expired.error).not.toBeNull();
     expect(g16.cancelled.error).toMatchObject({ detail: { kind: "cancelled" } });
     expect(g16.neverLands.error).toMatchObject({ detail: { kind: "expired" } });
     expect(g16.good.error).toBeNull();
     expect(g16.cancelledWitness.error).toMatchObject({ detail: { kind: "cancelled" } });
     expect(more.plonkNeverLands.error).toMatchObject({ detail: { kind: "expired" } });
-    for (const k of ["starkOpen", "starkUpload", "starkStep", "starkFinal"] as const)
+    for (const k of ["starkOpen", "starkUpload", "starkFinal"] as const)
       expect(more[k].error, k).toMatchObject({ detail: { kind: "expired" } });
     expect(more.starkExpiresMidway.error).toMatchObject({ detail: { kind: "program" } });
     expect(more.starkCancelledWitness.error).toMatchObject({ detail: { kind: "cancelled" } });
@@ -1205,7 +1201,7 @@ function withUnknownEnding(run: ProofRun, cut: UnknownCut): ChainEvent[] {
   const extra: ChainEvent[] = [];
   if (cut.alsoFinal) {
     const final = raw.find(
-      (e, i) => mine(e, i) && e.type === "tx.built" && e.label === "submit-buffered-proof",
+      (e, i) => mine(e, i) && e.type === "tx.built" && e.label === "submit-proof",
     );
     if (!final) throw new Error("the run has no final transaction");
     for (const step of TX_STEPS.slice(0, TX_STEPS.indexOf(cut.alsoFinal) + 1)) {
@@ -1215,9 +1211,8 @@ function withUnknownEnding(run: ProofRun, cut: UnknownCut): ChainEvent[] {
     }
   }
   const lastTx = cut.alsoFinal
-    ? (raw.find(
-        (e, i) => mine(e, i) && e.type === "tx.built" && e.label === "submit-buffered-proof",
-      )?.txId as string)
+    ? (raw.find((e, i) => mine(e, i) && e.type === "tx.built" && e.label === "submit-proof")
+        ?.txId as string)
     : tx.txId;
   const all = [...kept, ...extra].filter(
     (e) => !(cut.unnamed && e.type === "tx.built" && (e as unknown as RawEvent).txId === lastTx),
@@ -1276,10 +1271,9 @@ function expectedStages(c: UnknownCase): Record<string, Expected | readonly Expe
   return out;
 }
 
-const STARK_FINAL_OPEN = {
-  "verify-final": "not-reached",
-  "final-transaction": "not-reached",
-} as const;
+/** The four groups of checks happen inside the one transaction that checks the proof. */
+const CHECKS = ["verify-transcript", "verify-grinding", "verify-folds", "verify-paths"] as const;
+const checks = (state: Expected) => Object.fromEntries(CHECKS.map((id) => [id, state]));
 const UNKNOWN_CASES: readonly UnknownCase[] = [
   {
     name: "groth16, sent",
@@ -1313,143 +1307,87 @@ const UNKNOWN_CASES: readonly UnknownCase[] = [
     name: "stark, in the upload",
     track: STARK,
     run: () => stark,
-    cut: { label: "write-proof-chunk", upTo: "sent" },
+    cut: { label: "write-proof-upload", upTo: "sent" },
     kind: "unknown-step",
-    stages: {
-      upload: "unknown",
-      "verify-transcript": "not-reached",
-      "verify-queries": "not-reached",
-      ...STARK_FINAL_OPEN,
-    },
+    stages: { upload: "unknown", ...checks("not-reached") },
   },
   {
-    name: "stark, in a middle verification step",
+    name: "stark, in the opening of the upload",
     track: STARK,
     run: () => stark,
-    cut: { label: "verify-proof-step", nth: 2, upTo: "sent" },
+    cut: { label: "open-proof-upload", upTo: "sent" },
     kind: "unknown-step",
-    stages: {
-      upload: "done",
-      "verify-transcript": "done",
-      "verify-queries": "unknown",
-      ...STARK_FINAL_OPEN,
-    },
+    stages: { upload: "unknown", ...checks("not-reached") },
   },
   {
-    name: "stark, in the final transaction, sent",
+    name: "stark, in the transaction that checks, sent",
     track: STARK,
     run: () => stark,
-    cut: { label: "submit-buffered-proof", upTo: "sent" },
+    cut: { label: "submit-proof", upTo: "sent" },
     kind: "unknown",
-    stages: {
-      upload: "done",
-      "verify-transcript": "done",
-      "verify-queries": "done",
-      "verify-final": "done",
-      "final-transaction": "unknown",
-    },
+    stages: { upload: "done", ...checks("unknown") },
   },
   {
-    name: "stark, in the final transaction, signed and no send reported",
+    name: "stark, in the transaction that checks, signed and no send reported",
     track: STARK,
     run: () => stark,
-    cut: { label: "submit-buffered-proof", upTo: "signed" },
+    cut: { label: "submit-proof", upTo: "signed" },
     kind: "unknown",
-    stages: {
-      upload: "done",
-      "verify-transcript": "done",
-      "verify-queries": "done",
-      "verify-final": "done",
-      "final-transaction": "unknown",
-    },
+    stages: { upload: "done", ...checks("unknown") },
   },
   {
-    name: "stark, the final transaction built and never signed, every step landed",
+    name: "stark, the transaction that checks built and never signed, every part landed",
     track: STARK,
     run: () => stark,
-    cut: { label: "submit-buffered-proof", upTo: "built" },
+    cut: { label: "submit-proof", upTo: "built" },
     kind: "unknown-step",
-    stages: {
-      upload: "done",
-      "verify-transcript": "done",
-      "verify-queries": "done",
-      "verify-final": "done",
-      "final-transaction": "not-reached",
-    },
+    stages: { upload: "done", ...checks("not-reached") },
   },
   {
-    name: "stark, a step's result is open and the final transaction was built and never signed",
+    name: "stark, a part's result is open and the transaction that checks was built and never signed",
     track: STARK,
     run: () => stark,
-    cut: { label: "verify-proof-step", nth: 5, upTo: "sent", alsoFinal: "built" },
+    cut: { label: "write-proof-upload", nth: 5, upTo: "sent", alsoFinal: "built" },
     kind: "unknown-step",
-    stages: {
-      upload: "done",
-      "verify-transcript": "done",
-      "verify-queries": "unknown",
-      ...STARK_FINAL_OPEN,
-    },
+    stages: { upload: "unknown", ...checks("not-reached") },
   },
   {
-    name: "stark, a step's result is open and the final transaction was signed",
+    name: "stark, a part's result is open and the transaction that checks was signed",
     track: STARK,
     run: () => stark,
-    cut: { label: "verify-proof-step", nth: 5, upTo: "sent", alsoFinal: "signed" },
+    cut: { label: "write-proof-upload", nth: 5, upTo: "sent", alsoFinal: "signed" },
     kind: "unknown",
-    stages: {
-      upload: "done",
-      "verify-transcript": "done",
-      "verify-queries": "unknown",
-      "verify-final": "not-reached",
-      "final-transaction": "unknown",
-    },
+    stages: { upload: "unknown", ...checks("unknown") },
   },
   {
-    name: "stark, every step landed and the final transaction was signed without a tx.built, no send reported",
+    name: "stark, every part landed and the transaction that checks was signed without a tx.built, no send reported",
     track: STARK,
     run: () => stark,
-    cut: { label: "submit-buffered-proof", upTo: "signed", unnamed: true },
+    cut: { label: "submit-proof", upTo: "signed", unnamed: true },
     kind: "unknown",
-    stages: {
-      upload: "done",
-      "verify-transcript": "done",
-      "verify-queries": "done",
-      "verify-final": "done",
-      "final-transaction": "unknown",
-    },
+    stages: { upload: "done", ...checks("unknown") },
   },
   {
-    name: "stark, a step's result is open and a second transaction was signed without a tx.built",
+    name: "stark, a part's result is open and a second transaction was signed without a tx.built",
     track: STARK,
     run: () => stark,
-    cut: { label: "verify-proof-step", nth: 2, upTo: "sent", alsoFinal: "signed", unnamed: true },
+    cut: { label: "write-proof-upload", nth: 2, upTo: "sent", alsoFinal: "signed", unnamed: true },
     kind: "unknown",
-    stages: {
-      upload: "done",
-      "verify-transcript": "done",
-      "verify-queries": "unknown",
-      "verify-final": "unknown",
-      "final-transaction": "unknown",
-    },
+    stages: { upload: "unknown", ...checks("unknown") },
   },
   {
-    name: "stark, a step's result is open and an unnamed transaction was never signed",
+    name: "stark, a part's result is open and an unnamed transaction was never signed",
     track: STARK,
     run: () => stark,
     cut: {
-      label: "verify-proof-step",
+      label: "write-proof-upload",
       nth: 2,
       upTo: "sent",
       alsoFinal: "awaiting-signature",
       unnamed: true,
     },
     kind: "unknown-step",
-    stages: {
-      upload: "done",
-      "verify-transcript": "done",
-      "verify-queries": "unknown",
-      ...STARK_FINAL_OPEN,
-    },
+    stages: { upload: "unknown", ...checks("not-reached") },
   },
   {
     name: "groth16, the only transaction was signed without a tx.built",
@@ -1802,8 +1740,8 @@ describe("the line from the puzzle to the seal", () => {
 
 describe.each([
   UNKNOWN_CASES.find((c) => c.name === "groth16, sent"),
-  UNKNOWN_CASES.find((c) => c.name === "stark, in a middle verification step"),
-  UNKNOWN_CASES.find((c) => c.name === "stark, in the final transaction, sent"),
+  UNKNOWN_CASES.find((c) => c.name === "stark, in the upload"),
+  UNKNOWN_CASES.find((c) => c.name === "stark, in the transaction that checks, sent"),
   UNKNOWN_CASES.find((c) => c.name === "plonk, signed and no send reported"),
 ] as UnknownCase[])("after a run with an unknown outcome ends: $name", (c) => {
   const open = async (error = true) => {

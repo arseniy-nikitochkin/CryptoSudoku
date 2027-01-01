@@ -1,7 +1,7 @@
 /**
  * Program-derived addresses of spec 5.1, with Kit's `getProgramDerivedAddress`
  * (canonical bump), and the associated token account address of 5.1 "Token
- * vault". The proof-mode seeds are provisional (spec 8, 15.2).
+ * vault".
  */
 
 import {
@@ -14,6 +14,7 @@ import {
   ASSOCIATED_TOKEN_PROGRAM_ID,
   BOUNTY_SEED,
   PROGRAM_ID,
+  PROOF_UPLOAD_SEED,
   SUBMISSION_SEED,
 } from "./program.ts";
 
@@ -80,15 +81,19 @@ export async function findWinnerRecordAddress(
   return { address, bump };
 }
 
-/** Proof mode's chunked-proof buffer, seeds `["proof", bounty, solver]`. Provisional and illustrative (15.2, 15.7). */
-export async function findProofBufferAddress(
+/** Proof mode's proof upload, seeds `["proof", bounty, solver]` (15.10). */
+export async function findProofUploadAddress(
   bounty: Address,
   solver: Address,
   programId: Address = PROGRAM_ID,
 ): Promise<DerivedAddress> {
   const [address, bump] = await getProgramDerivedAddress({
     programAddress: programId,
-    seeds: ["proof", getAddressEncoder().encode(bounty), getAddressEncoder().encode(solver)],
+    seeds: [
+      PROOF_UPLOAD_SEED,
+      getAddressEncoder().encode(bounty),
+      getAddressEncoder().encode(solver),
+    ],
   });
   return { address, bump };
 }

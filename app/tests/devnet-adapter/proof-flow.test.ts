@@ -457,7 +457,7 @@ describe("a proof cancelled while it is made, and an outcome that is not known",
 });
 
 describe("a scheme the SDK does not know is refused before anything is sent (7.5)", () => {
-  it.each([0, 5, 9, 65_001, 65_002, 65_003])(
+  it.each([0, 6, 9, 65_001, 65_002, 65_003])(
     "creating with scheme %i sends nothing and is refused as UnsupportedScheme",
     async (scheme) => {
       const { w, create } = await arrange();
@@ -487,6 +487,24 @@ describe("scheme 4 has no key for 16x16 (15.16)", () => {
     expect(w.bountiesOnChain()).toEqual([]);
     w.dispose();
   });
+});
+
+describe("scheme 5 has parameters for 4x4 alone (15.17)", () => {
+  it.each([3, 4] as const)(
+    "creating with scheme 5 on a %i-box board sends nothing and is refused as UnsupportedScheme",
+    async (box) => {
+      const { w, create } = await arrange();
+      const sent = w.base.sent.length;
+      const error = await rejection(create({ scheme: 5, boxSide: box, givens: givens(box) }));
+      expect(isChainError(error) && error.detail).toMatchObject({
+        kind: "precheck",
+        error: "UnsupportedScheme",
+      });
+      expect(w.base.sent.length).toBe(sent);
+      expect(w.bountiesOnChain()).toEqual([]);
+      w.dispose();
+    },
+  );
 });
 
 describe("a program that does not have the scheme", () => {

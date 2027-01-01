@@ -56,6 +56,7 @@ import {
   InvalidAccountError,
   InvalidInputError,
   InvalidStateError,
+  isWrongOwner,
   OutcomeUnknownError,
   ProverError,
   ProverRequiredError,
@@ -109,7 +110,13 @@ import type {
   SolutionStoreKind,
   StoredSolution,
 } from "./stores.ts";
-import { closeAfter, closesUpload, ProofUpload, type UploadCall } from "./uploads.ts";
+import {
+  closeAfter,
+  closesUpload,
+  MAX_UPLOADED_PROOF,
+  ProofUpload,
+  type UploadCall,
+} from "./uploads.ts";
 
 /** Fields every action result has. */
 export interface ActionResult {
@@ -1614,7 +1621,7 @@ function accountOf(target: RecoverTarget) {
  *
  * @throws UploadInUseError when a call holds it.
  */
-function claimUpload(ctx: SdkContext, bounty: Address, solver: Address): () => void {
+export function claimUpload(ctx: SdkContext, bounty: Address, solver: Address): () => void {
   const key = `${bounty}/${solver}`;
   if (ctx.uploading.has(key)) throw new UploadInUseError(bounty, solver);
   ctx.uploading.add(key);
@@ -1830,6 +1837,13 @@ export async function runProver(
       scheme,
       boxSide,
       `The prover for scheme ${scheme} returned no proof bytes.`,
+    );
+  }
+  if (isUploaded(scheme) && proof.length > MAX_UPLOADED_PROOF) {
+    throw new ProverError(
+      scheme,
+      boxSide,
+      `The prover for scheme ${scheme} returned ${proof.length} bytes, more than a proof of it can have.`,
     );
   }
   return { proof, provingMs: nowMs() - started };
@@ -2123,8 +2137,12 @@ async function submitFromUpload(
       return await submit();
     } catch (error) {
       const name = programErrorOf(error);
-      if (name !== "InvalidProof" && name !== "InvalidProofLength") throw error;
-      // A late write of an earlier call may have changed the upload after the last look.
+      const gone = error instanceof TransactionFailedError && isWrongOwner(error.failure);
+      if (name !== "InvalidProof" && name !== "InvalidProofLength" && !gone) throw error;
+      // A late write of an earlier call, or another client, may have changed or closed the upload
+      // after the last look.
+      const slot = error instanceof TransactionFailedError ? error.slot : null;
+      if (slot != null) upload.landed(slot);
       refused = error;
     }
   }

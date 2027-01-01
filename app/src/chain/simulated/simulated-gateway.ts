@@ -7,8 +7,7 @@
  *
  * It acts for a connected wallet's address without asking the wallet to
  * sign, or for a key made in the browser (spec 8). Proof mode follows 15.10
- * with stub provers and a stub verifier, and also offers the schemes that
- * are not built (spec 8 "Proof mode").
+ * with stub provers and a stub verifier (spec 8 "Proof mode").
  *
  * Several tabs share the persisted world, its clock included (spec 8). A
  * tab runs each transaction on the latest saved world and saves the result in
@@ -32,9 +31,10 @@ import type { Address } from "@solana/kit";
 import { markMemoryHeld } from "../../lib/memoryHeld.ts";
 import { checkGivens, checkSolution } from "../../sudoku/rules.ts";
 import {
+  type DerivedAddress,
   findAssociatedTokenAddress,
   findBountyAddress,
-  findProofBufferAddress,
+  findProofUploadAddress,
   findSubmissionAddress,
   findWinnerRecordAddress,
 } from "../addresses.ts";
@@ -76,8 +76,10 @@ import { withLock, withLockIfFree } from "../locks.ts";
 import {
   type ErrorName,
   type InstructionName,
+  MAX_ACCOUNT_GROWTH,
   MAX_TRANSACTION_SIZE,
   MAX_WINNERS,
+  PROOF_UPLOAD_HEADER_SIZE,
   REVEAL_GAP,
   TOKEN_2022_PROGRAM_ID,
   TOKEN_PROGRAM_ID,
@@ -85,7 +87,7 @@ import {
 import { provingSignal } from "../proving-signal.ts";
 import { sameBoard } from "../same-board.ts";
 import { scheduleFrom } from "../schedule.ts";
-import { isPreviewScheme, schemeById, VERIFY_STEP_COMPUTE_LIMIT } from "../schemes.ts";
+import { schemeById } from "../schemes.ts";
 import {
   createBrowserSolutionStore,
   probeStorage,
@@ -108,6 +110,7 @@ import {
   type ChainClock,
   disallowedMintExtensions,
   KNOWN_MODES,
+  type ProofUploadAccount,
   type Signer,
   SOL,
   type SolutionStorageKind,
@@ -122,23 +125,23 @@ import {
   airdropIx,
   claimIx,
   closeBountyIx,
+  closeProofUploadIx,
   closeSubmissionIx,
   closeWinnerRecordIx,
   commitIx,
   createBountyIx,
   createIdempotentIx,
   mintToIx,
-  openProofBufferIx,
   proofScheduleValid,
   proofSchemeValid,
+  resizeProofUploadIx,
   revealIx,
   scheduleValid,
-  submitBufferedProofIx,
   submitProofIx,
+  submitUploadedProofIx,
   type TokenIxAccounts,
   U64_MAX,
-  verifyProofStepIx,
-  writeProofChunkIx,
+  writeProofUploadIx,
 } from "./instructions.ts";
 import {
   fundLamports,
@@ -169,6 +172,7 @@ import {
   restoreWorld,
   type SimBounty,
   type SimMint,
+  type SimProofUpload,
   type SimSubmission,
   type SimWinnerRecord,
   saveWorld,
@@ -908,6 +912,12 @@ export class SimulatedGateway implements ChainGateway, BotHost {
     return undefined;
   }
 
+  private findUpload(bounty: Address, solver: Address): SimProofUpload | undefined {
+    for (const u of this.world.proofUploads.values())
+      if (u.bounty === bounty && u.solver === solver) return u;
+    return undefined;
+  }
+
   private tokenAsset(m: SimMint): TokenAsset {
     return {
       kind: m.program,
@@ -1041,7 +1051,6 @@ export class SimulatedGateway implements ChainGateway, BotHost {
       asset: this.assetOf(b),
       status: this.statusOf(b, open, clock),
       winners: this.winnersOf(b, open, clock.unixTimestamp),
-      preview: b.mode === 1 && isPreviewScheme(b.scheme),
     };
   }
 
@@ -1219,6 +1228,18 @@ export class SimulatedGateway implements ChainGateway, BotHost {
       if (status) out.push(status);
     }
     return out;
+  }
+
+  async listProofUploads(solver: Address): Promise<readonly ProofUploadAccount[]> {
+    return [...this.world.proofUploads.values()]
+      .filter((u) => u.solver === solver)
+      .map((u) => ({
+        address: u.address,
+        bounty: u.bounty,
+        solver: u.solver,
+        proofBytes: u.proofBytes,
+        lamports: this.world.lamports.get(u.address) ?? 0n,
+      }));
   }
 
   // ---------------------------------------------------------------- ChainGateway: actions
@@ -2127,6 +2148,9 @@ export class SimulatedGateway implements ChainGateway, BotHost {
           "read-accounts",
           { bounty },
           async () => {
+            // A proof upload first, at any time; the others once their bounty is done (7.5).
+            const upload = this.findUpload(bounty, actor.address);
+            if (upload) return { kind: "upload" as const, address: upload.address };
             const sub = this.findSubmission(bounty, actor.address);
             if (sub) return { kind: "submission" as const, address: sub.address };
             const record = this.findRecord(bounty, actor.address);
@@ -2136,18 +2160,29 @@ export class SimulatedGateway implements ChainGateway, BotHost {
           },
           (f) => ({ account: f.address, kind: f.kind }),
         );
-        const tx =
-          found.kind === "submission"
-            ? await this.send(op, "close-submission", [
-                closeSubmissionIx({ solver: actor.address, submission: found.address, bounty }),
-              ])
-            : await this.send(op, "close-winner-record", [
-                closeWinnerRecordIx({ solver: actor.address, record: found.address, bounty }),
-              ]);
+        const tx = await this.send(
+          op,
+          found.kind === "upload"
+            ? "close-proof-upload"
+            : found.kind === "submission"
+              ? "close-submission"
+              : "close-winner-record",
+          [
+            found.kind === "upload"
+              ? closeProofUploadIx({ solver: actor.address, upload: found.address })
+              : found.kind === "submission"
+                ? closeSubmissionIx({ solver: actor.address, submission: found.address, bounty })
+                : closeWinnerRecordIx({ solver: actor.address, record: found.address, bounty }),
+          ],
+        );
         if (found.kind === "submission") this.checkOnceFinalized(tx.finalized, bounty, actor);
         const rentReturned = tx.results.rentReturned ?? 0n;
         const closed: CloseSubmissionResult["closed"] =
-          found.kind === "submission" ? "submission" : "winner-record";
+          found.kind === "upload"
+            ? "proof-upload"
+            : found.kind === "submission"
+              ? "submission"
+              : "winner-record";
         return { value: { closed, rentReturned }, result: { closed, rentReturned } };
       },
     );
@@ -2187,8 +2222,8 @@ export class SimulatedGateway implements ChainGateway, BotHost {
         const token = b.asset !== 0;
         const ixName: InstructionName = chunked
           ? token
-            ? "submit_buffered_proof_token"
-            : "submit_buffered_proof_sol"
+            ? "submit_uploaded_proof_token"
+            : "submit_uploaded_proof_sol"
           : token
             ? "submit_proof_token"
             : "submit_proof_sol";
@@ -2275,13 +2310,11 @@ export class SimulatedGateway implements ChainGateway, BotHost {
             return {
               record: record.address,
               recordBump: record.bump,
-              buffer: chunked
-                ? (await findProofBufferAddress(bounty, actor.address)).address
-                : null,
+              upload: chunked ? await findProofUploadAddress(bounty, actor.address) : null,
               token: await this.tokenAccountsFor(b, actor.address),
             };
           },
-          (a) => ({ winnerRecord: a.record, proofBuffer: a.buffer }),
+          (a) => ({ winnerRecord: a.record, proofUpload: a.upload?.address ?? null }),
         );
         const tokenIx = addresses.token?.token ?? null;
         const createAta =
@@ -2324,122 +2357,31 @@ export class SimulatedGateway implements ChainGateway, BotHost {
           prize = tx.results.prize ?? 0n;
           computeUnits = tx.computeUnits;
         } else {
-          const buffer = addresses.buffer;
-          if (!buffer) throw new Error("unreachable");
-          const steps = info.stub.verifyTransactions;
-          await this.send(op, "open-proof-buffer", [
-            openProofBufferIx({
-              solver: actor.address,
-              bounty,
-              buffer,
-              record: addresses.record,
-              proofBytes: proof.length,
-              chunkBytes,
-              verifySteps: steps,
-            }),
-          ]);
-          transactions += 1;
-          transactions += await this.step(
+          const upload = addresses.upload;
+          if (!upload) throw new Error("unreachable");
+          const sent = await this.viaUpload(
             op,
-            "upload-proof",
-            { chunks, bytes: proof.length, chunkBytes },
-            (handle) => this.uploadChunks(op, handle, buffer, proof, chunkBytes),
-            (n) => ({ chunks: n }),
+            bounty,
+            upload,
+            proof,
+            chunkBytes,
+            [
+              ...(createAta ? [createAta] : []),
+              submitUploadedProofIx({
+                solver: actor.address,
+                bounty,
+                record: addresses.record,
+                recordBump: addresses.recordBump,
+                upload: upload.address,
+                token: tokenIx,
+              }),
+              closeProofUploadIx({ solver: actor.address, upload: upload.address }),
+            ],
+            solPrize,
           );
-          // Steps follow the compute: none above the step limit (spec 8).
-          const units = Math.ceil(info.stub.verifyComputeUnits / steps);
-          const details = {
-            steps,
-            computeUnits: info.stub.verifyComputeUnits,
-            stepLimit: VERIFY_STEP_COMPUTE_LIMIT,
-          };
-          await this.step(op, "verify-proof", details, async (handle) => {
-            for (let i = 0; i < steps; i++) {
-              const txId = this.nextTxId(op);
-              this.emit({
-                type: "verify.step",
-                operationId: op.id,
-                txId,
-                buffer,
-                index: i,
-                total: steps,
-                computeUnits: units,
-                stage: "sending",
-                provisional: true,
-              });
-              try {
-                await this.send(
-                  op,
-                  "verify-proof-step",
-                  [
-                    verifyProofStepIx({
-                      solver: actor.address,
-                      bounty,
-                      buffer,
-                      step: i,
-                      computeUnits: units,
-                    }),
-                  ],
-                  {
-                    txId,
-                    onProcessed: () =>
-                      this.emit({
-                        type: "verify.step",
-                        operationId: op.id,
-                        txId,
-                        buffer,
-                        index: i,
-                        total: steps,
-                        computeUnits: units,
-                        stage: "passed",
-                        provisional: true,
-                      }),
-                  },
-                );
-              } catch (error) {
-                this.emit({
-                  type: "verify.step",
-                  operationId: op.id,
-                  txId,
-                  buffer,
-                  index: i,
-                  total: steps,
-                  computeUnits: units,
-                  stage: "failed",
-                  provisional: true,
-                });
-                throw error;
-              }
-              this.emit({
-                type: "verify.step",
-                operationId: op.id,
-                txId,
-                buffer,
-                index: i,
-                total: steps,
-                computeUnits: units,
-                stage: "confirmed",
-                provisional: true,
-              });
-              transactions += 1;
-              this.progress(op, handle, (i + 1) / steps);
-            }
-          });
-          const finalIxs: SimIx[] = [
-            ...(createAta ? [createAta] : []),
-            submitBufferedProofIx({
-              solver: actor.address,
-              bounty,
-              record: addresses.record,
-              recordBump: addresses.recordBump,
-              buffer,
-              token: tokenIx,
-            }),
-          ];
-          const tx = await this.send(op, "submit-buffered-proof", finalIxs, { solPrize });
-          transactions += 1;
-          prize = tx.results.prize ?? 0n;
-          computeUnits = tx.computeUnits;
+          transactions += sent.transactions;
+          prize = sent.tx.results.prize ?? 0n;
+          computeUnits = sent.tx.computeUnits;
         }
         return {
           value: {
@@ -2467,11 +2409,77 @@ export class SimulatedGateway implements ChainGateway, BotHost {
     return { ...this.result(op), ...value };
   }
 
-  /** Uploads a proof in chunks, a few transactions in flight at once (plan 2.3). Provisional and illustrative. */
+  /**
+   * Opens the upload, writes the proof and lands `submit` (7.5 steps 1 to 3).
+   * A run that fails closes its upload, as the SDK does, unless it was cancelled.
+   */
+  private async viaUpload(
+    op: Op,
+    bounty: Address,
+    upload: DerivedAddress,
+    proof: Uint8Array,
+    chunkBytes: number,
+    submit: SimIx[],
+    solPrize: bigint | null,
+  ) {
+    const solver = op.actor.address;
+    let submitting = false;
+    /** The upload exists: this run opened it, or an earlier one left it. */
+    let opened = false;
+    try {
+      let transactions = 1;
+      if (this.findUpload(bounty, solver)?.proofBytes !== proof.length) {
+        const resize = resizeProofUploadIx({
+          solver,
+          bounty,
+          upload: upload.address,
+          uploadBump: upload.bump,
+          length: proof.length,
+        });
+        // As many as the size takes, 10,240 bytes each (15.10).
+        const times = Math.ceil((PROOF_UPLOAD_HEADER_SIZE + proof.length) / MAX_ACCOUNT_GROWTH);
+        await this.send(op, "open-proof-upload", new Array<SimIx>(times).fill(resize));
+        transactions += 1;
+      }
+      opened = true;
+      transactions += await this.step(
+        op,
+        "upload-proof",
+        {
+          chunks: Math.ceil(proof.length / chunkBytes),
+          bytes: proof.length,
+          chunkBytes,
+        },
+        (handle) => this.uploadChunks(op, handle, upload.address, proof, chunkBytes),
+        (n) => ({ chunks: n }),
+      );
+      submitting = true;
+      return { tx: await this.send(op, "submit-proof", submit, { solPrize }), transactions };
+    } catch (error) {
+      if (!op.actor.signal?.aborted && this.findUpload(bounty, solver)) {
+        await this.send(op, "close-proof-upload", [
+          closeProofUploadIx({ solver, upload: upload.address }),
+        ]).catch(() => {
+          // The upload stays; `closeSubmission` can close it later.
+        });
+      }
+      // The proof had an upload and did not win: the error says what became of the deposit.
+      if (error instanceof ChainError && opened) {
+        const { detail } = error;
+        const upload = this.findUpload(bounty, solver) ? "left" : "closed";
+        const submitSent =
+          submitting && (detail.kind === "expired" || ("landed" in detail && detail.landed));
+        throw new ChainError({ ...detail, upload, ...(submitSent ? { submitSent } : {}) });
+      }
+      throw error;
+    }
+  }
+
+  /** Writes a proof to its upload, a few transactions in flight at once. */
   private async uploadChunks(
     op: Op,
     handle: StepHandle,
-    buffer: Address,
+    upload: Address,
     proof: Uint8Array,
     chunkBytes: number,
   ): Promise<number> {
@@ -2485,13 +2493,12 @@ export class SimulatedGateway implements ChainGateway, BotHost {
         type: "chunk",
         operationId: op.id,
         txId,
-        buffer,
+        upload,
         index,
         total,
         offset: index * chunkBytes,
         bytes: Math.min(chunkBytes, proof.length - index * chunkBytes),
         stage,
-        provisional: true,
       });
     for (let i = 0; i < total; i++) chunkEvent(i, null, "queued");
     let next = 0;
@@ -2507,8 +2514,8 @@ export class SimulatedGateway implements ChainGateway, BotHost {
         try {
           await this.send(
             op,
-            "write-proof-chunk",
-            [writeProofChunkIx({ solver: op.actor.address, buffer, index, offset, bytes })],
+            "write-proof-upload",
+            [writeProofUploadIx({ solver: op.actor.address, upload, offset, bytes })],
             {
               txId,
               onProcessed: () => chunkEvent(index, txId, "written"),

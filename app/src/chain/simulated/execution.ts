@@ -71,7 +71,6 @@ export interface TraceAccount {
   readonly account: AccountKind;
   readonly change: "created" | "written" | "closed";
   readonly fields: readonly string[];
-  readonly provisional: boolean;
 }
 
 /** One entry of a transaction's trace, in the order it happened. */
@@ -231,7 +230,6 @@ export interface SimIx {
   readonly dataBytes: number;
   /** Compute units it consumes: measured (docs/compute.md) where known, else a placeholder. */
   readonly computeUnits: number;
-  readonly provisional: boolean;
   /**
    * Asynchronous work the runtime does before the transaction runs, from the
    * instruction's own data, such as the SHA-256 that `reveal` computes from
@@ -338,7 +336,6 @@ export function touch(
   account: AccountKind,
   change: "created" | "written" | "closed",
   fields: readonly string[],
-  provisional = false,
 ): void {
   ctx.entries.push({
     type: "account",
@@ -347,7 +344,6 @@ export function touch(
     account,
     change,
     fields,
-    provisional,
   });
 }
 

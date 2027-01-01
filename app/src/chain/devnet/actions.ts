@@ -52,6 +52,7 @@ import type {
 import { withLockIfFree, withQueuedLock } from "../locks.ts";
 import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "../program.ts";
 import { provingSignal } from "../proving-signal.ts";
+import { schemeById } from "../schemes.ts";
 import { askToPersist, probeStorage } from "../solution-store.ts";
 import type { Signer } from "../types.ts";
 import { afterSend } from "./after-send.ts";
@@ -88,6 +89,8 @@ interface Body {
   target(bounty: Address): void;
   /** Compute units a transaction of this action used, from its progress reports; null when none gave them. */
   computeUnitsOf(signature: string | null): number | null;
+  /** Transactions of this action that landed without an error. */
+  landedCount(): number;
 }
 
 /** What an action is, for its events and its errors. */
@@ -114,6 +117,11 @@ function bountyOver(error: unknown): "full" | "gone" | null {
   if (error instanceof InvalidStateError && error.reason === "bounty-full") return "full";
   if (error instanceof InvalidAccountError && error.reason === "not-found") return "gone";
   return null;
+}
+
+/** Whether the action's proof is uploaded before it is submitted (spec 7.5). */
+function uploads(run: Described): boolean {
+  return schemeById(run.scheme ?? 0)?.delivery === "chunked";
 }
 
 function randomId(): string {
@@ -218,6 +226,7 @@ export class DevnetActions {
       submission,
       asset,
       mode,
+      uploads: uploads(run),
       tokenProgram,
       txIdOf: (signature) => mapper?.txIdOf(signature) ?? null,
       attemptsOf: (txId) => mapper?.attemptsOf(txId) ?? 0,
@@ -279,6 +288,7 @@ export class DevnetActions {
           this.acting.set(signer.address, (this.acting.get(signer.address) ?? 0) + 1);
           const current = new ProgressMapper({
             operationId,
+            action: run.kind,
             program: deps.session.program,
             emit: deps.emit,
             instructionsOf: (signature) => deps.session.observed.instructionsOf(signature),
@@ -309,6 +319,7 @@ export class DevnetActions {
                 target = bounty;
               },
               computeUnitsOf: (signature) => current.computeUnitsOf(signature),
+              landedCount: () => current.landedCount,
             });
           } finally {
             const left = (this.acting.get(signer.address) ?? 1) - 1;
@@ -326,15 +337,23 @@ export class DevnetActions {
       // Stopped after something was signed (dispose, the drain limit, the
       // caller's signal), or a "nothing was sent" error after a send.
       const ran = mapper as ProgressMapper | null;
+      const fate = ran?.sentFate() ?? { kind: "none" };
+      const upload = ran?.uploadLeft ?? null;
       const shown = afterSend(chainError.detail, {
         action: run.kind,
         signatures: ran?.signatures ?? [],
-        fate: ran?.sentFate() ?? { kind: "none" },
+        fate,
+        uploading: upload !== null,
+        stopped: (run.options.signal?.aborted ?? false) || this.deps.signal.aborted,
         phaseOver: error instanceof WrongPhaseError,
         bountyOver: bountyOver(error),
         bounty: target,
       });
-      if (shown !== chainError.detail) chainError = new ChainError(shown);
+      // The proof had an upload and did not win: the error says what became of the deposit.
+      if (upload !== null && fate.kind !== "landed") {
+        const submitSent = fate.kind !== "none" || shown.kind === "outcome-unknown";
+        chainError = new ChainError({ ...shown, upload, ...(submitSent ? { submitSent } : {}) });
+      } else if (shown !== chainError.detail) chainError = new ChainError(shown);
       const kind = chainError.detail.kind;
       finish(
         kind === "outcome-unknown" ? "unknown" : kind === "cancelled" ? "cancelled" : "failed",
@@ -366,6 +385,7 @@ export class DevnetActions {
             ? "sol"
             : "token",
       mode: status?.account.mode ?? null,
+      uploads: uploads(run),
       tokenProgram: asset === 1 ? TOKEN_PROGRAM_ID : asset === 2 ? TOKEN_2022_PROGRAM_ID : null,
       txIdOf: (signature) => mapper.txIdOf(signature),
       attemptsOf: (txId) => mapper.attemptsOf(txId),
@@ -764,7 +784,7 @@ export class DevnetActions {
       scheme: known?.account.mode === 1 ? known.account.scheme : null,
       params: {},
       locks: this.ordered(bounty),
-      body: async ({ operationId, sdk, onProgress, signal, computeUnitsOf }) => {
+      body: async ({ operationId, sdk, onProgress, signal, computeUnitsOf, landedCount }) => {
         // `solve` commits in commit-reveal: the mode is read first.
         // A bounty that is gone goes on to `solve`, which can still find this wallet's win (7.5).
         const status = await this.deps.session.reader
@@ -802,7 +822,7 @@ export class DevnetActions {
           proofBytes: result.proofBytes,
           provingMs: result.provingMs,
           prize: result.prize,
-          transactions: result.signature === null ? 0 : 1,
+          transactions: landedCount(),
           computeUnits,
           alreadyWon: result.alreadyWon,
           stub: false,

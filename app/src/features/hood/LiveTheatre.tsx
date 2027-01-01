@@ -233,16 +233,9 @@ function LiveRun({
       canJump={(stage) => plan.path.includes(stage)}
       badges={
         op.simulated ? (
-          <>
-            {scheme.built ? null : (
-              <Badge appearance="outline" className="h-5 px-2 text-2xs">
-                Preview
-              </Badge>
-            )}
-            <Badge appearance="outline" className="h-5 px-2 text-2xs">
-              Stub prover
-            </Badge>
-          </>
+          <Badge appearance="outline" className="h-5 px-2 text-2xs">
+            Stub prover
+          </Badge>
         ) : (
           <Badge appearance="outline" className="h-5 px-2 text-2xs">
             Real proof
@@ -250,7 +243,7 @@ function LiveRun({
         )
       }
       status={
-        verifierRunning && inline && result.frames[verdict]?.status === "upcoming" ? (
+        verifierRunning && result.frames[verdict]?.status === "upcoming" ? (
           <span data-hood-waiting="">Waiting for the transaction's result.</span>
         ) : null
       }
@@ -277,7 +270,9 @@ function LiveRun({
             </p>
           ) : (
             <p data-hood-chunked="" className="mt-1.5">
-              On-chain, the upload and each verification step are transactions of their own.
+              Each part of the upload is a transaction of its own. On-chain, the verifier's stages
+              then all happen inside one more transaction, the one that also records the winner and
+              pays.
             </p>
           )}
           {!prepared.input.sample ? null : (

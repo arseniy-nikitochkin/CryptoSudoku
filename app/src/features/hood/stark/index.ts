@@ -15,26 +15,18 @@ import {
   STARK_TOY_NOTES,
   TRACE_LENGTH,
 } from "./params.ts";
-import {
-  proofAnatomy,
-  type ScaledProofAnatomy,
-  scaledProofAnatomy,
-  uploadChunks,
-} from "./proof.ts";
+import { proofAnatomy, uploadChunks } from "./proof.ts";
 import { proveStark } from "./prover.ts";
-import { STARK_TITLES, verifyStepTitle } from "./titles.ts";
 import type { TranscriptEvent } from "./transcript.ts";
 import type {
   StarkRun,
-  StarkStage,
-  StarkStageKey,
   StarkVariation,
   StarkVerdict,
   StarkVerification,
   TranscriptDivergence,
   WalletView,
 } from "./types.ts";
-import { VERIFY_STEPS, verifyStark } from "./verifier.ts";
+import { verifyStark } from "./verifier.ts";
 
 export type { ConstraintInfo, ConstraintKey, PublicColumn, TraceColumnKey } from "./air.ts";
 export { cellOf, permutationCheckIsExact, permutationTarget } from "./air.ts";
@@ -73,12 +65,13 @@ export {
 } from "./proof.ts";
 export type { DeepTerm, OpeningPoint, OutOfDomainCheck } from "./protocol.ts";
 export { fold, LDE_DOMAIN, OPENINGS, TRACE_DOMAIN } from "./protocol.ts";
-export { queryStepsTitle, STARK_TITLES, verifyStepTitle } from "./titles.ts";
+export { CHECK_GROUPS, type CheckGroupIndex, STARK_TITLES } from "./titles.ts";
 export type { TranscriptEvent } from "./transcript.ts";
 export type * from "./types.ts";
-export { STEP_COMPUTE_UNITS, VERIFY_STEPS, verifyStark } from "./verifier.ts";
+export { verifyStark } from "./verifier.ts";
 
-const STARK_STUB = schemeByKey("stark-plonky3").stub;
+/** Bytes of a proof that one upload transaction writes (spec 7.5). */
+const PART_BYTES = schemeByKey("stark-plonky3").stub.chunkBytes;
 
 /** Inputs of one run. The lab passes its sample board and the two sample wallets. */
 export interface PrepareStarkInput {
@@ -156,79 +149,6 @@ export function transcriptDivergence(
   };
 }
 
-const STAGE_SIDES: Record<StarkStageKey, StarkStage["side"]> = {
-  statement: "statement",
-  trace: "prover",
-  lde: "prover",
-  "trace-commitment": "prover",
-  quotient: "prover",
-  "out-of-domain": "prover",
-  deep: "prover",
-  fri: "prover",
-  grinding: "prover",
-  queries: "prover",
-  proof: "proof",
-  upload: "on-chain",
-  "verify-1": "on-chain",
-  "verify-2": "on-chain",
-  "verify-3": "on-chain",
-  "verify-4": "on-chain",
-  "verify-5": "on-chain",
-  "verify-6": "on-chain",
-  "verify-7": "on-chain",
-  "verify-8": "on-chain",
-  "final-transaction": "on-chain",
-  verdict: "verdict",
-};
-
-function stageTitle(key: StarkStageKey): string {
-  if (key in STARK_TITLES) return STARK_TITLES[key as keyof typeof STARK_TITLES];
-  return verifyStepTitle(Number(key.slice("verify-".length)) - 1, VERIFY_STEPS);
-}
-
-const PROVER_STAGES: readonly StarkStageKey[] = [
-  "lde",
-  "trace-commitment",
-  "quotient",
-  "out-of-domain",
-  "deep",
-  "fri",
-  "grinding",
-  "queries",
-];
-
-function timelineFor(refused: boolean, verification: StarkVerification | null): StarkStage[] {
-  const stage = (
-    key: StarkStageKey,
-    status: StarkStage["status"],
-    drawnOnly = false,
-  ): StarkStage => ({ key, side: STAGE_SIDES[key], title: stageTitle(key), status, drawnOnly });
-  const proved = !refused;
-  const out: StarkStage[] = [
-    stage("statement", "done"),
-    stage("trace", refused ? "failed" : "done"),
-    ...PROVER_STAGES.map((k) => stage(k, proved ? "done" : "not-reached")),
-    stage("proof", proved ? "done" : "not-reached"),
-    stage("upload", proved ? "done" : "not-reached", true),
-  ];
-  for (let i = 0; i < 8; i++) {
-    const step = verification?.steps[i];
-    const status: StarkStage["status"] = !step
-      ? "not-reached"
-      : step.outcome === "pass"
-        ? "done"
-        : step.outcome === "fail"
-          ? "failed"
-          : "not-reached";
-    out.push(stage(`verify-${i + 1}` as StarkStageKey, status));
-  }
-  out.push(
-    stage("final-transaction", verification?.accepted ? "done" : "not-reached", true),
-    stage("verdict", "done"),
-  );
-  return out;
-}
-
 /**
  * Runs the toy STARK for one variation:
  * - `valid`: proves for `wallet` and verifies with `wallet`;
@@ -264,7 +184,7 @@ export async function prepareStark(input: PrepareStarkInput): Promise<StarkRun> 
     const failed = verification?.firstFailure ?? null;
     verdict = {
       outcome: "rejected",
-      message: failed ? `Rejected at step ${failed.step}: ${failed.label}.` : "Rejected.",
+      message: failed ? `Rejected. The check that failed: ${failed.label}.` : "Rejected.",
       check: failed,
     };
   }
@@ -290,19 +210,17 @@ export async function prepareStark(input: PrepareStarkInput): Promise<StarkRun> 
           bytes: proved.bytes,
           size: proved.bytes.length,
           anatomy,
-          stubAnatomy: stubProofAnatomy(),
         }
       : null,
     upload: proved.bytes
       ? {
-          chunkBytes: STARK_STUB.chunkBytes,
-          chunks: uploadChunks(proved.bytes.length, STARK_STUB.chunkBytes),
+          chunkBytes: PART_BYTES,
+          chunks: uploadChunks(proved.bytes.length, PART_BYTES),
         }
       : null,
     verification,
     divergence,
     verdict,
-    timeline: timelineFor(proved.refusal !== null, verification),
   };
 }
 
@@ -313,13 +231,4 @@ export function verifyStarkProof(
   wallet: string,
 ): Promise<StarkVerification> {
   return verifyStark(bytes, cellsOf(givens, "givens"), walletOf(wallet));
-}
-
-/**
- * The toy proof's parts and segments scaled to the STARK stub's 24,000
- * placeholder bytes, for the live run, where the stub sends random bytes.
- * Placeholder proportions, not a measurement.
- */
-export function stubProofAnatomy(): ScaledProofAnatomy {
-  return scaledProofAnatomy(STARK_STUB.proofBytes);
 }

@@ -33,6 +33,7 @@ import {
   AbortedError,
   isAlreadyProcessed,
   isBlockhashNotFound,
+  isComputeExhausted,
   NetworkError,
   OutcomeUnknownError,
   type SignedAttempt,
@@ -106,9 +107,7 @@ export type BatchEnd =
   /** Its simulation failed, or it landed with an error. */
   | { readonly kind: "failed"; readonly error: TransactionFailedError }
   /** It was not sent, because another one failed first. */
-  | { readonly kind: "not-sent" }
-  /** It was sent, and another one failed before it ended. */
-  | { readonly kind: "in-flight" };
+  | { readonly kind: "not-sent" };
 
 /** A signed transaction on its way. */
 interface Flying {
@@ -173,9 +172,8 @@ async function signWith(
 /**
  * Signs each item once, all together, and lands them side by side: at most four sends, resends
  * included, between two looks at their statuses. Returns how each ended, in their order, once all
- * have landed or can no longer land. After a failure it returns at once: nothing more is sent, and
- * those still in flight may still land. They can only write to this upload, which the caller reads
- * again before it relies on it.
+ * have landed or can no longer land. After a failure nothing more is sent, and those in flight are
+ * waited for (spec 7.5); one that ran out of compute stops none of the others.
  *
  * @throws SigningFailedError, WalletUnsupportedError, WalletChangedBlockhashError,
  * WalletChangedTransactionError before anything is sent.
@@ -256,6 +254,10 @@ export async function landBatch(
   let expiredAt: bigint | null = null;
   let elapsed = 0;
   let nextFinalizedRead = 0;
+  // The latest slot of any answer, and the last finalized block read: the slots say when to read it
+  // again as well as the planned pauses do (see `resolve` in `landing.ts`).
+  let highSlot = 0n;
+  let lastRead: { readonly slot: bigint; readonly left: bigint } | null = null;
 
   const end = (entry: Flying, how: BatchEnd): void => {
     entry.closed = true;
@@ -273,7 +275,8 @@ export async function landBatch(
       error: error.failure,
       message: error.message,
     });
-    failed = true;
+    // One that ran out of compute needs a higher limit, and stops none of the others.
+    if (!isComputeExhausted(error.failure)) failed = true;
     end(entry, { kind: "failed", error });
   };
   const expire = (entry: Flying): void => {
@@ -297,7 +300,6 @@ export async function landBatch(
     const answers = group.map(async (entry) => {
       entry.sentAt = round;
       flying.push(entry);
-      ends[entry.index] = { kind: "in-flight" };
       const { txId, attempt } = entry;
       const sent = (preflight: "passed" | "skipped" | "unknown") => {
         if (entry.closed) return;
@@ -362,6 +364,7 @@ export async function landBatch(
         { searchTransactionHistory: true },
       ),
     );
+    if (answer.contextSlot > highSlot) highSlot = answer.contextSlot;
     for (const [i, entry] of looked.entries()) {
       let status = answer.statuses[i] ?? null;
       if (expiredAt !== null && !landed(status)) {
@@ -385,11 +388,15 @@ export async function landBatch(
       if (status === null) continue;
       judge(entry, status);
     }
-    if (flying.length === 0 || expiredAt !== null || elapsed < nextFinalizedRead) return;
+    const slotsSaySo = lastRead !== null && highSlot - lastRead.slot >= lastRead.left;
+    if (flying.length === 0 || expiredAt !== null) return;
+    if (elapsed < nextFinalizedRead && !slotsSaySo) return;
     // Read after the statuses, so the proof of an expiry waits for the next look.
     const block = await read(signal, () => transport.getFinalizedBlock());
     const left = blockhash.lastValidBlockHeight - block.blockHeight;
     if (left < 0n) expiredAt = block.slot;
+    if (block.slot > highSlot) highSlot = block.slot;
+    lastRead = { slot: block.slot, left };
     nextFinalizedRead =
       elapsed + Math.max(pollMs, Math.min(MAX_QUIET_MS, Number(left) * MIN_BLOCK_MS));
   };
@@ -455,9 +462,10 @@ export async function landBatch(
       const group = expiredAt === null ? queue.splice(0, SENDS_PER_ROUND) : [];
       if (expiredAt !== null) for (const entry of queue.splice(0)) expire(entry);
       await sendFirst(group, round);
-      if (failed) return ends;
       await look();
-      if (failed || (queue.length === 0 && flying.length === 0)) return ends;
+      // Nothing more is sent after a failure, and what was sent is waited for (spec 7.5).
+      if (failed) queue.length = 0;
+      if (queue.length === 0 && flying.length === 0) return ends;
       resend(SENDS_PER_ROUND - group.length, round);
       await scheduler.sleep(pollMs, signal);
       elapsed += pollMs;

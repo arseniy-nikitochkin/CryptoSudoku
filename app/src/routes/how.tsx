@@ -54,7 +54,7 @@ const LAB_SYSTEMS: Array<{ system: ProofSystem; line: string }> = [
   },
   {
     system: "stark",
-    line: "An execution trace, Merkle commitments and FRI folding, checked over several transactions.",
+    line: "An execution trace, Merkle commitments and FRI folding. Uploaded in parts, then checked in one transaction.",
   },
 ];
 

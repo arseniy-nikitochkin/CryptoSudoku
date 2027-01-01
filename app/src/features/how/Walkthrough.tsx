@@ -610,7 +610,7 @@ function Summary({ controller, state }: { controller: Controller; state: WalkSta
     >
       <p className="text-ink text-sm">
         {proof && used
-          ? `That was ${used.label}: ${used.delivery === "inline" ? "one transaction carried the proof" : "the proof went up in chunks and was verified over several transactions"}. Compare it with another scheme, or with commit–reveal.`
+          ? `That was ${used.label}: ${used.delivery === "inline" ? "one transaction carried the proof" : "the proof went up in parts, and then one transaction checked it and paid"}. Compare it with another scheme, or with commit–reveal.`
           : "That was commit–reveal: four transactions over two deadlines. Replay it as a zero-knowledge proof to compare."}
       </p>
       <div className="flex flex-wrap gap-2">

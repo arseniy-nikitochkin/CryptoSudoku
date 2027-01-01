@@ -1,6 +1,6 @@
 /**
  * Which schemes this app offers where (spec 8 "Proof mode"). On the
- * simulation every scheme of its table has a stub prover, previews included.
+ * simulation every scheme of its table has a stub prover.
  * On devnet a scheme is offered when the SDK knows it for the board size and
  * the app has a prover for it (`chain/devnet/provers.ts`). The SDK's table is
  * a plain constant: importing it loads no prover.

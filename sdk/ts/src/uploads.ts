@@ -43,6 +43,8 @@ import { landTransaction, reportProving } from "./landing.ts";
 const CHUNK = 967;
 /** The same with a separate fee payer, which adds a signature and an address. */
 const CHUNK_WITH_FEE_PAYER = 871;
+/** The longest proof of a scheme that is uploaded, in bytes (spec 15.17). */
+export const MAX_UPLOADED_PROOF = 48_660;
 
 /** One part of the proof. */
 interface Part {
@@ -182,7 +184,8 @@ export class ProofUpload {
     this.landed(landed.slot);
   }
 
-  private landed(slot: bigint): void {
+  /** The next look is at or after `slot`: one in which a write landed or a submission failed. */
+  landed(slot: bigint): void {
     if (this.slot === undefined || slot > this.slot) this.slot = slot;
   }
 
@@ -249,7 +252,8 @@ export class ProofUpload {
 
 /**
  * Whether the upload is closed after a `solve` that ended with `error` (spec 7.5). While a
- * submission may still land, or the chain or the signer cannot be asked, it stays.
+ * submission may still land, or the chain or the signer cannot be asked, it stays. It also stays
+ * after another client of the wallet changed it: that one may still be writing it.
  */
 export function closesUpload(error: unknown): boolean {
   return !(
@@ -260,7 +264,8 @@ export function closesUpload(error: unknown): boolean {
     error instanceof WalletRequiredError ||
     error instanceof WalletUnsupportedError ||
     error instanceof WalletChangedBlockhashError ||
-    error instanceof WalletChangedTransactionError
+    error instanceof WalletChangedTransactionError ||
+    (error instanceof InvalidStateError && error.reason === "upload-changed")
   );
 }
 

@@ -3,12 +3,7 @@ import type { BountyView } from "../../chain/types.ts";
 import { CreatorAction } from "../../features/bounty/CreatorPanel.tsx";
 import { ErrorState } from "../../features/bounty/ErrorState.tsx";
 import { useMyBounties } from "../../features/bounty/hooks.ts";
-import {
-  amountText,
-  NotWellKnownMark,
-  PhaseBadge,
-  PreviewMark,
-} from "../../features/bounty/present.tsx";
+import { amountText, NotWellKnownMark, PhaseBadge } from "../../features/bounty/present.tsx";
 import { SignerGate } from "../../features/bounty/SignerGate.tsx";
 import { StaleNotice } from "../../features/bounty/StaleNotice.tsx";
 import { EndpointState } from "../../features/devnet/EndpointState.tsx";
@@ -57,7 +52,6 @@ function Row({ view }: { view: BountyView }) {
       </Link>
       <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <PhaseBadge phase={status.phase} proof={status.schedule.kind === "proof"} />
-        <PreviewMark view={view} />
         <span className="tabular font-mono text-ink-muted text-xs">
           {proof ? "" : `${status.commits} commit${status.commits === 1 ? "" : "s"} · `}
           {status.winnersLen}/{status.maxWinners} won

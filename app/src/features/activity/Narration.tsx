@@ -7,7 +7,6 @@ import { type Narration, type NarratorContext, narrate, slotText } from "./narra
 
 const MARK_LABELS: Record<Narration["marks"][number], string> = {
   simulated: "simulated",
-  provisional: "provisional",
   stub: "stub",
   "not-simulated": "not simulated",
 };
@@ -63,7 +62,7 @@ export type NarrationLogProps = {
 
 /**
  * The narrator's account of one operation: a sentence per meaningful event,
- * with the slot it happened at and marks for what is simulated, provisional
+ * with the slot it happened at and marks for what is simulated
  * or a stub. The newest sentence carries a coloured rule. Not a live region;
  * {@link LiveNarration} announces, throttled.
  */

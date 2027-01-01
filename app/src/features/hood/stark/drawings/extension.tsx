@@ -90,7 +90,7 @@ function extensionHints(computed: boolean): HoodHint[] {
       name: computed ? "Values in the field" : "Extended values",
       text: computed
         ? "The same curve read at the extended points, computed with toy parameters in a field of 257 numbers. There the values look scattered."
-        : "The curve's values at the extended points. The stub computes none, so the bars are drawn, not computed.",
+        : "The curve's values at the extended points. The bars are drawn, not computed.",
       links: ["coset"],
     },
     ...(computed
@@ -301,7 +301,7 @@ export function ExtensionDrawing(props: StarkDrawingProps) {
   ) : mode === "drawn" ? (
     <Part tags={["values"]}>
       <Para x={X0} y={268} width={narrow ? 272 : X1 - X0}>
-        The stub extends nothing: the points and bars are drawn, not computed.
+        The points and bars are drawn, not computed.
       </Para>
     </Part>
   ) : null;

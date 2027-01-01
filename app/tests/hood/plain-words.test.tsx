@@ -226,9 +226,10 @@ describe.each(SYSTEMS)("plain words in the $system lab", (entry) => {
         });
       }
       expect(labels).toBeGreaterThan(0);
-      // The whole run states toy parameters and what is drawn, and a spec figure has its section.
+      // The whole run states toy parameters and what is drawn. A figure is either a spec estimate
+      // with its section or, for the STARK, whose sizes and compute were measured, a measurement.
       if (pick === null)
-        for (const kind of ["toy", "drawn", "estimate"])
+        for (const kind of ["toy", "drawn", entry.system === "stark" ? "measured" : "estimate"])
           expect(kindsSeen.has(kind), kind).toBe(true);
     });
   });

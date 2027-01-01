@@ -1,8 +1,8 @@
 /**
- * The chunked upload: the proof is cut into chunks of at most 960 bytes, each
- * written to a buffer account by its own transaction. The lab computes the
- * chunks of the toy proof and draws the transactions; a live run follows the
- * stub's real transactions.
+ * The upload in parts: the proof is cut into parts of at most 967 bytes, each
+ * written to an upload account by its own transaction. The lab computes the
+ * parts of the toy proof and draws the transactions; a live run follows its
+ * own transactions.
  */
 
 import { formatInteger } from "../../../../lib/format.ts";
@@ -28,7 +28,7 @@ import {
   X1,
 } from "./kit.tsx";
 import type { LiveChunk } from "./props.ts";
-import { STUB_CHUNK_BYTES, type StarkDrawingProps, shownProgress } from "./props.ts";
+import { PART_BYTES, type StarkDrawingProps, shownProgress } from "./props.ts";
 
 const BAR_Y = 54;
 const BAR_H = 14;
@@ -90,20 +90,20 @@ export function describeUpload(props: StarkDrawingProps): string {
     if (!run.proof || !run.upload) return "Not reached: there is no proof to upload.";
     const chunks = run.upload.chunks;
     const segs = run.proof.anatomy.segments;
-    return `The ${formatInteger(run.proof.size)}-byte toy proof is cut into ${chunks.length} chunks of at most ${run.upload.chunkBytes} bytes, each written to a buffer account bound to the signer by its own transaction: ${chunks.map((c) => `chunk ${c.index + 1}, bytes ${c.offset} to ${c.offset + c.length - 1}, carries ${chunkCarries(segs, c).join(", ")}`).join("; ")}. The lab draws these transactions; nothing is sent.`;
+    return `The ${formatInteger(run.proof.size)}-byte toy proof is cut into ${chunks.length} parts of at most ${run.upload.chunkBytes} bytes, each written by its own transaction to an upload account that belongs to this solver and bounty: ${chunks.map((c) => `part ${c.index + 1}, bytes ${c.offset} to ${c.offset + c.length - 1}, carries ${chunkCarries(segs, c).join(", ")}`).join("; ")}. The lab draws these transactions; nothing is sent.`;
   }
   const chunks = live?.chunks ?? [];
   const confirmed = chunks.filter((c) => c.stage === "confirmed").length;
-  return `The stub's ${formatInteger(live?.proofBytes ?? 0)} placeholder bytes go to the buffer account in ${chunks.length} chunks of at most ${live?.chunkBytes ?? 0} bytes, one transaction each: ${confirmed} confirmed so far. What each chunk carries is drawn from the toy proof's proportions.`;
+  return `The proof's ${formatInteger(live?.proofBytes ?? 0)} bytes go to the upload account in ${chunks.length} parts of at most ${live?.chunkBytes ?? 0} bytes, one transaction each: ${confirmed} confirmed so far. What each part carries is drawn from the toy proof's proportions.`;
 }
 
 const LAB_NOTES = [
-  "One transaction per chunk; the lab computes the chunks and draws the transactions, nothing is sent.",
-  "Verification then reads the proof from the buffer, in 8 steps.",
+  "One transaction per part. The lab computes the parts and draws the transactions; nothing is sent.",
+  "One more transaction then checks the whole proof from the upload account.",
 ];
 const LIVE_NOTES = [
-  "The chunks are real transactions; the bytes are the stub's random placeholder.",
-  "The segments above are the toy proof's parts scaled to that size, not a measurement.",
+  "One more transaction then checks the whole proof from the upload account.",
+  "The colours show the toy proof's contents scaled to this size, not a measurement.",
 ];
 
 /** Where the chunk cards go: one row under the bar, or a grid when a row cannot hold them. */
@@ -138,7 +138,7 @@ function cardLayout(
   fr: Frame,
 ): CardLayout {
   const need = chunks.map((c) => {
-    const title = textWidth(`Chunk ${c.index + 1}`, fr.title) + 22;
+    const title = textWidth(`Part ${c.index + 1}`, fr.title) + 22;
     const lines = cardLines(segments, c).map((l) => textWidth(l, fr.small, { mono: true }));
     return 2 * PAD + Math.max(title, ...lines);
   });
@@ -189,46 +189,46 @@ function notesLayout(notes: readonly string[], fr: Frame, y: number) {
   return { placed, bottom: at - pitch + 0.35 * fr.note };
 }
 
-/** The buffer's caption: the long one when it fits beside the byte count. */
+/** The upload account's caption: the long one when it fits beside the byte count. */
 function bufferCaption(bytes: string, fr: Frame): string {
-  const long = "Buffer account, bound to the signer";
+  const long = "Upload account of this solver and bounty";
   return textWidth(long, fr.label) + textWidth(bytes, fr.label, { mono: true }) + 16 <= fr.w
     ? long
-    : "Buffer account";
+    : "Upload account";
 }
 
-/** The upload's hints: the proof's bytes, each chunk's transaction (or all of a live run's), and the buffer. */
+/** The upload's hints: the proof's bytes, each part's transaction (or all of a live run's), and the upload account. */
 function uploadHints(lab: boolean, chunks: readonly ChunkView[]): HoodHint[] {
   return [
     {
       id: "proof-bar",
-      name: lab ? "The proof" : "The stub's proof",
+      name: "The proof",
       text: lab
-        ? "The toy proof's bytes in order, coloured by part and cut into chunks that each fit in one transaction."
-        : "The stub's placeholder bytes, coloured with the toy proof's parts scaled to that size, and cut into chunks.",
+        ? "The toy proof's bytes in order, coloured by what they hold and cut into parts that each fit in one transaction."
+        : "The proof's bytes, cut into parts that each fit in one transaction. The colours are the toy proof's contents scaled to that size.",
       links: ["cuts"],
     },
     ...(lab
       ? chunks.map(
           (c): HoodHint => ({
             id: `chunk-${c.index}`,
-            name: `Chunk ${c.index + 1}`,
-            text: "One transaction writes these bytes at their offset in the buffer. The card lists the parts of the proof they carry.",
+            name: `Part ${c.index + 1}`,
+            text: "One transaction writes these bytes at their place in the upload account. The card lists what they carry.",
             links: [`written-${c.index}`],
           }),
         )
       : [
           {
             id: "chunks",
-            name: "Chunk transactions",
-            text: "One box per upload transaction of the stub's bytes. Dashed while queued, filled once written, red if it failed.",
+            name: "Upload transactions",
+            text: "One box per transaction that writes a part. Dashed while queued, filled once written, red if it failed.",
             links: ["buffer"],
           },
         ]),
     {
       id: "buffer",
-      name: "Buffer account",
-      text: "An account bound to the signer that collects the chunks. The verification steps then read the proof from it.",
+      name: "Upload account",
+      text: "An account that belongs to this solver and bounty and collects the parts. The transaction that checks the proof reads them from it.",
     },
   ];
 }
@@ -255,19 +255,17 @@ export function UploadDrawing(props: StarkDrawingProps) {
   const xOf = (offset: number) => X0 + (offset / total) * fr.w;
   const lab = run !== null;
   const chunks: readonly ChunkView[] = lab
-    ? (run.upload?.chunks ?? uploadChunks(total, STUB_CHUNK_BYTES))
+    ? (run.upload?.chunks ?? uploadChunks(total, PART_BYTES))
     : (live?.chunks ?? []).map((c) => ({ index: c.index, offset: c.offset, length: c.bytes }));
   const mode = lab ? (run.upload ? "computed" : "not-reached") : "drawn";
   const tag = lab ? (run.upload ? "Transactions drawn" : undefined) : "Placeholder proportions";
   const bar = easeOut(span(p, 0, 0.12));
   const cut = span(p, 0.1, 0.22);
 
-  const chunkBytes = lab ? (run.upload?.chunkBytes ?? 960) : (live?.chunkBytes ?? 960);
-  const caption = lab
-    ? `The proof, ${formatInteger(total)} B`
-    : narrow
-      ? `The stub's proof, ${formatInteger(total)} B`
-      : `The stub's proof, ${formatInteger(total)} placeholder B`;
+  const chunkBytes = lab
+    ? (run.upload?.chunkBytes ?? PART_BYTES)
+    : (live?.chunkBytes ?? PART_BYTES);
+  const caption = `The proof, ${formatInteger(total)} B`;
 
   const cards = cardLayout(chunks, a.segments, xOf, fr);
   const bufY = lab ? cards.bottom + 22 : BUFFER_Y;
@@ -277,7 +275,7 @@ export function UploadDrawing(props: StarkDrawingProps) {
   const body = (
     <g>
       <Eyebrow x={X0} y={30}>
-        {`Chunked upload · ${chunks.length} transactions`}
+        {`Upload in parts · ${chunks.length} transactions`}
       </Eyebrow>
       {chunks.length > 0 ? (
         <g>
@@ -341,7 +339,7 @@ export function UploadDrawing(props: StarkDrawingProps) {
       ) : (
         <Part>
           <Label x={X0} y={120} size={10.5} className="fill-ink-muted">
-            The stub's proof does not exist yet.
+            The proof does not exist yet.
           </Label>
         </Part>
       )}
@@ -432,7 +430,7 @@ function LabChunks({
                 className="fill-ink"
                 weight="medium"
               >
-                {`Chunk ${c.index + 1}`}
+                {`Part ${c.index + 1}`}
               </Label>
               {done ? (
                 <CheckMark
@@ -579,7 +577,7 @@ function LiveChunks({
     <g>
       <Part hint="chunks">
         <Label x={X0} y={CARD_Y - 4} size={9.5} className="fill-ink-faint">
-          One transaction per chunk
+          One transaction per part
         </Label>
         {chunks.map((c) => {
           if (c.index >= shown) return null;

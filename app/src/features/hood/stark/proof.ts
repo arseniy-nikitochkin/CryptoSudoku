@@ -100,7 +100,7 @@ export interface ProofAnatomy {
   readonly placeholder: false;
 }
 
-/** The same parts and segments with sizes scaled to the stub's placeholder proof. */
+/** The same parts and segments with sizes scaled to another proof's size. */
 export interface ScaledProofAnatomy {
   readonly total: number;
   readonly parts: readonly ProofPart[];
@@ -495,9 +495,8 @@ function apportion(weights: readonly number[], total: number): number[] {
 }
 
 /**
- * The toy proof's anatomy scaled to `totalBytes`, for the live run, whose stub
- * sends that many random bytes. Proportions only: placeholder sizes, not a
- * measurement of any proof.
+ * The toy proof's anatomy scaled to `totalBytes`, the size of a live run's
+ * proof. Proportions only: placeholder sizes, not a measurement of its parts.
  */
 export function scaledProofAnatomy(totalBytes: number): ScaledProofAnatomy {
   const base = proofAnatomy();
@@ -521,7 +520,7 @@ export function scaledProofAnatomy(totalBytes: number): ScaledProofAnatomy {
     parts,
     segments,
     placeholder: true,
-    note: `Placeholder proportions: the toy proof's ${PROOF_BYTES} bytes, part by part, scaled to the stub's ${totalBytes} placeholder bytes. Not a measurement.`,
+    note: `Placeholder proportions: the toy proof's ${PROOF_BYTES} bytes, part by part, scaled to the ${totalBytes} bytes of this run's proof. Not a measurement of its parts.`,
   };
 }
 

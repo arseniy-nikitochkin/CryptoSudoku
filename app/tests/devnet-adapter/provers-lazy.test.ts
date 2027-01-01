@@ -32,6 +32,7 @@ vi.mock("@sudoku-bounty/sdk/provers/arkworks", () => ({ arkworksGroth16: fake("a
 vi.mock("@sudoku-bounty/sdk/provers/gnark", () => ({ gnarkGroth16: fake("gnark", 2) }));
 vi.mock("@sudoku-bounty/prover-circom", () => ({ circomGroth16: fake("circom", 3) }));
 vi.mock("@sudoku-bounty/sdk/provers/gnark-plonk", () => ({ gnarkPlonk: fake("gnark-plonk", 4) }));
+vi.mock("@sudoku-bounty/sdk/provers/plonky3", () => ({ plonky3Stark: fake("plonky3", 5) }));
 
 const { devnetProvers } = await import("../../src/chain/devnet/provers.ts");
 // What loading the module itself imported: an eager import of a prover shows here.
@@ -51,10 +52,10 @@ beforeEach(() => {
 });
 
 describe("the provers the devnet gateway registers", () => {
-  it("are one for each of the schemes 1 to 4, and importing none of the prover modules to be built", () => {
+  it("are one for each of the schemes 1 to 5, and importing none of the prover modules to be built", () => {
     expect(importedByTheModule).toEqual([]);
     const provers = devnetProvers();
-    expect(provers.map((p) => p.scheme)).toEqual([1, 2, 3, 4]);
+    expect(provers.map((p) => p.scheme)).toEqual([1, 2, 3, 4, 5]);
     expect(loaded.imported).toEqual([]);
     expect(loaded.made).toEqual([]);
   });
@@ -62,11 +63,14 @@ describe("the provers the devnet gateway registers", () => {
   it("know the board sizes of the SDK's table without loading anything", () => {
     const provers = devnetProvers();
     for (const p of provers) {
-      // Spec 15.16: PLONK has keys for 4x4 and 9x9 only.
-      const sides = p.scheme === 4 ? ([2, 3] as const) : ([2, 3, 4] as const);
+      // Spec 15.16: PLONK has keys for 4x4 and 9x9 only. Spec 15.17: the STARK is for 4x4 alone.
+      const sides =
+        p.scheme === 5 ? ([2] as const) : p.scheme === 4 ? ([2, 3] as const) : ([2, 3, 4] as const);
       for (const side of sides) expect(p.supports(side), `${p.scheme} ${side}`).toBe(true);
     }
     expect(provers.find((p) => p.scheme === 4)?.supports(4)).toBe(false);
+    expect(provers.find((p) => p.scheme === 5)?.supports(3)).toBe(false);
+    expect(provers.find((p) => p.scheme === 5)?.supports(4)).toBe(false);
     expect(loaded.imported).toEqual([]);
     expect(loaded.made).toEqual([]);
   });
@@ -90,6 +94,16 @@ describe("the provers the devnet gateway registers", () => {
     await plonk?.prove(INPUT);
     expect(loaded.made).toEqual(["gnark-plonk"]);
     expect(loaded.proved).toEqual(["gnark-plonk"]);
+  });
+
+  it("import only the STARK prover at the first proof of scheme 5", async () => {
+    const provers = devnetProvers();
+    const stark = provers.find((p) => p.scheme === 5);
+    expect(stark).toBeDefined();
+    expect(loaded.made).toEqual([]);
+    await stark?.prove(INPUT);
+    expect(loaded.made).toEqual(["plonky3"]);
+    expect(loaded.proved).toEqual(["plonky3"]);
   });
 
   it("keep the prover for the next proof of the same scheme: it is made once", async () => {
