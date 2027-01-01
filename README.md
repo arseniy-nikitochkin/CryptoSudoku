@@ -10,7 +10,7 @@ A Solana program in which anyone can post a sudoku with a prize pool, and the fi
 
 ## Status
 
-Phase 1 (commit-reveal) is built: the program, both SDKs, the CLI and the web app. Section 3.1 of `docs/plan.md` holds the status of each milestone, including what is still open. Phase 2 (zero-knowledge proof schemes, spec 15) is in the program: proof mode with five schemes, Groth16 made with arkworks, gnark and Circom, PLONK made with gnark, and a STARK made with Plonky3 for 4x4 boards, in the build for devnet only. The SDKs, the CLI and the web app support all five. The program deployed on devnet has the first four. On devnet the arkworks and the PLONK scheme have paid their first proofs (`docs/devnet.md`).
+Phase 1 (commit-reveal) is built: the program, both SDKs, the CLI and the web app. Sections 3.1 and 3.2 of `docs/plan.md` hold the status of each milestone, including what is still open. Phase 2 (zero-knowledge proof schemes, spec 15) is in the program: proof mode with five schemes, Groth16 made with arkworks, gnark and Circom, PLONK made with gnark, and a STARK made with Plonky3 for 4x4 boards, in the build for devnet only. The SDKs, the CLI and the web app support all five. The program deployed on devnet has all five. On devnet the arkworks, PLONK and STARK schemes have paid their first proofs (`docs/devnet.md`).
 
 The program is deployed on devnet at `Eby5azNebEU1Cpx5vuDmHf54T81soAH5yQL3MMRod18a`. The web app runs at https://sudoku.chainworks.workers.dev and acts on devnet only.
 
@@ -147,7 +147,7 @@ solana airdrop 20 --keypair ~/keys/me.json --url localhost
 solana program show Eby5azNebEU1Cpx5vuDmHf54T81soAH5yQL3MMRod18a --keypair ~/keys/me.json --url localhost
 ```
 
-`program show` prints the program id, `Authority: 11111111111111111111111111111111` (not upgradeable) and the data length 121864. Restart with `--reset` after every rebuild of the program: a validator only loads the program when it creates its ledger.
+`program show` prints the program id, `Authority: 11111111111111111111111111111111` (not upgradeable) and the data length 174608. Restart with `--reset` after every rebuild of the program: a validator only loads the program when it creates its ledger.
 
 Build the CLI and run one whole bounty. The key plays creator and solver. Pass `--url localhost` to every command: the default is devnet.
 
