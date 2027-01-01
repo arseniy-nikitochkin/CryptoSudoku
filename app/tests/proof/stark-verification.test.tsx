@@ -1,8 +1,9 @@
 /**
- * A full simulated STARK proof run (spec 8 "Proof-mode preview in phase 1"):
- * 8 verification steps, none above 1.2 million compute units, about 9.4 million
- * in all. The narrator says why the verification is split and what each step
- * checks; the compact pipeline shows each step's topic and the cap.
+ * A full simulated STARK proof run (spec 8 "Proof-mode preview in phase 1", 15.17): the proof is
+ * uploaded in parts, and one transaction then checks it, in the four groups of the verifier's
+ * checks, within the 1.4 million compute-unit limit, and pays. The narrator says what the upload
+ * is and that the checks are one transaction; the compact pipeline shows the parts and the
+ * transaction that checks.
  */
 
 import { cleanup, render } from "@testing-library/react";
@@ -12,10 +13,10 @@ import {
   createActivityState,
   foldActivity,
   type OperationView,
+  operationTxs,
   selectOperations,
 } from "../../src/features/activity/model.ts";
 import { narrate } from "../../src/features/activity/narrator.ts";
-import { verifyStepTopic } from "../../src/features/proof/figures.ts";
 import { ProofPipeline } from "../../src/features/proof/ProofPipeline.tsx";
 import { boot, createInput, puzzle, type Sim } from "../helpers/sim.ts";
 
@@ -47,70 +48,46 @@ async function starkOp(): Promise<OperationView> {
   return op;
 }
 
-const CTX = { msPerSlot: 400 } as const;
-
 describe("a simulated STARK proof run", () => {
-  it("sends 8 verification steps, each within 1.2 million, summing to at least 9.4 million", async () => {
-    await starkOp();
-    const sending = sim.events.filter((e) => e.type === "verify.step" && e.stage === "sending");
-    expect(sending).toHaveLength(8);
-    const steps = sim.events.filter((e) => e.type === "verify.step");
-    for (const e of steps) {
-      if (e.type !== "verify.step") continue;
-      expect(e.total).toBe(8);
-      expect(e.computeUnits).toBeGreaterThan(0);
-      expect(e.computeUnits).toBeLessThanOrEqual(1_200_000);
-    }
-    const indexes = sending.map((e) => (e.type === "verify.step" ? e.index : -1));
-    expect(indexes).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
-    const sum = sending.reduce((s, e) => s + (e.type === "verify.step" ? e.computeUnits : 0), 0);
-    expect(sum).toBeGreaterThanOrEqual(9_400_000);
+  it("sends the opening, 49 writes and one transaction that checks: 51 transactions, and no verification step", async () => {
+    const op = await starkOp();
+    const labels = operationTxs(op).map((t) => t.label);
+    expect(labels).toHaveLength(51);
+    expect(labels.filter((l) => l === "open-proof-upload")).toHaveLength(1);
+    expect(labels.filter((l) => l === "write-proof-upload")).toHaveLength(49);
+    expect(labels.filter((l) => l === "submit-proof")).toHaveLength(1);
+    expect(sim.events.some((e) => (e.type as string) === "verify.step")).toBe(false);
+    expect(op.steps.some((s) => (s.step as string) === "verify-proof")).toBe(false);
   }, 60_000);
 
-  it("the narrator says why the verification is split", async () => {
+  it("the one transaction that checks stays within the limit of 1.4 million and is of the measured size", async () => {
+    const op = await starkOp();
+    const submit = operationTxs(op).find((t) => t.label === "submit-proof");
+    expect(submit?.status).toBe("succeeded");
+    expect(submit?.computeUnits).toBeGreaterThan(0);
+    expect(submit?.computeUnits).toBeLessThanOrEqual(1_400_000);
+    expect(submit?.sizeBytes).toBeLessThanOrEqual(1_232);
+  }, 60_000);
+
+  it("the narrator says what the upload is: 49 parts, each in a transaction of its own", async () => {
     const op = await starkOp();
     const lines = op.log
-      .filter((l) => l.event.type === "step.started" && l.event.step === "verify-proof")
-      .map((l) => narrate(l, { op, ...CTX })?.text ?? "");
+      .filter((l) => l.event.type === "step.started" && l.event.step === "upload-proof")
+      .map((l) => narrate(l, { op, msPerSlot: 400 })?.text ?? "");
     expect(lines).toHaveLength(1);
-    const text = lines[0] ?? "";
-    expect(text).toContain("spread over 8 transactions");
-    expect(text).toContain("9,400,000");
-    expect(text).toContain("1,400,000");
-    expect(text).toContain("at most 1,200,000");
+    expect(lines[0]).toContain(
+      "uploaded in 49 parts of up to 967 bytes, each in its own transaction",
+    );
   }, 60_000);
 
-  it("the narrator names each step's topic", async () => {
-    const op = await starkOp();
-    const lines = op.log
-      .filter((l) => l.event.type === "verify.step" && l.event.stage === "sending")
-      .map((l) => narrate(l, { op, ...CTX })?.text ?? "");
-    expect(lines).toHaveLength(8);
-    lines.forEach((text, i) => {
-      expect(text).toContain(`Verification step ${i + 1} of 8 is sent: `);
-      expect(text.toLowerCase()).toContain(verifyStepTopic(i, 8).toLowerCase());
-    });
-    expect(lines[0]).toMatch(/transcript.*grinding.*out-of-domain/i);
-    expect(lines[7]).toMatch(/final polynomial/i);
-    for (let i = 1; i <= 6; i++) expect(lines[i]).toContain(`queries, batch ${i} of 6`);
-  }, 60_000);
-
-  it("the compact pipeline shows each step's topic and the 1.2 million cap", async () => {
+  it("the compact pipeline shows the parts and the transaction that checks, not steps", async () => {
     const op = await starkOp();
     render(<ProofPipeline op={op} />);
-    const cells = [...document.querySelectorAll("[data-verify]")];
-    expect(cells).toHaveLength(8);
-    cells.forEach((cell, i) => {
-      expect(cell.textContent).toContain(`Step ${i + 1}`);
-      expect(cell.textContent).toContain(verifyStepTopic(i, 8));
-    });
-    expect(cells[0]?.textContent).toMatch(/Transcript, grinding and out-of-domain check/);
-    expect(cells[7]?.textContent).toContain("Final polynomial");
+    expect(document.querySelectorAll("[data-chunk]")).toHaveLength(49);
+    expect(document.querySelectorAll("[data-verify]")).toHaveLength(0);
     const text = document.body.textContent ?? "";
-    expect(text).toContain("Verify over 8 transactions");
-    expect(text).toContain("at most 1,200,000 each");
-    expect(text).toContain("9.4 million");
-    expect(text).toContain("1,400,000");
-    expect(text).toMatch(/verifiers of other statements in 15\.4/);
+    expect(text).toContain("Upload in 49 parts");
+    expect(text).toContain("Check the proof, pay one prize and return the deposit");
+    expect(text).not.toMatch(/9\.4 million|1,200,000/);
   }, 60_000);
 });

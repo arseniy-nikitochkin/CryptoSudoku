@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["program", "program/tests/verifier-harness", "program/tests/hash-recording", "crates/sudoku-core", "circuits/arkworks", "circuits/arkworks-wasm", "circuits/plonky3", "clients/rust", "sdk/rust", "cli"]
+members = ["program", "program/tests/verifier-harness", "program/tests/hash-recording", "crates/sudoku-core", "circuits/arkworks", "circuits/arkworks-wasm", "circuits/plonky3", "circuits/plonky3-wasm", "clients/rust", "sdk/rust", "cli"]
 # A record of milestone M11 with its own lock file.
 exclude = ["prototypes"]
 

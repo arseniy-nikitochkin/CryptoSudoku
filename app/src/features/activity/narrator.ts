@@ -2,7 +2,7 @@
  * Every sentence the activity views say, in one place, so the wording can be
  * reviewed and changed together. The model (`model.ts`) holds facts; this
  * module turns them into short, present-tense, plain words per spec 5.3, 5.4,
- * 5.7, 7.2, 8 and 15. It says so when something is simulated, provisional, a
+ * 5.7, 7.2, 8 and 15. It says so when something is simulated, a
  * stub, or not simulated, and it adds no behaviour the spec does not have.
  *
  * Pure: no React, no DOM, no clock reads. Times are the chain's (spec 7.2),
@@ -10,6 +10,7 @@
  */
 
 import type { Address } from "@solana/kit";
+import { submissionMayLand } from "../../chain/errors.ts";
 import {
   type BalanceReason,
   type BoardCheckDetail,
@@ -29,7 +30,6 @@ import {
   type TxLabel,
 } from "../../chain/index.ts";
 import { formatDuration, formatInteger, formatUnits, shortenAddress } from "../../lib/format.ts";
-import { verifyStepTopic } from "../proof/figures.ts";
 import type {
   ActivityState,
   CheckView,
@@ -149,10 +149,9 @@ const TX_LABELS: Readonly<Record<TxLabel, string>> = {
   "close-submission": "Close submission",
   "create-token-account": "Create token account",
   "submit-proof": "Submit proof",
-  "open-proof-buffer": "Open proof buffer",
-  "write-proof-chunk": "Write proof chunk",
-  "verify-proof-step": "Verify proof step",
-  "submit-buffered-proof": "Finish proof and pay",
+  "open-proof-upload": "Open proof upload",
+  "write-proof-upload": "Write proof part",
+  "close-proof-upload": "Close proof upload",
   "close-winner-record": "Close winner record",
   airdrop: "Airdrop",
   "mint-test-tokens": "Mint test tokens",
@@ -163,13 +162,7 @@ export function txLabelText(tx: TxView): string {
   if (!tx.label) return "Transaction";
   const base = TX_LABELS[tx.label];
   if (tx.chunkIndex !== null) return `${base} ${tx.chunkIndex + 1}`;
-  if (tx.verifyIndex !== null) return `${base} ${tx.verifyIndex + 1}`;
   return base;
-}
-
-/** True for the transactions of the simulation's chunked STARK preview (provisional, spec 8). */
-export function isPreviewTx(tx: TxView): boolean {
-  return tx.instructions.some((ix) => ix.provisional);
 }
 
 const PROGRAMS: Readonly<Record<ProgramLabel, string>> = {
@@ -263,7 +256,6 @@ const STEP_LABELS: Readonly<Record<StepKind, string>> = {
   prove: "Prove",
   serialise: "Serialise",
   "upload-proof": "Upload",
-  "verify-proof": "Verify",
 };
 
 /** A local step's short name. */
@@ -296,7 +288,7 @@ const ROLES: Readonly<Record<Party["role"], string>> = {
   vault: "vault",
   submission: "submission",
   "winner-record": "winner record",
-  "proof-buffer": "proof buffer",
+  "proof-upload": "proof upload",
   "token-account": "token account",
   network: "network",
   faucet: "faucet",
@@ -326,7 +318,7 @@ const ACCOUNT_KINDS: Readonly<Record<string, string>> = {
   vault: "Vault",
   "token-account": "Token account",
   "winner-record": "Winner record",
-  "proof-buffer": "Proof buffer",
+  "proof-upload": "Proof upload",
 };
 
 /** An account kind's display name. */
@@ -341,8 +333,7 @@ function family(instruction: InstructionName): string {
   if (instruction.startsWith("create_bounty")) return "create";
   if (instruction.startsWith("claim")) return "claim";
   if (instruction.startsWith("close_bounty")) return "close";
-  if (instruction.startsWith("submit_proof")) return "submit";
-  if (instruction.startsWith("submit_buffered_proof")) return "final";
+  if (/^submit_(uploaded_)?proof/.test(instruction)) return "submit";
   return instruction;
 }
 
@@ -374,16 +365,16 @@ const PURPOSE_BY_ID: Readonly<Record<string, string>> = {
   "destination-owner": "A prize or refund goes only to an account its payee controls.",
   "destination-ata":
     "When someone else sends the claim, the prize goes only to the solver's own associated token account.",
-  "buffer-exists": "There must be a proof buffer to write to.",
-  "buffer-owner":
-    "A buffer is bound to one signer and one bounty, so nobody can write into someone else's.",
+  "upload-exists": "There must be a proof upload.",
+  "upload-account":
+    "An upload is bound to one signer and one bounty, so nobody can write to someone else's.",
 };
 
 /** Sentences specific to one instruction family, by `family:id`. */
 const PURPOSE: Readonly<Record<string, string>> = {
   "create:mode": "Phase 1 bounties are commit-reveal: mode and schemes must be zero.",
   "create:mode-proof":
-    "Preview only: the simulation accepts proof mode here, and the real program refuses it today.",
+    "In proof mode the scheme names the verifier that checks each proof, so the program must have it.",
   "create:board-size": "A board is 4×4, 9×9 or 16×16, one byte per cell.",
   "create:givens": "Givens that already break the rules make the puzzle unsolvable.",
   "create:winner-count": "From 1 to 32 winners keeps the winners list bounded.",
@@ -392,7 +383,7 @@ const PURPOSE: Readonly<Record<string, string>> = {
     "The pool is the prize times the winners; an overflow would fund less than it promises.",
   "create:schedule":
     "Solvers need time: at least a minute of commits, a 60 s gap, then an hour of reveals.",
-  "create:schedule-proof": "Preview only: one expiry, at least a minute and at most a year away.",
+  "create:schedule-proof": "One expiry, at least an hour and at most a year away.",
   "create:bounty-address":
     "The address comes from the creator and the id, so nobody else can create this bounty.",
   "create:bounty-unused": "An existing bounty is never overwritten.",
@@ -444,26 +435,13 @@ const PURPOSE: Readonly<Record<string, string>> = {
   "submit:verify":
     "The verifier accepts the proof only under the key for this scheme and board size, and only for these public inputs.",
   "submit:record-rent": "The solver pays the winner record's rent deposit.",
-  "final:mode": "Again in the final transaction: the bounty is in proof mode.",
-  "final:open": "Again: the bounty has not expired and no refund has run.",
-  "final:free-slot": "Again: a winner slot is still free.",
-  "final:scheme": "Again: the program holds a key for the bounty's scheme.",
-  "final:one-per-wallet": "Again: this wallet holds no slot yet.",
-  "final:verified": "Every verification step must have passed.",
-  "final:record-rent": "The solver pays the winner record's rent deposit.",
-  "open_proof_buffer:mode": "Uploads are only for proof-mode bounties.",
-  "open_proof_buffer:open": "No upload after expiry or after the refund.",
-  "open_proof_buffer:free-slot": "No upload once every slot is taken.",
-  "open_proof_buffer:scheme": "The program must hold a key for the bounty's scheme.",
-  "open_proof_buffer:one-per-wallet": "One slot per wallet.",
-  "open_proof_buffer:buffer-address": "The buffer's address comes from the bounty and the signer.",
-  "open_proof_buffer:buffer-rent":
-    "The solver pays the buffer's rent deposit, returned at the end.",
-  "write_proof_chunk:chunk-range": "A chunk must lie inside the buffer.",
-  "write_proof_chunk:not-verifying": "Nothing may change once verification has started.",
-  "verify_proof_step:complete": "Verification starts only when every chunk is written.",
-  "verify_proof_step:step-order": "The steps run in order.",
-  "verify_proof_step:verify-step": "A stub step stands in for part of a STARK verifier.",
+  "resize_proof_upload:upload-address":
+    "The upload's address comes from the bounty and the signer.",
+  "resize_proof_upload:upload-account":
+    "Nothing else may sit at that address: only an upload of this signer, or no account yet.",
+  "resize_proof_upload:upload-rent":
+    "The solver pays a deposit for the space, and gets it back when the upload closes.",
+  "write_proof_upload:chunk-range": "A part must lie inside the proof.",
   "close_winner_record:record-exists": "There must be a record to close.",
   "close_winner_record:record-address":
     "The record's address comes from the bounty and the signer.",
@@ -494,7 +472,6 @@ export function errorCodeText(name: ErrorName): string {
   const info = errorInfo(name);
   if (info.source === "program") return `${name} · ${info.code}`;
   if (info.source === "cpi") return `${name} · custom ${info.code}`;
-  if (info.source === "provisional") return `${name} · provisional`;
   return name;
 }
 
@@ -531,8 +508,28 @@ export function boardFailureText(detail: BoardCheckDetail): string {
   }
 }
 
+/** What a run that ended while its proof was uploaded left behind (spec 7.5). */
+function uploadLeftText(error: ChainErrorDetail): string {
+  if (error.upload === "left" && submissionMayLand(error))
+    return "The upload may still hold its deposit, and the proof can still arrive for about a minute. Until then, prove nothing again on this bounty and leave the upload open, or it fails.";
+  return error.upload === "closed"
+    ? "The upload was closed and its deposit came back."
+    : "The upload may still hold its deposit: a new run on the bounty goes on with it, or you close it on “My submissions”.";
+}
+
 /** Why an action failed, in plain words. */
 export function failureText(error: ChainErrorDetail): string {
+  if (error.upload === undefined) return reasonText(error);
+  // The sentences about fees and about nothing being sent are about the proof, not its parts.
+  const reason = reasonText(error).replace(
+    /The app's own check stops it before sending: | ?(Nothing was sent[^.]*\.|Nothing changed on-chain[^.]*\.|No fee was paid\.|The preflight simulation caught it[^.]*\.)/g,
+    "",
+  );
+  const submitted = error.submitSent ? "" : " The proof was not submitted.";
+  return `${reason}${submitted} ${uploadLeftText(error)}`;
+}
+
+function reasonText(error: ChainErrorDetail): string {
   switch (error.kind) {
     case "program": {
       const check = error.checkId
@@ -596,7 +593,9 @@ export function failureText(error: ChainErrorDetail): string {
     case "network":
       return error.mayHaveLanded
         ? `The network failed (${error.reason}) after the transaction was sent; it may still land.`
-        : `The network failed (${error.reason}); nothing was sent.`;
+        : error.upload !== undefined
+          ? `The network failed (${error.reason}) while the proof was being uploaded.`
+          : `The network failed (${error.reason}); nothing was sent.`;
     case "client-check":
       return `The app's own check stops it before sending: ${error.raw}`;
   }
@@ -611,7 +610,7 @@ export interface Narration {
   /** "stage": worth announcing to a screen reader. "detail": shown only. */
   readonly level: "stage" | "detail";
   /** Marks shown next to the sentence. */
-  readonly marks: readonly ("simulated" | "provisional" | "stub" | "not-simulated")[];
+  readonly marks: readonly ("simulated" | "stub" | "not-simulated")[];
 }
 
 /** What the narrator needs beyond the event. */
@@ -678,16 +677,15 @@ function operationStarted(ctx: NarratorContext): Narration {
       const prize = big(f.prizePerWinner);
       const winners = num(f.maxWinners);
       const asset = f.asset === "SOL" || typeof f.asset !== "string" ? "SOL" : (f.asset as Address);
-      const preview = num(f.mode) === 1;
+      const proof = num(f.mode) === 1;
       const money =
         prize !== null && winners !== null
           ? `: ${winners} ${winners === 1 ? "winner" : "winners"}, ${amountText(prize, asset, asset === "SOL" ? 9 : 0, ctx.symbols)} each`
           : "";
       return line(
-        `${subject} ${user ? "create" : "creates"} a ${boardSizeText(f.boxSide)} ${preview ? "proof-mode bounty (preview)" : "bounty"}${asset === "SOL" ? money : ""}.`,
+        `${subject} ${user ? "create" : "creates"} a ${boardSizeText(f.boxSide)} ${proof ? "proof-mode bounty" : "bounty"}${asset === "SOL" ? money : ""}.`,
         "accent",
         "stage",
-        preview ? ["provisional"] : NO_MARKS,
       );
     }
     case "commit":
@@ -718,7 +716,7 @@ function operationStarted(ctx: NarratorContext): Narration {
       );
     case "close-submission":
       return line(
-        `${subject} ${user ? "recover" : "recovers"} the rent of a submission or winner record that has no further use.`,
+        `${subject} ${user ? "recover" : "recovers"} the rent of an account that has no further use.`,
         "accent",
         "stage",
       );
@@ -781,7 +779,7 @@ function stepStarted(
     case "check-schedule":
       return line(
         num(d.mode) === 1
-          ? "The app checks the expiry: at least a minute and at most a year away (preview)."
+          ? "The app checks the expiry: at least an hour and at most a year away."
           : "The app checks the schedule: at least a minute of commits, a 60 s gap, an hour of reveals.",
       );
     case "check-mint":
@@ -869,25 +867,9 @@ function stepStarted(
       const chunks = num(d.chunks);
       const bytes = num(d.chunkBytes);
       return line(
-        `The proof goes up in ${chunks ?? "several"} chunks${bytes ? ` of ${formatInteger(bytes)} bytes` : ""}, 4 at a time, to a buffer bound to the solver. Illustrative design (spec 15.2).`,
+        `The proof is too large for one transaction, so it is uploaded in ${chunks ?? "several"} parts${bytes ? ` of up to ${formatInteger(bytes)} bytes` : ""}, each in its own transaction, to an account only the solver can write to.`,
         "neutral",
         "stage",
-        ["provisional"],
-      );
-    }
-    case "verify-proof": {
-      const steps = num(d.steps);
-      const units = num(d.computeUnits);
-      const limit = num(d.stepLimit);
-      const why =
-        units !== null && limit !== null
-          ? ` The preview assumes about ${formatInteger(units)} compute units, a placeholder above the 1,400,000 one transaction allows, so each step uses at most ${formatInteger(limit)}.`
-          : "";
-      return line(
-        `Verification is spread over ${steps ?? "several"} transactions.${why} Illustrative design (spec 8, 15.7).`,
-        "neutral",
-        "stage",
-        ["provisional"],
       );
     }
   }
@@ -1018,15 +1000,12 @@ function txNarration(event: LogEntry["event"], ctx: NarratorContext): Narration 
   if (!("txId" in event) || event.txId === null) return null;
   const tx = op.txs[event.txId];
   const name = tx ? txLabelText(tx) : "The transaction";
-  const preview = tx ? isPreviewTx(tx) : false;
-  const marks: Narration["marks"] = preview ? ["provisional"] : NO_MARKS;
   switch (event.type) {
     case "tx.built":
       return line(
         `The app builds the ${name.toLowerCase()} transaction: ${formatInteger(event.sizeBytes)} of ${formatInteger(event.maxSizeBytes)} bytes, a limit of ${formatInteger(event.computeUnitLimit)} compute units, a fee of ${solText(event.feeLamports)}.`,
         "neutral",
         "detail",
-        marks,
       );
     case "tx.awaiting-signature": {
       if (!isUser(op)) return line(`${who(op)}'s key signs.`, "neutral", "detail", ["simulated"]);
@@ -1054,7 +1033,7 @@ function txNarration(event: LogEntry["event"], ctx: NarratorContext): Narration 
           "stage",
           sim,
         );
-      if (tx?.label === "submit-proof" || tx?.label === "submit-buffered-proof")
+      if (tx?.label === "submit-proof")
         return line(
           `${signer} the submission. It carries the proof, never the solution.`,
           "neutral",
@@ -1104,7 +1083,6 @@ function txNarration(event: LogEntry["event"], ctx: NarratorContext): Narration 
           : `Landed in slot ${slotText(event.landedSlot)}: ${formatInteger(event.computeUnits)} compute units used.`,
         "accent",
         "stage",
-        marks,
       );
     case "tx.confirmed": {
       const seconds = (FINALITY_SLOTS * ctx.msPerSlot) / 1000;
@@ -1146,7 +1124,6 @@ function txNarration(event: LogEntry["event"], ctx: NarratorContext): Narration 
         `${kind} ${shortenAddress(event.address)} ${verb}${event.change === "written" ? fields : ""}.`,
         "neutral",
         "detail",
-        event.provisional ? ["provisional"] : NO_MARKS,
       );
     }
     default:
@@ -1178,10 +1155,9 @@ function finished(
       const reveal = num(r.revealDeadline);
       if (num(op.facts.mode) === 1)
         return line(
-          `The bounty is open${reveal !== null ? ` until ${chainTime(reveal)}` : ""}. Preview: the real program refuses proof mode today.`,
+          `The bounty is open${reveal !== null ? ` until ${chainTime(reveal)}` : ""} and holds the prize.`,
           "success",
           "stage",
-          ["provisional"],
         );
       return line(
         `The bounty is live and holds the prize${commit !== null ? `. Commits close at ${chainTime(commit)}` : ""}.`,
@@ -1262,7 +1238,7 @@ function finished(
         );
       if (!ctx.op.simulated)
         return line(
-          `The program checked the proof, recorded the winner and paid${prize !== null ? ` ${paid(prize)}` : ""} in one transaction.`,
+          `The program checked the proof, recorded the winner and paid${prize !== null ? ` ${paid(prize)}` : ""} in one transaction${txs !== null && txs > 1 ? `. With the upload there were ${txs}` : ""}.`,
           "success",
           "stage",
         );
@@ -1299,16 +1275,16 @@ export function narrate(entry: LogEntry, ctx: NarratorContext): Narration | null
     case "proof.generated":
       if (!event.stub)
         return line(
-          `The proof is ready: ${formatInteger(event.bytes)} bytes${event.provingMs !== null ? `, made in ${event.provingMs < 1_000 ? `${formatInteger(Math.round(event.provingMs))} ms` : `${(event.provingMs / 1_000).toFixed(1)} s`}` : ""}. It fits one transaction.`,
+          `The proof is ready: ${formatInteger(event.bytes)} bytes${event.provingMs !== null ? `, made in ${event.provingMs < 1_000 ? `${formatInteger(Math.round(event.provingMs))} ms` : `${(event.provingMs / 1_000).toFixed(1)} s`}` : ""}. ${event.delivery === "chunked" ? "It is too large for one transaction, so it is uploaded in parts first" : "It fits one transaction"}.`,
           "neutral",
           "stage",
         );
       return event.delivery === "chunked"
         ? line(
-            `The stub made ${formatInteger(event.bytes)} bytes of random data labelled as a proof. Too large for one transaction, it goes in ${event.chunks} chunks.`,
+            `The stub made ${formatInteger(event.bytes)} bytes of random data labelled as a proof. Too large for one transaction, it is uploaded in ${event.chunks} parts first.`,
             "neutral",
             "stage",
-            ["stub", "provisional"],
+            ["stub"],
           )
         : line(
             `The stub made ${formatInteger(event.bytes)} bytes of random data labelled as a proof. It fits one transaction.`,
@@ -1318,30 +1294,14 @@ export function narrate(entry: LogEntry, ctx: NarratorContext): Narration | null
           );
     case "chunk":
       if (event.stage === "failed")
-        return line(`Chunk ${event.index + 1} fails.`, "danger", "stage", ["provisional"]);
+        return line(`Writing part ${event.index + 1} of the proof failed.`, "danger", "stage");
       if (event.stage === "sending")
         return line(
-          `Chunk 1 of ${event.total} is on its way. Up to 4 travel at once, each in its own transaction.`,
+          `Part 1 of ${event.total} is on its way. Several parts travel at once.`,
           "neutral",
           "detail",
-          ["provisional"],
         );
-      return line(`All ${event.total} chunks are written and confirmed.`, "accent", "stage", [
-        "provisional",
-      ]);
-    case "verify.step":
-      if (event.stage === "sending")
-        return line(
-          `Verification step ${event.index + 1} of ${event.total} is sent: ${verifyStepTopic(event.index, event.total).toLowerCase()}, about ${formatInteger(event.computeUnits)} placeholder compute units.`,
-          "neutral",
-          "detail",
-          ["provisional", "stub"],
-        );
-      if (event.stage === "failed")
-        return line(`Verification step ${event.index + 1} fails.`, "danger", "stage", [
-          "provisional",
-        ]);
-      return line(`Step ${event.index + 1} passes.`, "neutral", "detail", ["provisional", "stub"]);
+      return line(`All ${event.total} parts of the proof are on the chain.`, "accent", "stage");
     case "clock.moved":
       return line(
         `The clock moves from slot ${slotText(event.from.slot)} to ${slotText(event.to.slot)}, ${chainTime(event.to.unixTimestamp)} on the chain.`,
@@ -1413,13 +1373,9 @@ export function peekText(
     return `${title} · finalized`;
   }
   if (op.proof && op.status === "running") {
-    const { chunkCounts, chunkTotal, verifySteps, verifyTotal } = op.proof;
-    if (verifyTotal > 0 && verifySteps.length > 0) {
-      const done = verifySteps.filter((s) => s.stage === "confirmed").length;
-      return `${title} · verifying ${done} of ${verifyTotal}`;
-    }
+    const { chunkCounts, chunkTotal } = op.proof;
     if (chunkTotal > 0 && chunkCounts.confirmed < chunkTotal && chunkCounts.queued < chunkTotal)
-      return `${title} · ${chunkCounts.confirmed} of ${chunkTotal} chunks`;
+      return `${title} · ${chunkCounts.confirmed} of ${chunkTotal} parts uploaded`;
   }
   return `${title} · ${status}`;
 }

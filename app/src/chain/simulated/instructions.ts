@@ -1,9 +1,8 @@
 /**
  * The program's instructions as the simulation runs them: spec 5.3 with
  * every check in the order of `program/src` (catalogued in `program.ts`),
- * the effects of 5.3 and 5.6, proof mode as 15.10 has it, with a stub
- * verifier where the program's begins, and the chunked STARK preview's
- * instructions, which only the simulation has (spec 8).
+ * the effects of 5.3 and 5.6, and proof mode as 15.10 has it, its upload
+ * included, with a stub verifier where the program's begins (spec 8).
  *
  * Each factory takes what the client derived (addresses, bumps) and returns
  * a `SimIx`. Anything asynchronous, such as the reveal's SHA-256, is
@@ -29,6 +28,7 @@ import {
   COMPUTE_BUDGET_PROGRAM_ID,
   type InstructionName,
   instructionDataSize,
+  MAX_ACCOUNT_GROWTH,
   MAX_SCHEDULE,
   MAX_WINNERS,
   MEASURED_COMPUTE_UNITS,
@@ -36,6 +36,7 @@ import {
   MIN_PROOF_WINDOW,
   MIN_REVEAL_WINDOW,
   PROGRAM_ID,
+  PROOF_UPLOAD_HEADER_SIZE,
   REVEAL_GAP,
   SUBMISSION_ACCOUNT_SIZE,
   SYSTEM_PROGRAM_ID,
@@ -44,7 +45,12 @@ import {
   WINNER_RECORD_SIZE,
   ZERO_ADDRESS,
 } from "../program.ts";
-import { PLONK_CREATE_EXTRA_UNITS, PLONK_EXTRA_UNITS, schemeById } from "../schemes.ts";
+import {
+  PLONK_CREATE_EXTRA_UNITS,
+  PLONK_EXTRA_UNITS,
+  STARK_SUBMIT_UNITS,
+  schemeById,
+} from "../schemes.ts";
 import { canStillWin, insertWinner, isWinner, winnersFinal } from "../status.ts";
 import { type AssetCode, type BountyAccount, isAllowedMintExtension } from "../types.ts";
 import {
@@ -64,8 +70,6 @@ import type { SimBounty, SimMint, SimTokenAccount, WorldState } from "./world.ts
 
 /** Largest u64. */
 export const U64_MAX = (1n << 64n) - 1n;
-/** Bytes of a proof buffer before the proof. Illustrative, simulation only (15.7). */
-export const PROOF_BUFFER_HEADER_SIZE = 128;
 /** SPL Token account size (5.6). */
 export const TOKEN_ACCOUNT_SIZE = 165;
 /** Token-2022 account size with `ImmutableOwner`, as the associated token program creates it (5.6). */
@@ -81,11 +85,6 @@ export const PLACEHOLDER_COMPUTE_UNITS = {
   createIdempotent: 25_000,
   transfer: 150,
   mintTo: 4_500,
-  /** `submit_proof_*` around a preview scheme's stub verifier. */
-  submitProofOverhead: 3_000,
-  openProofBuffer: 6_000,
-  writeProofChunk: 1_500,
-  submitBufferedProof: 14_000,
 } as const;
 
 /** Where a board check failed, for the check event (spec 5.5; `sudoku/rules.ts` finds it). */
@@ -199,13 +198,13 @@ function mustGetTokenAccount(world: WorldState, address: Address): SimTokenAccou
 function closeProgramAccount(
   ctx: ExecContext,
   address: Address,
-  kind: "bounty" | "submission" | "winner-record" | "proof-buffer",
+  kind: "bounty" | "submission" | "winner-record" | "proof-upload",
   recipient: Address,
   recipientRole: "creator" | "solver",
 ): bigint {
   const lamports = lamportsOf(ctx.world, address);
   moveLamports(ctx, party(address, kind), party(recipient, recipientRole), lamports, "rent-return");
-  touch(ctx, address, kind, "closed", [], kind === "proof-buffer");
+  touch(ctx, address, kind, "closed", []);
   return lamports;
 }
 
@@ -237,7 +236,6 @@ export function setComputeUnitLimitIx(): SimIx {
     accounts: [],
     dataBytes: 5,
     computeUnits: PLACEHOLDER_COMPUTE_UNITS.computeBudget,
-    provisional: false,
     execute() {},
   };
 }
@@ -251,7 +249,6 @@ export function setComputeUnitPriceIx(): SimIx {
     accounts: [],
     dataBytes: 9,
     computeUnits: PLACEHOLDER_COMPUTE_UNITS.computeBudget,
-    provisional: false,
     execute() {},
   };
 }
@@ -271,7 +268,6 @@ export function createIdempotentIx(a: {
     accounts: [a.payer, a.account, a.owner, a.mint, SYSTEM_PROGRAM_ID, a.tokenProgram],
     dataBytes: 1,
     computeUnits: PLACEHOLDER_COMPUTE_UNITS.createIdempotent,
-    provisional: false,
     execute(ctx) {
       if (ctx.world.tokenAccounts.has(a.account)) return;
       const program = tokenProgramLabel(a.tokenProgram);
@@ -319,7 +315,6 @@ export function airdropIx(a: {
     accounts: [a.faucet, a.to],
     dataBytes: 12,
     computeUnits: PLACEHOLDER_COMPUTE_UNITS.transfer,
-    provisional: false,
     execute(ctx) {
       setLamports(ctx.world, a.faucet, lamportsOf(ctx.world, a.faucet) + a.lamports);
       moveLamports(ctx, party(a.faucet, "faucet"), party(a.to, "payer"), a.lamports, "airdrop");
@@ -341,7 +336,6 @@ export function mintToIx(a: {
     accounts: [a.mint, a.account, a.authority],
     dataBytes: 9,
     computeUnits: PLACEHOLDER_COMPUTE_UNITS.mintTo,
-    provisional: false,
     execute(ctx) {
       const mint = mustGetMint(ctx.world, a.mint);
       const account = mustGetTokenAccount(ctx.world, a.account);
@@ -390,7 +384,7 @@ export interface CreateBountyArgs {
 /**
  * Whether the simulation has a verifier for `scheme` at this board size, as
  * the program has a key (15.10): not 0, not an unknown id, and a size the
- * scheme has. The simulation also has the preview, whose id is above 65,001.
+ * scheme has.
  */
 export function proofSchemeValid(scheme: number, boxSide: number): boolean {
   const info = scheme === 0 ? null : schemeById(scheme);
@@ -437,7 +431,6 @@ export function createBountyIx(a: CreateBountyArgs): SimIx {
     accounts,
     dataBytes: instructionDataSize(name, a.cells.length),
     computeUnits: measured(name, a.boxSide) + (a.scheme === 4 ? PLONK_CREATE_EXTRA_UNITS : 0),
-    provisional: false,
     execute(ctx) {
       const c = new Checker(name, ctx);
       const world = ctx.world;
@@ -580,7 +573,6 @@ export function commitIx(a: CommitArgs): SimIx {
     accounts: [a.solver, a.bounty, a.submission, SYSTEM_PROGRAM_ID],
     dataBytes: instructionDataSize("commit"),
     computeUnits: measured("commit", 3),
-    provisional: false,
     execute(ctx) {
       const c = new Checker("commit", ctx);
       const world = ctx.world;
@@ -656,7 +648,6 @@ export function revealIx(a: RevealArgs, boxSide: number): SimIx {
     accounts: [a.solver, a.bounty, a.submission],
     dataBytes: instructionDataSize("reveal", a.solution.length),
     computeUnits: measured("reveal", boxSide),
-    provisional: false,
     async prepare() {
       prepared = await computeCommitment(a.bounty, a.solver, a.solution);
     },
@@ -738,7 +729,6 @@ export function claimIx(a: ClaimArgs): SimIx {
     accounts,
     dataBytes: instructionDataSize(name),
     computeUnits: measured(name, 3),
-    provisional: false,
     execute(ctx) {
       const c = new Checker(name, ctx);
       const world = ctx.world;
@@ -808,7 +798,6 @@ export function closeBountyIx(a: CloseBountyArgs): SimIx {
     accounts,
     dataBytes: instructionDataSize(name),
     computeUnits: measured(name, 3),
-    provisional: false,
     execute(ctx) {
       const c = new Checker(name, ctx);
       const world = ctx.world;
@@ -905,7 +894,6 @@ export function closeSubmissionIx(a: CloseSubmissionArgs): SimIx {
     accounts: [a.solver, a.submission, a.bounty],
     dataBytes: instructionDataSize("close_submission"),
     computeUnits: measured("close_submission", 3),
-    provisional: false,
     execute(ctx) {
       const c = new Checker("close_submission", ctx);
       const world = ctx.world;
@@ -1031,14 +1019,12 @@ export interface SubmitProofArgs {
   readonly cost: { readonly scheme: number; readonly boxSide: number };
 }
 
-/** Compute units of `submit_proof_*`: measured for a built scheme, the stub's placeholder for a preview. */
+/** Compute units of `submit_proof_*`, as measured. */
 function submitProofUnits(name: InstructionName, scheme: number, boxSide: number): number {
-  const info = schemeById(scheme);
-  if (info?.built) {
-    const units = measured(name, boxSide);
-    return info.system === "plonk" ? units + PLONK_EXTRA_UNITS[boxSide as BoxSide] : units;
-  }
-  return (info?.stub.verifyComputeUnits ?? 0) + PLACEHOLDER_COMPUTE_UNITS.submitProofOverhead;
+  const units = measured(name, boxSide);
+  return schemeById(scheme)?.system === "plonk"
+    ? units + PLONK_EXTRA_UNITS[boxSide as BoxSide]
+    : units;
 }
 
 /** `submit_proof_sol` or `submit_proof_token` (15.10), with the stub verifier where the program's begins. */
@@ -1063,7 +1049,6 @@ export function submitProofIx(a: SubmitProofArgs): SimIx {
     accounts,
     dataBytes: instructionDataSize(name, a.proof.length),
     computeUnits: submitProofUnits(name, a.cost.scheme, a.cost.boxSide),
-    provisional: false,
     execute(ctx) {
       const c = new Checker(name, ctx);
       const b = ctx.world.bounties.get(a.bounty);
@@ -1080,217 +1065,191 @@ export function submitProofIx(a: SubmitProofArgs): SimIx {
   };
 }
 
-/** Arguments of `open_proof_buffer`. Illustrative, simulation only (15.7). */
-export interface OpenProofBufferArgs {
+/** Arguments of `resize_proof_upload` (15.10). */
+export interface ResizeProofUploadArgs {
   readonly solver: Address;
   readonly bounty: Address;
-  readonly buffer: Address;
-  readonly record: Address;
-  readonly proofBytes: number;
-  readonly chunkBytes: number;
-  readonly verifySteps: number;
+  readonly upload: Address;
+  readonly uploadBump: number;
+  /** The length of the proof in bytes. */
+  readonly length: number;
 }
 
-/** `open_proof_buffer`: a buffer bound to the signer and this bounty instance. Simulation only. */
-export function openProofBufferIx(a: OpenProofBufferArgs): SimIx {
+/** `resize_proof_upload`: opens the upload, or brings it nearer to the proof's size (15.10). */
+export function resizeProofUploadIx(a: ResizeProofUploadArgs): SimIx {
   return {
     program: "sudoku-bounty",
     programId: PROGRAM_ID,
-    name: "open_proof_buffer",
-    accounts: [a.solver, a.bounty, a.buffer, SYSTEM_PROGRAM_ID],
-    dataBytes: instructionDataSize("open_proof_buffer"),
-    computeUnits: PLACEHOLDER_COMPUTE_UNITS.openProofBuffer,
-    provisional: true,
+    name: "resize_proof_upload",
+    accounts: [a.solver, a.bounty, a.upload, SYSTEM_PROGRAM_ID],
+    dataBytes: instructionDataSize("resize_proof_upload"),
+    computeUnits: measured("resize_proof_upload", 2),
     execute(ctx) {
-      const c = new Checker("open_proof_buffer", ctx);
+      const c = new Checker("resize_proof_upload", ctx);
       const world = ctx.world;
-      const b = world.bounties.get(a.bounty);
-      c.require("bounty-exists", b !== undefined);
-      if (!b) return;
-      proofAdmission(c, ctx, b, a.record);
-      const old = world.proofBuffers.get(a.buffer);
-      if (old) {
-        // A buffer left by an earlier attempt is closed first; its rent returns to the solver.
-        closeProgramAccount(ctx, a.buffer, "proof-buffer", a.solver, "solver");
-        world.proofBuffers.delete(a.buffer);
+      const held = world.proofUploads.get(a.upload);
+      const space = held ? PROOF_UPLOAD_HEADER_SIZE + held.proofBytes : 0;
+      const target = Math.min(PROOF_UPLOAD_HEADER_SIZE + a.length, space + MAX_ACCOUNT_GROWTH);
+      const missing = rentExemptMinimum(target) - lamportsOf(world, a.upload);
+      const rent = missing > 0n ? missing : 0n;
+      c.require("upload-rent", lamportsOf(world, a.solver) >= rent);
+      if (rent > 0n) {
+        moveLamports(
+          ctx,
+          party(a.solver, "solver"),
+          party(a.upload, "proof-upload"),
+          rent,
+          "rent-deposit",
+        );
       }
-      const rent =
-        rentExemptMinimum(PROOF_BUFFER_HEADER_SIZE + a.proofBytes) - lamportsOf(world, a.buffer);
-      c.require("buffer-rent", lamportsOf(world, a.solver) >= rent);
-      moveLamports(
-        ctx,
-        party(a.solver, "solver"),
-        party(a.buffer, "proof-buffer"),
-        rent,
-        "rent-deposit",
-      );
-      const chunkCount = Math.ceil(a.proofBytes / a.chunkBytes);
-      world.proofBuffers.set(a.buffer, {
-        address: a.buffer,
-        provisional: true,
-        bounty: a.bounty,
-        owner: a.solver,
-        bountyCreatedSlot: b.createdSlot,
-        scheme: b.scheme,
-        proofBytes: a.proofBytes,
-        chunkBytes: a.chunkBytes,
-        chunksWritten: 0,
-        chunkCount,
-        verifySteps: a.verifySteps,
-        verifyStepsDone: 0,
-        chunks: new Array<boolean>(chunkCount).fill(false),
-        expectedTag: toHex(stubProofTag(b.scheme, b.boxSide, b.cells, a.solver)),
-        writtenTag: null,
-        rentLamports: rent,
-      });
+      const proofBytes = target - PROOF_UPLOAD_HEADER_SIZE;
+      if (held) {
+        held.proofBytes = proofBytes;
+        // The bytes that remain keep their value (15.10).
+        for (const [offset, bytes] of held.parts)
+          if (Number(offset) + bytes > proofBytes) held.parts.delete(offset);
+      } else {
+        world.proofUploads.set(a.upload, {
+          address: a.upload,
+          discriminator: 4,
+          version: 1,
+          bump: a.uploadBump,
+          bounty: a.bounty,
+          solver: a.solver,
+          proofBytes,
+          parts: new Map(),
+          writtenTag: null,
+        });
+      }
       touch(
         ctx,
-        a.buffer,
-        "proof-buffer",
-        "created",
-        ["owner", "bounty", "bounty_created_slot", "proof_len"],
-        true,
+        a.upload,
+        "proof-upload",
+        held ? "written" : "created",
+        held ? ["proof"] : ["discriminator", "version", "bump", "bounty", "solver", "proof"],
       );
       c.finish();
     },
   };
 }
 
-/** Arguments of `write_proof_chunk`. Illustrative, simulation only. */
-export interface WriteProofChunkArgs {
+/** Arguments of `write_proof_upload` (15.10). */
+export interface WriteProofUploadArgs {
   readonly solver: Address;
-  readonly buffer: Address;
-  readonly index: number;
+  readonly upload: Address;
   readonly offset: number;
   readonly bytes: Uint8Array;
 }
 
-/** `write_proof_chunk`: writes one chunk of about 1,000 bytes (15.7). Simulation only. */
-export function writeProofChunkIx(a: WriteProofChunkArgs): SimIx {
+/** `write_proof_upload`: writes one part of the proof (15.10). */
+export function writeProofUploadIx(a: WriteProofUploadArgs): SimIx {
   return {
     program: "sudoku-bounty",
     programId: PROGRAM_ID,
-    name: "write_proof_chunk",
-    accounts: [a.solver, a.buffer],
-    dataBytes: instructionDataSize("write_proof_chunk", a.bytes.length),
-    computeUnits: PLACEHOLDER_COMPUTE_UNITS.writeProofChunk,
-    provisional: true,
+    name: "write_proof_upload",
+    accounts: [a.solver, a.upload],
+    dataBytes: instructionDataSize("write_proof_upload", a.bytes.length),
+    computeUnits: measured("write_proof_upload", 2),
     execute(ctx) {
-      const c = new Checker("write_proof_chunk", ctx);
-      const buffer = ctx.world.proofBuffers.get(a.buffer);
-      c.require("buffer-exists", buffer !== undefined);
-      if (!buffer) return;
-      c.require(
-        "chunk-range",
-        a.index >= 0 &&
-          a.index < buffer.chunkCount &&
-          a.offset === a.index * buffer.chunkBytes &&
-          a.offset + a.bytes.length <= buffer.proofBytes,
-      );
-      c.require("not-verifying", buffer.verifyStepsDone === 0);
-      if (!buffer.chunks[a.index]) {
-        buffer.chunks[a.index] = true;
-        buffer.chunksWritten += 1;
-      }
-      if (a.index === 0) buffer.writtenTag = toHex(a.bytes.subarray(0, STUB_TAG_BYTES));
-      touch(ctx, a.buffer, "proof-buffer", "written", ["data"], true);
+      const c = new Checker("write_proof_upload", ctx);
+      const upload = ctx.world.proofUploads.get(a.upload);
+      c.require("upload-exists", upload !== undefined);
+      if (!upload) return;
+      c.require("chunk-range", a.offset + a.bytes.length <= upload.proofBytes);
+      upload.parts.set(String(a.offset), a.bytes.length);
+      if (a.offset === 0) upload.writtenTag = toHex(a.bytes.subarray(0, STUB_TAG_BYTES));
+      touch(ctx, a.upload, "proof-upload", "written", ["proof"]);
       c.finish();
     },
   };
 }
 
-/** Arguments of `verify_proof_step`. Illustrative, simulation only. */
-export interface VerifyProofStepArgs {
+/** Arguments of `close_proof_upload` (15.10). */
+export interface CloseProofUploadArgs {
   readonly solver: Address;
-  readonly bounty: Address;
-  readonly buffer: Address;
-  readonly step: number;
-  readonly computeUnits: number;
+  readonly upload: Address;
 }
 
-/** `verify_proof_step`: one transaction of a verification spread over several (15.4). Simulation only. */
-export function verifyProofStepIx(a: VerifyProofStepArgs): SimIx {
+/** `close_proof_upload`: returns the upload's rent to the solver, at any time (15.10). */
+export function closeProofUploadIx(a: CloseProofUploadArgs): SimIx {
   return {
     program: "sudoku-bounty",
     programId: PROGRAM_ID,
-    name: "verify_proof_step",
-    accounts: [a.solver, a.bounty, a.buffer],
-    dataBytes: instructionDataSize("verify_proof_step"),
-    computeUnits: a.computeUnits,
-    provisional: true,
+    name: "close_proof_upload",
+    accounts: [a.solver, a.upload],
+    dataBytes: instructionDataSize("close_proof_upload"),
+    computeUnits: measured("close_proof_upload", 2),
     execute(ctx) {
-      const c = new Checker("verify_proof_step", ctx);
-      const buffer = ctx.world.proofBuffers.get(a.buffer);
-      c.require("buffer-exists", buffer !== undefined);
-      if (!buffer) return;
-      c.require("complete", buffer.chunksWritten === buffer.chunkCount);
-      c.require("step-order", a.step === buffer.verifyStepsDone && a.step < buffer.verifySteps);
-      c.require(
-        "verify-step",
-        buffer.writtenTag !== null && buffer.writtenTag === buffer.expectedTag,
+      const c = new Checker("close_proof_upload", ctx);
+      c.require("upload-exists", ctx.world.proofUploads.has(a.upload));
+      ctx.results.rentReturned = closeProgramAccount(
+        ctx,
+        a.upload,
+        "proof-upload",
+        a.solver,
+        "solver",
       );
-      buffer.verifyStepsDone += 1;
-      touch(ctx, a.buffer, "proof-buffer", "written", ["verify_steps_done"], true);
+      ctx.world.proofUploads.delete(a.upload);
       c.finish();
     },
   };
 }
 
-/** Arguments of `submit_buffered_proof_*`. Simulation only. */
-export interface SubmitBufferedProofArgs {
+/** Arguments of `submit_uploaded_proof_*` (15.10). */
+export interface SubmitUploadedProofArgs {
   readonly solver: Address;
   readonly bounty: Address;
   readonly record: Address;
   readonly recordBump: number;
-  readonly buffer: Address;
+  readonly upload: Address;
   readonly token: TokenIxAccounts | null;
 }
 
-/** `submit_buffered_proof_*`: the checks of 15.10 again, pays, closes the buffer. Simulation only. */
-export function submitBufferedProofIx(a: SubmitBufferedProofArgs): SimIx {
+/** `submit_uploaded_proof_*`: `submit_proof_*` with the proof read from the upload (15.10). */
+export function submitUploadedProofIx(a: SubmitUploadedProofArgs): SimIx {
   const name: InstructionName = a.token
-    ? "submit_buffered_proof_token"
-    : "submit_buffered_proof_sol";
+    ? "submit_uploaded_proof_token"
+    : "submit_uploaded_proof_sol";
   const accounts = a.token
     ? [
         a.solver,
         a.bounty,
         a.record,
-        a.buffer,
+        a.upload,
         a.token.mint,
         a.token.vault,
         a.token.account,
         a.token.tokenProgram,
         SYSTEM_PROGRAM_ID,
       ]
-    : [a.solver, a.bounty, a.record, a.buffer, SYSTEM_PROGRAM_ID];
+    : [a.solver, a.bounty, a.record, a.upload, SYSTEM_PROGRAM_ID];
   return {
     program: "sudoku-bounty",
     programId: PROGRAM_ID,
     name,
     accounts,
     dataBytes: instructionDataSize(name),
-    computeUnits: PLACEHOLDER_COMPUTE_UNITS.submitBufferedProof,
-    provisional: true,
+    computeUnits: a.token ? STARK_SUBMIT_UNITS.token : STARK_SUBMIT_UNITS.sol,
     execute(ctx) {
       const c = new Checker(name, ctx);
-      const world = ctx.world;
-      const b = world.bounties.get(a.bounty);
+      const b = ctx.world.bounties.get(a.bounty);
       c.require("bounty-exists", b !== undefined);
       if (!b) return;
       const expectedAsset = a.token ? assetCodeOfTokenProgram(a.token.tokenProgram) : 0;
       c.require("asset", b.asset === expectedAsset);
       const recordExists = proofAdmission(c, ctx, b, a.record);
-      const buffer = world.proofBuffers.get(a.buffer);
-      c.require("buffer-exists", buffer !== undefined);
-      if (!buffer) return;
+      c.require("public-inputs", true);
+      const upload = ctx.world.proofUploads.get(a.upload);
+      c.require("upload-exists", upload !== undefined);
+      if (!upload) return;
+      let written = 0;
+      for (const bytes of upload.parts.values()) written += bytes;
       c.require(
-        "verified",
-        buffer.bountyCreatedSlot === b.createdSlot && buffer.verifyStepsDone === buffer.verifySteps,
+        "verify",
+        written === upload.proofBytes &&
+          upload.writtenTag === toHex(stubProofTag(b.scheme, b.boxSide, b.cells, a.solver)),
       );
       proofPay(c, ctx, b, a, recordExists);
-      closeProgramAccount(ctx, a.buffer, "proof-buffer", a.solver, "solver");
-      world.proofBuffers.delete(a.buffer);
       c.finish();
     },
   };
@@ -1312,7 +1271,6 @@ export function closeWinnerRecordIx(a: CloseWinnerRecordArgs): SimIx {
     accounts: [a.solver, a.record, a.bounty],
     dataBytes: instructionDataSize("close_winner_record"),
     computeUnits: measured("close_winner_record", 2),
-    provisional: false,
     execute(ctx) {
       const c = new Checker("close_winner_record", ctx);
       const world = ctx.world;

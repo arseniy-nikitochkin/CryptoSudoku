@@ -140,7 +140,8 @@ It prints the run's directory (solver key files, `solution.txt` and the stored s
 private), the bounty's `id` and address, and each transaction as a `step`, its `signature` and an
 explorer `link`, then `result: passed`. A run takes a few minutes: commits close after the commit
 window, and reveals open a minute later. A proof-mode run takes seconds and also prints each
-solver's `proving_time`. With `--scheme 5` it sends about 50 more transactions for each solver.
+solver's `proving_time`. With `--scheme 5` it sends about 50 more transactions for each solver, which
+took under two minutes on devnet.
 
 The id and the bounty's address are printed before the create is signed. When a step fails, it
 prints the signatures so far and the `sudoku-bounty` commands that finish the run (real paths and

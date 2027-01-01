@@ -29,7 +29,7 @@ import {
   type WinnerRecordListing,
 } from "@sudoku-bounty/sdk";
 import { findSubmissionAddress, findWinnerRecordAddress } from "../addresses.ts";
-import type { SolverStatus } from "../types.ts";
+import type { ProofUploadAccount, SolverStatus } from "../types.ts";
 import { type Kept, keep, type Listing, later, mapLimited, Runs, usable } from "./read-cache.ts";
 import type { ReadsDeps } from "./reads.ts";
 import { sameBoardInCommit, toSolverStatus } from "./views.ts";
@@ -253,5 +253,25 @@ export class SolverReads {
       this.getSolverStatus(bounty, solver),
     );
     return all.filter((s): s is SolverStatus => s !== null);
+  }
+
+  /** The solver's proof uploads that are still open, their deposits with them (spec 7.5, 8). */
+  async listProofUploads(solver: Address): Promise<readonly ProofUploadAccount[]> {
+    await this.deps.gate();
+    this.host.assertNotBlocked();
+    try {
+      const uploads = await this.deps.session
+        .readerAt(this.host.globalFloor())
+        .listProofUploads({ solver });
+      return uploads.map((u) => ({
+        address: u.address,
+        bounty: u.bounty,
+        solver: u.solver,
+        proofBytes: u.proofLength,
+        lamports: u.lamports,
+      }));
+    } catch (error) {
+      throw this.deps.mapError(error, null, solver);
+    }
   }
 }

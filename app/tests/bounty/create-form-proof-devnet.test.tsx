@@ -62,15 +62,16 @@ describe("the creator's form on devnet offers proof mode", () => {
     expect(document.querySelector("[data-admission=commit-reveal]")).toBeNull();
   });
 
-  it("in proof mode offers one radio group of exactly the schemes 1 to 4, built ones, no preview", async () => {
+  it("in proof mode offers one radio group of exactly the schemes 1 to 5, built ones, no preview", async () => {
     await open();
     await toProof();
     expect(screen.getByRole("group", { name: "Proof scheme" })).toBeTruthy();
-    expect(schemeRadios().map((r) => Number(r.value))).toEqual([1, 2, 3, 4]);
+    expect(schemeRadios().map((r) => Number(r.value))).toEqual([1, 2, 3, 4, 5]);
     expect(new Set(schemeRadios().map((r) => r.name)).size).toBe(1);
     expect(schemeRadios().filter((r) => r.checked)).toHaveLength(1);
     expect(body()).toMatch(/PLONK/);
-    expect(body()).not.toMatch(/STARK|preview/i);
+    expect(body()).toMatch(/STARK/);
+    expect(body()).not.toMatch(/preview/i);
     expect(
       document.querySelectorAll('fieldset[data-selected] input[type="checkbox"]'),
     ).toHaveLength(0);

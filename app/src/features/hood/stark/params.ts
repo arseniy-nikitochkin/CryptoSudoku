@@ -184,8 +184,8 @@ export const STARK_TOY_NOTES: readonly ToyNote[] = [
     text: "The toy proof repeats itself: every query carries its own full Merkle paths and both values of every FRI pair, and the final layer is sent as its 4 values. Real proofs share path hashes, leave out what the verifier can work out, and send the final polynomial's coefficients.",
   },
   {
-    key: "steps",
-    label: "Illustrative steps",
-    text: "How the checks are grouped into 8 on-chain steps, and their order, is only an illustration. Each step's compute is the stub's placeholder.",
+    key: "folding",
+    label: "Folds in half",
+    text: "The lab folds in half, four times. The program's proof folds by 8, by 8 and by 2, and carries one more Merkle tree, of a random polynomial that hides the others.",
   },
 ];

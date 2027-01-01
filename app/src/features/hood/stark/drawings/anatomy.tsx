@@ -1,7 +1,7 @@
 /**
  * The proof's anatomy: its bytes as segments, part by part. In the lab, the
- * toy proof's own 3,770 bytes; in a live run, the same parts scaled to the
- * stub's placeholder size, labelled as placeholder proportions.
+ * toy proof's own 3,770 bytes; in a live run, the same parts scaled to
+ * that run's proof, labelled as placeholder proportions.
  */
 
 import { formatInteger } from "../../../../lib/format.ts";
@@ -27,7 +27,7 @@ import {
   X0,
   X1,
 } from "./kit.tsx";
-import { STUB_PROOF_BYTES, type StarkDrawingProps, shownProgress } from "./props.ts";
+import { type StarkDrawingProps, shownProgress, TYPICAL_PROOF_BYTES } from "./props.ts";
 
 const BAR_Y = 62;
 const BAR_H = 22;
@@ -53,7 +53,7 @@ export function segmentClass(s: ProofSegment): { className: string; opacity?: nu
 /** The anatomy a drawing shows: the toy proof's, or the placeholder one for a live run. */
 export function anatomyFor(props: StarkDrawingProps): ProofAnatomy | ScaledProofAnatomy | null {
   if (props.run) return props.run.proof?.anatomy ?? null;
-  return scaledProofAnatomy(props.live?.proofBytes ?? STUB_PROOF_BYTES);
+  return scaledProofAnatomy(props.live?.proofBytes ?? TYPICAL_PROOF_BYTES);
 }
 
 const SHORT: Record<string, string> = {
@@ -111,9 +111,9 @@ function anatomyHints(placeholder: boolean): HoodHint[] {
   return [
     {
       id: "bar",
-      name: placeholder ? "The stub's proof" : "The proof",
+      name: "The proof",
       text: placeholder
-        ? "The stub's random placeholder bytes, drawn with the toy proof's parts scaled to that size. Not a measurement."
+        ? "The bytes of this run's proof, drawn with the toy proof's parts scaled to that size. How they divide is a placeholder."
         : "Every byte of the toy proof in order, computed with toy parameters and coloured by part.",
     },
     ...PART_HINTS,
@@ -155,7 +155,7 @@ export function describeAnatomy(props: StarkDrawingProps): string {
   if (!a) return "Not reached: the browser made no proof.";
   const parts = a.parts.map((part) => `${part.label}, ${formatInteger(part.bytes)} B`).join("; ");
   if (a.placeholder)
-    return `Placeholder proportions: the stub sends ${formatInteger(a.total)} random bytes. Drawn with the toy proof's parts scaled to that size: ${parts}. ${a.note}`;
+    return `Placeholder proportions: this run's proof has ${formatInteger(a.total)} bytes. Drawn with the toy proof's parts scaled to that size: ${parts}. ${a.note}`;
   const q = a.queryOpenings;
   return `The toy proof is ${formatInteger(a.total)} bytes in a fixed layout: ${parts}. The query openings hold ${formatInteger(q.values)} B of values, ${formatInteger(q.salts)} B of salts and ${formatInteger(q.paths)} B of Merkle path hashes, so paths are most of the proof.`;
 }
@@ -197,11 +197,7 @@ export function AnatomyDrawing(props: StarkDrawingProps) {
   const body = (
     <g>
       <Eyebrow x={X0} y={30}>
-        {quiet
-          ? "The proof"
-          : a.placeholder
-            ? `${narrow ? "The proof" : "The stub's proof"} · ${formatInteger(total)} placeholder bytes`
-            : `The proof · ${formatInteger(total)} bytes`}
+        {quiet ? "The proof" : `The proof · ${formatInteger(total)} bytes`}
       </Eyebrow>
       {!quiet ? (
         <g>

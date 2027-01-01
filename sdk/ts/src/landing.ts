@@ -106,7 +106,13 @@ export type TxLabel =
   | "close-bounty"
   | "close-submission"
   | "submit-proof"
-  | "close-winner-record";
+  | "close-winner-record"
+  /** Brings a proof upload to the size of the proof, creating it when there is none. */
+  | "open-proof-upload"
+  /** Writes one part of a proof to its upload. */
+  | "write-proof-upload"
+  /** Closes a proof upload that won nothing. */
+  | "close-proof-upload";
 
 /**
  * One report of the progress callback (spec 7.2 "Progress"). Reports of one
@@ -187,6 +193,18 @@ export type ProgressReport =
       readonly boxSide: 2 | 3 | 4;
       readonly provingMs: number;
       readonly proofBytes: number;
+    }
+  /**
+   * How much of the proof its upload holds, by a read of the upload (spec 7.5 "Proofs that are
+   * uploaded"): before each round of writing, and when all of it is there.
+   */
+  | {
+      readonly type: "uploaded";
+      readonly action: string;
+      /** Parts that are written. */
+      readonly written: number;
+      /** Parts of the proof, one transaction each. */
+      readonly parts: number;
     }
   /** The last report of an action. */
   | {
@@ -288,7 +306,7 @@ export interface Landed {
   readonly finalized: Promise<{ readonly slot: bigint } | null>;
 }
 
-function report(callback: ProgressCallback | undefined, value: ProgressReport): void {
+export function report(callback: ProgressCallback | undefined, value: ProgressReport): void {
   if (!callback) return;
   try {
     callback(value);
@@ -297,10 +315,10 @@ function report(callback: ProgressCallback | undefined, value: ProgressReport): 
   }
 }
 
-/** Reports the start or the end of proving. */
+/** Reports the start or the end of proving, or the parts of an upload. */
 export function reportProving(
   callback: ProgressCallback | undefined,
-  value: Extract<ProgressReport, { type: "proving" | "proved" }>,
+  value: Extract<ProgressReport, { type: "proving" | "proved" | "uploaded" }>,
 ): void {
   report(callback, value);
 }
@@ -315,7 +333,7 @@ export function reportOutcome(
   report(callback, { type: "outcome", action, outcome, signatures });
 }
 
-class ReadFailure extends Error {
+export class ReadFailure extends Error {
   constructor(cause: unknown) {
     super("A read failed.", { cause });
     this.name = "ReadFailure";
@@ -331,7 +349,7 @@ function throwIfAborted(signal: AbortSignal | undefined): void {
  * that is wrapped already keeps its own policy, budget and marks; a plain one is wrapped here, for
  * `readTimeoutMs` (default two minutes) in all.
  */
-function repeatingReads(environment: LandingEnvironment, signal: AbortSignal | undefined) {
+export function repeatingReads(environment: LandingEnvironment, signal: AbortSignal | undefined) {
   if (isRetrying(environment.transport)) return environment;
   return {
     ...environment,
@@ -345,7 +363,10 @@ function repeatingReads(environment: LandingEnvironment, signal: AbortSignal | u
 }
 
 /** A read made by the landing loop failed after the transport's repeats. */
-async function read<T>(signal: AbortSignal | undefined, action: () => Promise<T>): Promise<T> {
+export async function read<T>(
+  signal: AbortSignal | undefined,
+  action: () => Promise<T>,
+): Promise<T> {
   throwIfAborted(signal);
   try {
     return await action();
@@ -361,8 +382,8 @@ async function read<T>(signal: AbortSignal | undefined, action: () => Promise<T>
  * height was read, so the loop asks for the finalized block only then.
  */
 const FEE_READ_TIMEOUT_MS = 15_000;
-const MIN_BLOCK_MS = 300;
-const MAX_QUIET_MS = 60_000;
+export const MIN_BLOCK_MS = 300;
+export const MAX_QUIET_MS = 60_000;
 
 /**
  * How long the first send, which is simulated, is waited for before it counts as sent, in
@@ -527,7 +548,7 @@ export function findInstructionIndex(
   }
 }
 
-function assertSignersCanReturn(signers: readonly TransactionSigner[]): void {
+export function assertSignersCanReturn(signers: readonly TransactionSigner[]): void {
   for (const signer of signers) {
     if (!isTransactionModifyingSigner(signer) && !isTransactionPartialSigner(signer)) {
       throw new WalletUnsupportedError(signer.address);
@@ -535,12 +556,12 @@ function assertSignersCanReturn(signers: readonly TransactionSigner[]): void {
   }
 }
 
-function alreadyProcessedMessage(error: Error): boolean {
+export function alreadyProcessedMessage(error: Error): boolean {
   return /already (been )?processed/i.test(error.message);
 }
 
 /** Whether two byte arrays hold the same bytes. */
-function sameBytes(a: ArrayLike<number>, b: ArrayLike<number>): boolean {
+export function sameBytes(a: ArrayLike<number>, b: ArrayLike<number>): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
   return true;
@@ -582,7 +603,7 @@ async function signAsFeePayer(
  * account of the same address and role, so that signing through the instructions' signers never
  * asks `signer` for a signature.
  */
-function withoutSigner(
+export function withoutSigner(
   instructions: readonly Instruction[],
   signer: TransactionSigner,
 ): readonly Instruction[] {

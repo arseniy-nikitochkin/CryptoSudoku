@@ -94,7 +94,7 @@ describe("the How it works page", () => {
     expect(stark.checked).toBe(true);
   }
 
-  it("a STARK run shows its stages, drawn not computed, following the stub's, with the upload and each verification step after their transactions, and they can be stepped through after it", async () => {
+  it("a STARK run shows its stages, drawn not computed, following the stub's, with the upload after its transactions and the four groups of checks after the one that checks, and they can be stepped through after it", async () => {
     await openZk();
     await acceptStark();
     await press(/Create the bounty/);
@@ -117,7 +117,7 @@ describe("the How it works page", () => {
       /drawn, not computed.*placeholder/,
     );
     expect(document.querySelector("[data-hood-chunked]")?.textContent).toMatch(
-      /transactions of their own/,
+      /Each part of the upload is a transaction of its own.*one more transaction/,
     );
     expect(document.querySelector("[data-hood-waiting]")).toBeNull();
 
@@ -125,10 +125,10 @@ describe("the How it works page", () => {
     await act(async () => {
       fireEvent.click(control("Previous stage") as HTMLElement);
     });
-    expect(shownStage()).toBe("final-transaction");
+    expect(shownStage()).toBe("verify-paths");
     await jumpAndHold("upload");
     expect(shownStage()).toBe("upload");
-    expect(drawingText()?.desc).toMatch(/25 chunks/);
+    expect(drawingText()?.desc).toMatch(/in \d+ parts of at most 967 bytes/);
   }, 180_000);
 
   it("a wrong solution stops at the trace: the later stages are not reached", async () => {

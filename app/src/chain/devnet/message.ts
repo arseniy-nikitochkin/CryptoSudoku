@@ -81,11 +81,9 @@ export function decodeMessage(bytes: Uint8Array | ArrayLike<number>): DecodedMes
   }
 }
 
-/** This program's instruction names by discriminator (5.3); provisional ones have none. */
+/** This program's instruction names by discriminator (5.3). */
 const BY_DISCRIMINATOR = new Map<number, InstructionName>(
-  Object.values(INSTRUCTIONS).flatMap((spec) =>
-    spec.discriminator === null || spec.provisional ? [] : [[spec.discriminator, spec.name]],
-  ),
+  Object.values(INSTRUCTIONS).map((spec) => [spec.discriminator, spec.name]),
 );
 
 /** An instruction as the catalogue names it. */
@@ -117,6 +115,20 @@ export function nameInstruction(
   return null;
 }
 
+/** The part of a proof that a `write_proof_upload` of a sent message writes (15.10); null for any other. */
+export function uploadPart(
+  instruction: MessageInstruction,
+  program: Address,
+): { readonly offset: number; readonly bytes: number } | null {
+  const named = nameInstruction(instruction, program);
+  if (!named?.own || named.name !== "write_proof_upload") return null;
+  const { data } = instruction;
+  // The discriminator, the offset and the length of the part, both as u32.
+  if (data.length < 9) return null;
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  return { offset: view.getUint32(1, true), bytes: view.getUint32(5, true) };
+}
+
 const PROGRAM_LABELS = new Map<Address, ProgramLabel>([
   [COMPUTE_BUDGET_PROGRAM_ID, "compute-budget"],
   [SYSTEM_PROGRAM_ID, "system"],
@@ -139,6 +151,5 @@ export function summarizeInstruction(
     name: named.name,
     dataBytes: instruction.data.length,
     accounts: instruction.accounts,
-    provisional: false,
   };
 }

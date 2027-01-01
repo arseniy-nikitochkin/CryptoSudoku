@@ -156,7 +156,7 @@ export function QueriesDrawing(props: StarkDrawingProps) {
 
   const head = (
     <Eyebrow x={X0} y={30}>
-      {`Queries · ${QUERY_COUNT} positions from the transcript`}
+      {`Queries · ${run ? `${QUERY_COUNT} ` : ""}positions from the transcript`}
     </Eyebrow>
   );
 

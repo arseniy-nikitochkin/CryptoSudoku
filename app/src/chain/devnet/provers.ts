@@ -6,7 +6,7 @@
  * while idle, on hover or on focus (spec 8 "Stack", 15.2): each prover here
  * is a stand-in whose `prove` imports the prover's entry point on its first
  * call. The prover then starts its Web Worker, which fetches the
- * WebAssembly module and the board size's keys. Pages render on the server,
+ * WebAssembly module and the board size's keys; the STARK has no keys. Pages render on the server,
  * which never proves, so the imports are left out of the server's bundle.
  */
 
@@ -33,6 +33,10 @@ const LOADERS: Readonly<Record<number, Load>> = {
     import.meta.env.SSR
       ? Promise.reject(new Error("Proofs are made in the browser."))
       : import("@sudoku-bounty/sdk/provers/gnark-plonk").then((m) => m.gnarkPlonk()),
+  5: () =>
+    import.meta.env.SSR
+      ? Promise.reject(new Error("Proofs are made in the browser."))
+      : import("@sudoku-bounty/sdk/provers/plonky3").then((m) => m.plonky3Stark()),
 };
 
 /** A prover whose module loads on the first `prove`; a failed load is tried again by the next. */

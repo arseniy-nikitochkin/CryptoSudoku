@@ -15,19 +15,25 @@ import {
   getClaimTokenInstruction,
   getCloseBountySolInstruction,
   getCloseBountyTokenInstruction,
+  getCloseProofUploadInstruction,
   getCloseSubmissionInstruction,
   getCloseWinnerRecordInstruction,
   getCommitInstruction,
   getCreateBountySolInstruction,
   getCreateBountyTokenInstruction,
+  getResizeProofUploadInstruction,
   getRevealInstruction,
   getSubmitProofSolInstruction,
   getSubmitProofTokenInstruction,
+  getSubmitUploadedProofSolInstruction,
+  getSubmitUploadedProofTokenInstruction,
+  getWriteProofUploadInstruction,
 } from "@sudoku-bounty/client";
 import {
   type BountyAccount,
   type Derived,
   deriveBounty,
+  deriveProofUpload,
   deriveSubmission,
   deriveWinnerRecord,
   type SubmissionAccount,
@@ -48,7 +54,7 @@ import {
 } from "./assets.ts";
 import { assertValidSolution, Board, boardSide, cellCount } from "./board.ts";
 import { readClock } from "./chain.ts";
-import { MAX_WINNERS } from "./constants.ts";
+import { MAX_RESIZE, MAX_WINNERS, PROOF_UPLOAD_HEADER } from "./constants.ts";
 import type { SdkContext } from "./context.ts";
 import {
   InvalidInputError,
@@ -756,6 +762,9 @@ export function buildCloseSubmission(
  * limit is the measured cost for the board size, the token and the scheme, plus the address searches, plus 10%
  * (spec 7.5).
  *
+ * With `proof` null the proof is in the solver's upload on the bounty: `submit_uploaded_proof_*`,
+ * then `close_proof_upload`, which returns the upload's rent.
+ *
  * @param payer Pays for a token account that has to be created.
  * @throws TokenAccountError for a vault or destination that cannot be paid from or into.
  */
@@ -764,26 +773,50 @@ export async function buildSubmitProof(
   bounty: BountyAccount,
   solver: TransactionSigner,
   payer: TransactionSigner,
-  proof: Uint8Array,
+  proof: Uint8Array | null,
 ): Promise<Built & { winnerRecord: Address }> {
+  const upload = (await deriveProofUpload(bounty.address, solver.address, ctx.program)).address;
+  const { boxSide } = bounty;
+  const uploadWork =
+    proof === null
+      ? [
+          { name: "readProofUpload", boxSide } as const,
+          { name: "closeProofUpload", boxSide } as const,
+        ]
+      : [];
   const record = await deriveWinnerRecord(bounty.address, solver.address, ctx.program);
   const config = { programAddress: ctx.program };
   if (!isTokenBounty(bounty)) {
     return {
-      instructions: [
-        getSubmitProofSolInstruction(
-          {
-            solver,
-            bounty: bounty.address,
-            winnerRecord: record.address,
-            systemProgram: SYSTEM_PROGRAM,
-            proof,
-          },
-          config,
-        ),
-      ],
+      instructions:
+        proof === null
+          ? [
+              getSubmitUploadedProofSolInstruction(
+                {
+                  solver,
+                  bounty: bounty.address,
+                  winnerRecord: record.address,
+                  proofUpload: upload,
+                  systemProgram: SYSTEM_PROGRAM,
+                },
+                config,
+              ),
+              getCloseProofUploadInstruction({ solver, proofUpload: upload }, config),
+            ]
+          : [
+              getSubmitProofSolInstruction(
+                {
+                  solver,
+                  bounty: bounty.address,
+                  winnerRecord: record.address,
+                  systemProgram: SYSTEM_PROGRAM,
+                  proof,
+                },
+                config,
+              ),
+            ],
       computeUnits: computeUnitLimit({
-        instructions: [{ name: "submitProofSol", boxSide: bounty.boxSide, scheme: bounty.scheme }],
+        instructions: [{ name: "submitProofSol", boxSide, scheme: bounty.scheme }, ...uploadWork],
         searchBumps: [record.bump],
         tokenAccountsCreated: [],
       }),
@@ -792,32 +825,34 @@ export async function buildSubmitProof(
   }
   const payout = await prepareTokenPayout(ctx, bounty, solver.address, payer);
   const created = payout.tokenAccountsCreated;
+  const accounts = {
+    solver,
+    bounty: bounty.address,
+    winnerRecord: record.address,
+    mint: bounty.mint,
+    vault: bounty.vault,
+    solverTokenAccount: payout.destination.address,
+    tokenProgram: payout.tokenProgram,
+    systemProgram: SYSTEM_PROGRAM,
+  };
   return {
-    instructions: [
-      ...payout.instructions,
-      getSubmitProofTokenInstruction(
-        {
-          solver,
-          bounty: bounty.address,
-          winnerRecord: record.address,
-          mint: bounty.mint,
-          vault: bounty.vault,
-          solverTokenAccount: payout.destination.address,
-          tokenProgram: payout.tokenProgram,
-          systemProgram: SYSTEM_PROGRAM,
-          proof,
-        },
-        config,
-      ),
-    ],
+    instructions:
+      proof === null
+        ? [
+            ...payout.instructions,
+            getSubmitUploadedProofTokenInstruction({ ...accounts, proofUpload: upload }, config),
+            getCloseProofUploadInstruction({ solver, proofUpload: upload }, config),
+          ]
+        : [...payout.instructions, getSubmitProofTokenInstruction({ ...accounts, proof }, config)],
     computeUnits: computeUnitLimit({
       instructions: [
         {
           name: "submitProofToken",
-          boxSide: bounty.boxSide,
+          boxSide,
           token: payout.variant,
           scheme: bounty.scheme,
         },
+        ...uploadWork,
       ],
       // The solver signs, so the program does not derive the destination (spec 15.10); creating
       // it searches its address in the Associated Token Account program.
@@ -826,6 +861,82 @@ export async function buildSubmitProof(
       tokenAccountsCreated: created,
     }),
     winnerRecord: record.address,
+  };
+}
+
+/**
+ * Builds the `resize_proof_upload` instructions that bring an upload to `length` bytes of proof,
+ * from the `held` it has now, or from nothing. Each one goes as far as an instruction can (spec
+ * 15.10).
+ */
+export async function buildResizeUpload(
+  ctx: SdkContext,
+  bounty: Address,
+  solver: TransactionSigner,
+  held: number | null,
+  length: number,
+): Promise<Built> {
+  const { address, bump } = await deriveProofUpload(bounty, solver.address, ctx.program);
+  const count =
+    held === null
+      ? Math.ceil((PROOF_UPLOAD_HEADER + length) / MAX_RESIZE)
+      : Math.max(1, Math.ceil((length - held) / MAX_RESIZE));
+  const instruction = getResizeProofUploadInstruction(
+    { solver, bounty, proofUpload: address, systemProgram: SYSTEM_PROGRAM, length },
+    { programAddress: ctx.program },
+  );
+  const each = <T>(value: T): T[] => new Array<T>(count).fill(value);
+  return {
+    instructions: each(instruction),
+    computeUnits: computeUnitLimit({
+      instructions: each({ name: "resizeProofUpload", boxSide: 2 } as const),
+      searchBumps: each(bump),
+      tokenAccountsCreated: [],
+    }),
+  };
+}
+
+/** Builds one `write_proof_upload`. */
+export function buildWriteUpload(
+  ctx: SdkContext,
+  upload: Address,
+  solver: TransactionSigner,
+  offset: number,
+  chunk: Uint8Array,
+): Built {
+  return {
+    instructions: [
+      getWriteProofUploadInstruction(
+        { solver, proofUpload: upload, offset, chunk },
+        { programAddress: ctx.program },
+      ),
+    ],
+    computeUnits: computeUnitLimit({
+      instructions: [{ name: "writeProofUpload", boxSide: 2 }],
+      searchBumps: [],
+      tokenAccountsCreated: [],
+    }),
+  };
+}
+
+/** Builds `close_proof_upload`. */
+export function buildCloseUpload(
+  ctx: SdkContext,
+  upload: Address,
+  solver: TransactionSigner,
+): Built {
+  return {
+    instructions: [
+      getCloseProofUploadInstruction(
+        { solver, proofUpload: upload },
+        { programAddress: ctx.program },
+      ),
+    ],
+    computeUnits: computeUnitLimit({
+      instructions: [{ name: "closeProofUpload", boxSide: 2 }],
+      searchBumps: [],
+      tokenAccountsCreated: [],
+    }),
   };
 }
 

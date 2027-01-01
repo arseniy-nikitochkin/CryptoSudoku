@@ -11,13 +11,14 @@
  *   `prove` step. Every prover stage follows a placeholder share of the time
  *   measured for the board size, the last holds until the proof is there,
  *   and the proof's stage then plays.
- * - Inline: the delivery stage follows the transaction up to "sent". The
- *   verifier's stages then play at a pace a person can follow; the last one
- *   holds until the transaction's result is known, and the verdict waits for
- *   it. A result that names a check made before the verifier (plan 2.3,
- *   checks 1 to 7) marks the verifier's stages as not reached.
- * - Chunked: the upload and each verification step follow their transactions
- *   through the track's `chunked` mapping.
+ * - The delivery: inline, its stage follows the transaction up to "sent".
+ *   Chunked, the stage of the track's `chunked` mapping follows the upload's
+ *   transactions, and one more transaction then checks the uploaded proof.
+ * - The verifier's stages play at a pace a person can follow once the
+ *   transaction that checks the proof is sent; the last one holds until its
+ *   result is known, and the verdict waits for it. A result that names a
+ *   check made before the verifier (plan 2.3, checks 1 to 7) marks the
+ *   verifier's stages as not reached.
  *
  * In a live run the stages are drawn, not computed: on the simulation the
  * stub prover and verifier perform none of them; on devnet the proof is made
@@ -109,7 +110,7 @@ export type CheckPlace = "before" | "verifier" | "after" | "unknown";
  */
 export function checkPlace(instruction: string | null, checkId: string | null): CheckPlace {
   if (!checkId) return "unknown";
-  if (checkId === "verify" || checkId === "verify-step") return "verifier";
+  if (checkId === "verify") return "verifier";
   const spec = instruction ? INSTRUCTIONS[instruction as InstructionName] : undefined;
   const checks = spec?.checks ?? INSTRUCTIONS.submit_proof_sol.checks;
   const at = checks.findIndex((c) => c.id === checkId);
@@ -228,9 +229,9 @@ export function liveFrames<D>(
   let verdictFrom: number | null = null;
   /** The verifier rejected the proof: drawn as a proof made for other public inputs. */
   let rejected = false;
-  /** The transaction that records the winner and pays was signed: inline, the only one. */
+  /** The transaction that checks the proof, records the winner and pays was signed: inline, the only one. */
   let lastSigned = true;
-  /** Chunked: the transactions of each stage that has its own. */
+  /** Chunked: the transactions each stage follows. */
   const stageTxs = new Map<number, readonly TxView[]>();
   const fail = (i: number | undefined, kind: NonNullable<HoodOutcome["failure"]>, p = 1) => {
     set(i, "failed", p);
@@ -353,154 +354,106 @@ export function liveFrames<D>(
     txMaxBytes: null,
     computeUnits: null,
     chunks: null,
-    verifySteps: null,
     result: null,
     proof: op.proof,
   };
 
-  if (track.delivery === "chunked" && track.chunked) {
-    const map = track.chunked;
-    const open = txs.find((t) => t.label === "open-proof-buffer") ?? null;
-    const finish = txs.find((t) => t.label === "submit-buffered-proof") ?? null;
+  const chunked = track.delivery === "chunked" ? track.chunked : undefined;
+  /** The transaction that carries the proof, or checks the uploaded one; it also records the winner and pays. */
+  const submits = txs.filter((t) => t.label === "submit-proof");
+  const paid = submits.find((t) => t.status === "succeeded");
+  /** The wallet had won before: the run succeeded, and no transaction of it paid. */
+  const wonEarlier = op.status === "succeeded" && op.finished?.result?.alreadyWon === true && !paid;
+  // A proof that is uploaded can be submitted again after a refusal: the last one counts.
+  const submit = wonEarlier
+    ? null
+    : (paid ??
+      submits[submits.length - 1] ??
+      (!chunked && generated ? (txs[txs.length - 1] ?? null) : null));
+  facts.txBytes = submit?.sizeBytes ?? null;
+  facts.txMaxBytes = submit?.maxSizeBytes ?? null;
+  facts.computeUnits = submit?.computeUnits ?? submit?.failure?.computeUnits ?? null;
+  const unsent =
+    submit?.status === "failed" &&
+    (submit.failure?.stage === "build" || submit.failure?.stage === "signature");
+
+  if (chunked) {
+    const open = txs.find((t) => t.label === "open-proof-upload") ?? null;
     // Without its `tx.built` a transaction has no label, as when devnet reported no send for it: it
     // may be the one that pays.
-    lastSigned = txs.some((t) => (t === finish || t.label === null) && wasSigned(t));
+    lastSigned = txs.some((t) => (t === submit || t.label === null) && wasSigned(t));
     const proof = op.proof;
     const chunkTotal = proof?.chunkTotal || generated?.chunks || 0;
     const counts = proof?.chunkCounts;
     facts.chunks = chunkTotal > 0 ? { confirmed: counts?.confirmed ?? 0, total: chunkTotal } : null;
-    const upload = stages.findIndex((s) => s.id === map.upload);
+    const upload = stages.findIndex((s) => s.id === chunked.upload);
     stageTxs.set(
       upload,
       txs.filter((t) => t === open || t.chunkIndex !== null),
     );
+    for (const i of verifierIdx) stageTxs.set(i, submit ? [submit] : []);
     if (upload >= 0 && (open || generated)) {
       const openPart = open ? (open.status === "succeeded" ? 1 : txProgress(open, now)) : 0;
       const p =
         (openPart + (counts?.confirmed ?? 0) + 0.5 * (counts?.written ?? 0)) /
         Math.max(1, 1 + chunkTotal);
-      // The upload comes before every verification step, so the program's refusal here does too.
+      // The upload comes before the verifier, so the program's refusal here does too.
       if ((counts?.failed ?? 0) > 0 || open?.status === "failed")
         fail(upload, programRefused(open, op) ? "refused" : "other", p);
       else if (chunkTotal > 0 && (counts?.confirmed ?? 0) >= chunkTotal) set(upload, "done", 1);
-      else set(upload, "active", p);
+      else if (wonEarlier) set(upload, "not-reached", 0);
+      else if (running || op.status === "unknown") set(upload, "active", p);
+      else fail(upload, "other", p);
     }
-    const verifyTotal = proof?.verifyTotal || scheme?.stub.verifyTransactions || 0;
-    const verifySteps = proof?.verifySteps ?? [];
-    facts.verifySteps =
-      verifyTotal > 0
-        ? {
-            confirmed: verifySteps.filter((s) => s.stage === "confirmed").length,
-            total: verifyTotal,
-          }
-        : null;
-    const groups = new Map<string, number[]>();
-    for (let j = 0; j < verifyTotal; j++) {
-      const id = map.verifyStage(j, verifyTotal);
-      groups.set(id, [...(groups.get(id) ?? []), j]);
+  } else if (!wonEarlier && (generated !== null || submit !== null)) {
+    for (const i of deliveryIdx) {
+      if (unsent) fail(i, "other");
+      else if (submit && (submit.stages.sent || submit.status !== "pending")) set(i, "done", 1);
+      else set(i, "active", txProgress(submit, now));
     }
-    for (const [id, list] of groups) {
-      const i = stages.findIndex((s) => s.id === id);
-      if (i < 0) continue;
-      stageTxs.set(
-        i,
-        txs.filter((t) => t.verifyIndex !== null && list.includes(t.verifyIndex)),
-      );
-      let score = 0;
-      let seen = false;
-      let failedStep: CheckPlace | null = null;
-      for (const j of list) {
-        const s = verifySteps[j];
-        if (!s) continue;
-        seen = true;
-        if (s.stage === "failed")
-          failedStep ??= failingCheck(txs.find((t) => t.id === s.txId) ?? null, op);
-        score += s.stage === "confirmed" ? 1 : s.stage === "passed" ? 0.7 : 0.3;
-      }
-      const p = score / list.length;
-      if (failedStep) {
-        // A step's transaction can also be lost or not signed, which says nothing about the proof.
-        rejected ||= failedStep === "verifier";
-        fail(i, failedStep === "verifier" ? "copied-proof" : "other", p);
-      } else if (seen && p >= 1) set(i, "done", 1);
-      else if (seen) set(i, "active", p);
-    }
-    const fin = stages.findIndex((s) => s.id === map.finish);
-    stageTxs.set(fin, finish ? [finish] : []);
-    if (fin >= 0 && finish) {
-      if (finish.status === "succeeded") set(fin, "done", 1);
-      else if (finish.status === "failed") {
-        const atVerifier = failingCheck(finish, op) === "verifier";
-        rejected ||= atVerifier;
-        fail(
-          fin,
-          atVerifier ? "copied-proof" : programRefused(finish, op) ? "refused-after" : "other",
-        );
-      } else set(fin, "active", txProgress(finish, now));
-    }
-    facts.txBytes = finish?.sizeBytes ?? null;
-    facts.txMaxBytes = finish?.maxSizeBytes ?? null;
-    if (!running) verdictFrom = op.finished?.at ?? op.lastAt;
-  } else {
-    const tx =
-      txs.find((t) => t.label === "submit-proof") ??
-      (generated ? (txs[txs.length - 1] ?? null) : null);
-    facts.txBytes = tx?.sizeBytes ?? null;
-    facts.txMaxBytes = tx?.maxSizeBytes ?? null;
-    facts.computeUnits = tx?.computeUnits ?? tx?.failure?.computeUnits ?? null;
-    const unsent =
-      tx?.status === "failed" &&
-      (tx.failure?.stage === "build" || tx.failure?.stage === "signature");
-    if (generated !== null || tx !== null) {
-      for (const i of deliveryIdx) {
-        if (unsent) fail(i, "other");
-        else if (tx && (tx.stages.sent || tx.status !== "pending")) set(i, "done", 1);
-        else set(i, "active", txProgress(tx, now));
-      }
-    }
+  }
 
-    // The verifier's stages play from the moment the transaction is sent.
-    const known = tx !== null && tx.status !== "pending";
-    const t0 = tx?.stages.sent?.at ?? (known ? resultTime(tx, op) : null);
-    const place = tx?.status === "failed" ? failingCheck(tx, op) : null;
-    const refused = place === "before" || place === "unknown";
-    rejected ||= known && place === "verifier";
-    const failsAt = (() => {
-      const at = stages.findIndex((s) => s.id === track.failsAt["copied-proof"]);
-      return verifierIdx.includes(at) ? at : verifierIdx[verifierIdx.length - 1];
-    })();
-    if (t0 !== null && !unsent) {
-      let offset = 0;
-      let stopped = false;
-      const lastVerifier = verifierIdx[verifierIdx.length - 1];
-      for (const i of verifierIdx) {
-        paced.add(i);
-        const d = (stages[i]?.labMs ?? 0) * LIVE_VERIFIER_PACE;
-        const played = d > 0 ? (now - t0 - offset) / d : 1;
-        offset += d;
-        if (known && refused) set(i, "not-reached", 0);
-        else if (stopped) set(i, "not-reached", 0);
-        else if (played <= 0) set(i, "upcoming", 0);
-        else if (played < 1) set(i, "active", played);
-        else if (!known && i === lastVerifier) set(i, "active", 1);
-        else if (known && place === "verifier" && i === failsAt) {
-          fail(i, "copied-proof");
-          stopped = true;
-        } else set(i, "done", 1);
-      }
-      const end = t0 + offset;
-      if (known && refused) {
-        // Without a named check, the transaction may never have reached the program.
-        failure ??= place === "before" ? "refused" : "other";
-        verdictFrom = resultTime(tx, op);
-      } else if (known && now >= end) {
-        verdictFrom = Math.max(end, resultTime(tx, op));
-        if (place === "after") failure ??= "refused-after";
-      }
-      if (!known || now < end) moving = true;
-    } else if (!running) {
-      verdictFrom = op.finished?.at ?? op.lastAt;
+  // The verifier's stages play from the moment the transaction that checks the proof is sent.
+  const known = submit !== null && submit.status !== "pending";
+  const t0 = submit?.stages.sent?.at ?? (known ? resultTime(submit, op) : null);
+  const place = submit?.status === "failed" ? failingCheck(submit, op) : null;
+  const refused = place === "before" || place === "unknown";
+  rejected = known && place === "verifier";
+  const failsAt = (() => {
+    const at = stages.findIndex((s) => s.id === track.failsAt["copied-proof"]);
+    return verifierIdx.includes(at) ? at : verifierIdx[verifierIdx.length - 1];
+  })();
+  if (t0 !== null && !unsent) {
+    let offset = 0;
+    let stopped = false;
+    const lastVerifier = verifierIdx[verifierIdx.length - 1];
+    for (const i of verifierIdx) {
+      paced.add(i);
+      const d = (stages[i]?.labMs ?? 0) * LIVE_VERIFIER_PACE;
+      const played = d > 0 ? (now - t0 - offset) / d : 1;
+      offset += d;
+      if (known && refused) set(i, "not-reached", 0);
+      else if (stopped) set(i, "not-reached", 0);
+      else if (played <= 0) set(i, "upcoming", 0);
+      else if (played < 1) set(i, "active", played);
+      else if (!known && i === lastVerifier) set(i, "active", 1);
+      else if (known && place === "verifier" && i === failsAt) {
+        fail(i, "copied-proof");
+        stopped = true;
+      } else set(i, "done", 1);
     }
+    const end = t0 + offset;
+    if (known && refused) {
+      // Without a named check, the transaction may never have reached the program.
+      failure ??= place === "before" ? "refused" : "other";
+      verdictFrom = resultTime(submit, op);
+    } else if (known && now >= end) {
+      verdictFrom = Math.max(end, resultTime(submit, op));
+      if (place === "after") failure ??= "refused-after";
+    }
+    if (!known || now < end) moving = true;
+  } else if (!running) {
+    verdictFrom = op.finished?.at ?? op.lastAt;
   }
 
   // A run that stopped in the browser, before any transaction, or for a reason not drawn above.
@@ -522,14 +475,14 @@ export function liveFrames<D>(
   }
 
   // Stages the run can no longer reach.
-  if (!running && fails) {
+  if (!running && (fails || wonEarlier)) {
     frames.forEach((f, i) => {
       if (i !== verdict && !paced.has(i) && f.status === "upcoming") set(i, "not-reached", 0);
     });
   }
 
-  // Not known whether a transaction landed: nor, then, whether its stages happened. Inline, that is
-  // every stage of the verifier, also those already played.
+  // Not known whether a transaction landed: nor, then, whether its stages happened. For the one that
+  // checks the proof, that is every stage of the verifier, also those already played.
   if (unknown) {
     frames.forEach((f, i) => {
       if (i === verdict || (f.status === "done" && !paced.has(i))) return;
@@ -565,9 +518,11 @@ export function liveFrames<D>(
             : "The run stopped before it finished.";
   facts.result = running
     ? null
-    : failure === null
-      ? "Accepted: the winner record is created and one prize is paid."
-      : reason;
+    : wonEarlier
+      ? "This wallet had already won this bounty and was paid then, so this proof was not needed."
+      : failure === null
+        ? "Accepted: the winner record is created and one prize is paid."
+        : reason;
 
   return {
     frames,

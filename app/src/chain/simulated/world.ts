@@ -19,7 +19,6 @@ import {
   ALLOWED_MINT_EXTENSIONS,
   type BountyAccount,
   type MintExtension,
-  type ProofBufferAccount,
   REJECTED_MINT_EXTENSIONS,
   type SubmissionAccount,
   type WinnerRecordAccount,
@@ -27,14 +26,15 @@ import {
 
 /**
  * The `localStorage` key of the world; the version changes when the layout
- * does. Version 3 has the program's proof mode: one `scheme` per bounty and
- * the winner record of 15.10. A world saved before it is replaced (spec 8).
+ * does. Version 4 has the program's proof upload (15.10) and the STARK scheme
+ * with its id 5. A world saved before it is replaced (spec 8).
  */
-export const WORLD_STORAGE_KEY = "sudoku-bounty/sim/world/v3";
+export const WORLD_STORAGE_KEY = "sudoku-bounty/sim/world/v4";
 /** Keys of earlier layouts, removed when a world is loaded. */
 const LEGACY_WORLD_KEYS: readonly string[] = [
   "sudoku-bounty/sim/world/v1",
   "sudoku-bounty/sim/world/v2",
+  "sudoku-bounty/sim/world/v3",
 ];
 /** Signatures of applied transactions a world remembers, newest last. */
 export const APPLIED_SIGNATURES_KEPT = 1_024;
@@ -48,15 +48,22 @@ export type SimSubmission = Mutable<SubmissionAccount>;
 /** A winner record (15.10). */
 export type SimWinnerRecord = Mutable<WinnerRecordAccount>;
 
-/** A proof buffer of the chunked STARK preview (illustrative, simulation only). */
-export interface SimProofBuffer extends Mutable<ProofBufferAccount> {
-  /** Which chunks have landed. */
-  chunks: boolean[];
-  /** The stub tag the verifier expects, hex (see `stub-prover.ts`). */
-  expectedTag: string;
-  /** The tag carried by chunk 0, hex, once written. */
+/**
+ * A ProofUpload the simulated program writes (15.10). It keeps which parts are
+ * written and the stub's tag, not the bytes (spec 8).
+ */
+export interface SimProofUpload {
+  address: Address;
+  discriminator: 4;
+  version: 1;
+  bump: number;
+  bounty: Address;
+  solver: Address;
+  proofBytes: number;
+  /** Offsets of the parts written, and the bytes of each, by offset. */
+  parts: Map<string, number>;
+  /** The tag at the start of the proof, hex, once written (see `stub-prover.ts`). */
   writtenTag: string | null;
-  rentLamports: bigint;
 }
 
 /** A simulated mint (spec 5.6). */
@@ -105,7 +112,7 @@ export interface SimIdentity {
 
 /** Everything the simulation persists. */
 export interface WorldState {
-  version: 3;
+  version: 4;
   /** Local `Date.now()` when the world was seeded; a reset makes a new world with a new value. */
   seededAt: number;
   /** Local `Date.now()` when the world was last saved; on load the chain clock catches up from it. */
@@ -125,7 +132,7 @@ export interface WorldState {
   mints: Map<string, SimMint>;
   tokenAccounts: Map<string, SimTokenAccount>;
   winnerRecords: Map<string, SimWinnerRecord>;
-  proofBuffers: Map<string, SimProofBuffer>;
+  proofUploads: Map<string, SimProofUpload>;
   /** Last state of each bounty whose accounts were closed. */
   closedBounties: Map<string, SimBounty>;
   payouts: PayoutRecord[];
@@ -138,7 +145,7 @@ export interface WorldState {
 /** An empty world at the given chain time. */
 export function emptyWorld(slot: number, unixMs: number): WorldState {
   return {
-    version: 3,
+    version: 4,
     seededAt: Date.now(),
     savedAt: Date.now(),
     revision: 0,
@@ -152,7 +159,7 @@ export function emptyWorld(slot: number, unixMs: number): WorldState {
     mints: new Map(),
     tokenAccounts: new Map(),
     winnerRecords: new Map(),
-    proofBuffers: new Map(),
+    proofUploads: new Map(),
     closedBounties: new Map(),
     payouts: [],
     identities: [],
@@ -328,23 +335,16 @@ const isWinnerRecord = shape({
   bountyCreatedSlot: isNat,
 });
 
-const isProofBuffer = shape({
+const isProofUpload = shape({
   address: isAddr,
-  provisional: oneOf(true),
+  discriminator: oneOf(4),
+  version: oneOf(1),
+  bump: isNat,
   bounty: isAddr,
-  owner: isAddr,
-  bountyCreatedSlot: isNat,
-  scheme: isNat,
+  solver: isAddr,
   proofBytes: isNat,
-  chunkBytes: isNat,
-  chunksWritten: isNat,
-  chunkCount: isNat,
-  verifySteps: isNat,
-  verifyStepsDone: isNat,
-  chunks: arrayOf(isBool),
-  expectedTag: isStr,
+  parts: mapOf(isNat),
   writtenTag: nullable(isStr),
-  rentLamports: isBig,
 });
 
 const isPayout = shape({
@@ -364,7 +364,7 @@ const isIdentity = shape({
 });
 
 const isWorld = shape({
-  version: oneOf(3),
+  version: oneOf(4),
   seededAt: isNum,
   savedAt: isNum,
   revision: isNat,
@@ -378,7 +378,7 @@ const isWorld = shape({
   mints: mapOf(isMint),
   tokenAccounts: mapOf(isTokenAccount),
   winnerRecords: mapOf(isWinnerRecord),
-  proofBuffers: mapOf(isProofBuffer),
+  proofUploads: mapOf(isProofUpload),
   closedBounties: mapOf(isBounty),
   payouts: arrayOf(isPayout),
   identities: arrayOf(isIdentity),

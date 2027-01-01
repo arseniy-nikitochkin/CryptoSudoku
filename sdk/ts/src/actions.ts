@@ -10,14 +10,18 @@ import {
   REVEAL_DISCRIMINATOR,
   SUBMIT_PROOF_SOL_DISCRIMINATOR,
   SUBMIT_PROOF_TOKEN_DISCRIMINATOR,
+  SUBMIT_UPLOADED_PROOF_SOL_DISCRIMINATOR,
+  SUBMIT_UPLOADED_PROOF_TOKEN_DISCRIMINATOR,
 } from "@sudoku-bounty/client";
 import {
   type BountyAccount,
   type BountyMode,
   decodeBounty,
   deriveBounty,
+  deriveProofUpload,
   deriveWinnerRecord,
   modeName,
+  type ProofUploadAccount,
   requireMode,
   type SubmissionAccount,
   type WinnerRecordAccount,
@@ -32,6 +36,7 @@ import {
   readBounty,
   readClock,
   readProofState,
+  readProofUpload,
   readSubmission,
   readWinnerRecord,
 } from "./chain.ts";
@@ -51,6 +56,7 @@ import {
   InvalidAccountError,
   InvalidInputError,
   InvalidStateError,
+  isWrongOwner,
   OutcomeUnknownError,
   ProverError,
   ProverRequiredError,
@@ -61,6 +67,7 @@ import {
   SolutionStoreError,
   TokenAccountError,
   TransactionFailedError,
+  UploadInUseError,
   WrongPhaseError,
 } from "./errors.ts";
 import { defaultFeeCap, recoverRentFeeCap } from "./fees.ts";
@@ -70,6 +77,7 @@ import {
   buildClaimPart,
   buildClose,
   buildCloseSubmission,
+  buildCloseUpload,
   buildCloseWinnerRecord,
   buildCommit,
   buildCreate,
@@ -93,7 +101,7 @@ import {
   settleAttempts,
   type TxLabel,
 } from "./landing.ts";
-import { proverFor, type SolutionProver } from "./provers.ts";
+import { proofScheme, proverFor, type SolutionProver } from "./provers.ts";
 import { findStoredSolution } from "./reads.ts";
 import { FIRST_PAUSE_MS, MAX_PAUSE_MS } from "./retry.ts";
 import type {
@@ -102,6 +110,13 @@ import type {
   SolutionStoreKind,
   StoredSolution,
 } from "./stores.ts";
+import {
+  closeAfter,
+  closesUpload,
+  MAX_UPLOADED_PROOF,
+  ProofUpload,
+  type UploadCall,
+} from "./uploads.ts";
 
 /** Fields every action result has. */
 export interface ActionResult {
@@ -1423,8 +1438,8 @@ export async function closeBounty(
 
 /** The result of `recoverRent`. */
 export interface RecoverRentResult extends ActionResult {
-  /** Which account was closed: the Submission, or the winner record (spec 7.5 "Winner records"). */
-  readonly closed: "submission" | "winner-record";
+  /** Which account was closed (spec 7.5 "Winner records"). */
+  readonly closed: "proof-upload" | "submission" | "winner-record";
   /** The closed account's rent returned to the solver, in lamports. */
   readonly rentReturned: bigint;
 }
@@ -1454,6 +1469,11 @@ export function recoverableReason(
 /** What `recoverRent` closes, with the Bounty at the address it names (null when absent). */
 export type RecoverTarget =
   | {
+      readonly kind: "proof-upload";
+      readonly upload: ProofUploadAccount;
+      readonly bounty: null;
+    }
+  | {
       readonly kind: "submission";
       readonly submission: SubmissionAccount;
       readonly bounty: BountyAccount | null;
@@ -1478,7 +1498,8 @@ async function bountyOrNull(ctx: SdkContext, address: Address): Promise<BountyAc
 
 /**
  * The checks of `recoverRent`, shared with the instruction-level function (spec 7.5 "Winner
- * records"). The solver's Submission comes first: one that will never be paid is closed. Otherwise
+ * records"). The solver's proof upload comes first, at any time, then its Submission: one that will
+ * never be paid is closed. Otherwise
  * the solver's winner record, which can be closed once no Bounty of its instance exists (spec
  * 15.10). A Submission that can still be revealed or paid, and a record the program would keep,
  * are refused.
@@ -1492,6 +1513,9 @@ export async function recoverChecks(
   bountyAddress: Address,
   solver: Address,
 ): Promise<RecoverTarget> {
+  const uploadAddress = await deriveProofUpload(bountyAddress, solver, ctx.program);
+  const upload = await readProofUpload(ctx, uploadAddress.address);
+  if (upload !== null) return { kind: "proof-upload", upload, bounty: null };
   const { submission } = await readSubmission(ctx, bountyAddress, solver, "confirmed");
   let bounty: BountyAccount | null | undefined;
   let refusal: InvalidStateError;
@@ -1534,6 +1558,11 @@ export async function recoverChecks(
  * 15.10 `close_winner_record`). The result says which. When the address holds one of each, one
  * call closes the Submission and the next the record.
  *
+ * The caller's proof upload on the bounty is closed before either, at any time, unless a `solve` of
+ * this client is using it. A `solve` of another client, on another device say, cannot be seen from
+ * here: closing its upload ends it without a win.
+ *
+ * @throws UploadInUseError.
  * @throws InvalidStateError "no-submission" or "not-recoverable", and the errors of `landTransaction`.
  */
 export async function recoverRent(
@@ -1547,8 +1576,11 @@ export async function recoverRent(
   const ctx = scope(root, options.signal);
   const { payer, identity } = ctx.signers();
   const target = await recoverChecks(ctx, input.bounty, identity.address);
-  const label: TxLabel = target.kind === "submission" ? "close-submission" : "close-winner-record";
-  const rent = target.kind === "submission" ? target.submission.lamports : target.record.lamports;
+  const label = RECOVER_LABELS[target.kind];
+  const rent = accountOf(target).lamports;
+  // Held while an upload is closed, so that no `solve` of this client starts on it.
+  const release =
+    target.kind === "proof-upload" ? claimUpload(ctx, input.bounty, identity.address) : () => {};
   return finish(label, options, async () => {
     const landed = await landTransaction(
       ctx.env,
@@ -1569,7 +1601,31 @@ export async function recoverRent(
       ),
     );
     return { ...resultOf(landed), closed: target.kind, rentReturned: rent };
-  });
+  }).finally(release);
+}
+
+const RECOVER_LABELS: Readonly<Record<RecoverTarget["kind"], TxLabel>> = {
+  "proof-upload": "close-proof-upload",
+  submission: "close-submission",
+  "winner-record": "close-winner-record",
+};
+
+function accountOf(target: RecoverTarget) {
+  if (target.kind === "proof-upload") return target.upload;
+  return target.kind === "submission" ? target.submission : target.record;
+}
+
+/**
+ * Takes the wallet's proof upload on a bounty for one call of this client, and returns what gives
+ * it back.
+ *
+ * @throws UploadInUseError when a call holds it.
+ */
+export function claimUpload(ctx: SdkContext, bounty: Address, solver: Address): () => void {
+  const key = `${bounty}/${solver}`;
+  if (ctx.uploading.has(key)) throw new UploadInUseError(bounty, solver);
+  ctx.uploading.add(key);
+  return () => ctx.uploading.delete(key);
 }
 
 /** The instruction that closes what `recoverChecks` chose. */
@@ -1578,6 +1634,7 @@ export function buildRecover(
   solver: TransactionSigner,
   target: RecoverTarget,
 ): Built {
+  if (target.kind === "proof-upload") return buildCloseUpload(ctx, target.upload.address, solver);
   const boxSide = target.bounty?.boxSide ?? 2;
   return target.kind === "submission"
     ? buildCloseSubmission(ctx, solver, target.submission, boxSide)
@@ -1782,6 +1839,13 @@ export async function runProver(
       `The prover for scheme ${scheme} returned no proof bytes.`,
     );
   }
+  if (isUploaded(scheme) && proof.length > MAX_UPLOADED_PROOF) {
+    throw new ProverError(
+      scheme,
+      boxSide,
+      `The prover for scheme ${scheme} returned ${proof.length} bytes, more than a proof of it can have.`,
+    );
+  }
   return { proof, provingMs: nowMs() - started };
 }
 
@@ -1799,9 +1863,16 @@ export async function runProver(
  * winner record are read again. A win of this instance seen then, or after a failure with
  * `AlreadyWon` or `BountyFull`, ends the call with success and nothing more sent.
  *
+ * The proof of a scheme with `uploaded` in `PROOF_SCHEMES` does not fit one transaction. It is
+ * written to an upload account of the wallet first, in about 50 transactions that are handed to the
+ * wallet together, and the one that submits it closes the upload. The wallet needs its rent for that
+ * time, about 0.126 SOL. A call that ends without a win closes the upload, except after an abort, a
+ * lost connection, an unknown outcome or a refused signature: `recoverRent` then does.
+ *
  * @throws InvalidInputError, InvalidAccountError, WrongPhaseError ("BountyExpired"),
  * InvalidStateError ("bounty-full", "already-won"), InvalidBoardError, ProverRequiredError,
- * ProverError, TokenAccountError, AbortedError, TransactionFailedError, OutcomeUnknownError, and in
+ * ProverError, TokenAccountError, AbortedError, TransactionFailedError, OutcomeUnknownError,
+ * UploadInUseError, InvalidStateError ("upload-changed", "upload-incomplete"), and in
  * commit-reveal the errors of `commit`.
  */
 export async function solve(
@@ -1874,9 +1945,39 @@ async function runSolveProof(
 ): Promise<ProofSolveResult> {
   const solver = identity.address;
   const bounty = first.bounty;
-  const { scheme, boxSide } = bounty;
+  const { scheme } = bounty;
   const prover = await solveChecks(ctx, first, input.solution, payer, solver);
+  if (!isUploaded(scheme)) {
+    return proveAndSubmit(ctx, input, options, payer, identity, bounty, prover, signed, false);
+  }
+  // One `solve` of this client at a time writes this wallet's upload on the bounty.
+  const release = claimUpload(ctx, bounty.address, solver);
+  try {
+    return await proveAndSubmit(ctx, input, options, payer, identity, bounty, prover, signed, true);
+  } finally {
+    release();
+  }
+}
 
+/** Whether the scheme's proof is uploaded before it is submitted (spec 7.5). */
+export function isUploaded(scheme: number): boolean {
+  return proofScheme(scheme)?.uploaded === true;
+}
+
+/** Steps 2 to 4 of `solve` in proof mode. */
+async function proveAndSubmit(
+  ctx: SdkContext,
+  input: SolveInput,
+  options: ActionOptions,
+  payer: TransactionSigner,
+  identity: TransactionSigner,
+  bounty: BountyAccount,
+  prover: SolutionProver,
+  signed: Signature[],
+  uploaded: boolean,
+): Promise<ProofSolveResult> {
+  const solver = identity.address;
+  const { scheme, boxSide } = bounty;
   reportProving(options.onProgress, { type: "proving", action: "solve", scheme, boxSide });
   const { proof, provingMs } = await runProver(
     prover,
@@ -1916,8 +2017,12 @@ async function runSolveProof(
     if (report.type === "signed") signed.push(report.signature);
     options.onProgress?.(report);
   };
-  try {
-    const landed = await landTransaction(
+  const feeCap =
+    options.maxPriorityFeeLamports ??
+    defaultFeeCap(bounty.asset === 0 ? "sol" : "token", bounty.prizePerWinner);
+  /** Lands one submission of the proof, signed again until the expiry. */
+  const submit = (): Promise<Landed> =>
+    landTransaction(
       ctx.env,
       spec(
         ctx,
@@ -1925,14 +2030,11 @@ async function runSolveProof(
         "submit-proof",
         {
           feeAccounts: [bounty.address],
-          feeCap: defaultFeeCap(bounty.asset === 0 ? "sol" : "token", bounty.prizePerWinner),
+          feeCap,
           maxSignings: null,
           anchor: {
             program: ctx.program,
-            discriminator:
-              bounty.asset === 0
-                ? SUBMIT_PROOF_SOL_DISCRIMINATOR
-                : SUBMIT_PROOF_TOKEN_DISCRIMINATOR,
+            discriminator: submitDiscriminator(bounty.asset === 0, uploaded),
           },
           onProgress: track,
           async prepare(signing) {
@@ -1941,7 +2043,7 @@ async function runSolveProof(
             if (signing > 0 && (await recheckSolve(ctx, bounty, solver)) === "won") {
               throw new EarlierWin();
             }
-            return buildSubmitProof(ctx, bounty, identity, payer, proof);
+            return buildSubmitProof(ctx, bounty, identity, payer, uploaded ? null : proof);
           },
           async canSignAgain() {
             return (await readClock(ctx, "confirmed")).now < bounty.revealDeadline;
@@ -1960,8 +2062,27 @@ async function runSolveProof(
         [identity],
       ),
     );
-    return { ...resultOf(landed), ...common, alreadyWon: false };
+  const upload: UploadCall = {
+    ctx,
+    options: { ...options, onProgress: track },
+    payer,
+    solver: identity,
+    bounty,
+    feeCap,
+    recheck: (slot, others) => recheckSolve(ctx, bounty, solver, slot, others),
+  };
+  try {
+    const landed = uploaded ? await submitFromUpload(upload, proof, submit) : await submit();
+    return { ...resultOf(landed), signatures: [...signed], ...common, alreadyWon: false };
   } catch (error) {
+    const result = await winBehind(error);
+    if (uploaded && (result !== null || closesUpload(error))) await closeAfter(upload);
+    if (result !== null) return result;
+    throw error;
+  }
+
+  /** The success behind an error: a win of this wallet that the call did not land itself. */
+  async function winBehind(error: unknown): Promise<ProofSolveResult | null> {
     if (error instanceof EarlierWin) return earlierWin();
     // `AlreadyWon` from a simulation or a landing: the record is read again, at or after the slot
     // the failure ran in, and a win of this instance is the call's success (spec 7.5 step 4).
@@ -1983,13 +2104,54 @@ async function runSolveProof(
       }
       if (won) return earlierWin();
     }
-    throw error;
+    return null;
+  }
+}
+
+function submitDiscriminator(sol: boolean, uploaded: boolean): number {
+  if (uploaded) {
+    return sol
+      ? SUBMIT_UPLOADED_PROOF_SOL_DISCRIMINATOR
+      : SUBMIT_UPLOADED_PROOF_TOKEN_DISCRIMINATOR;
+  }
+  return sol ? SUBMIT_PROOF_SOL_DISCRIMINATOR : SUBMIT_PROOF_TOKEN_DISCRIMINATOR;
+}
+
+/**
+ * Writes the proof to its upload and submits it from there (spec 7.5 "Proofs that are uploaded").
+ *
+ * @throws EarlierWin when this wallet has won meanwhile, and the errors of the steps.
+ */
+async function submitFromUpload(
+  call: UploadCall,
+  proof: Uint8Array,
+  submit: () => Promise<Landed>,
+): Promise<Landed> {
+  const upload = await ProofUpload.of(call, proof);
+  for (let refused: unknown = null; ; ) {
+    const written = await upload.write();
+    if (written === "won") throw new EarlierWin();
+    // The verifier refused the bytes the upload holds, and they are the proof's.
+    if (refused !== null && !written.changed) throw refused;
+    try {
+      return await submit();
+    } catch (error) {
+      const name = programErrorOf(error);
+      const gone = error instanceof TransactionFailedError && isWrongOwner(error.failure);
+      if (name !== "InvalidProof" && name !== "InvalidProofLength" && !gone) throw error;
+      // A late write of an earlier call, or another client, may have changed or closed the upload
+      // after the last look.
+      const slot = error instanceof TransactionFailedError ? error.slot : null;
+      if (slot != null) upload.landed(slot);
+      refused = error;
+    }
   }
 }
 
 /**
  * Reads the Bounty and the winner record again (spec 7.5 step 4): `won` when this wallet has won
- * the instance `bounty`, the Bounty as it is now when the call can go on.
+ * the instance `bounty`, else what was read, when the call can go on. `others` are more accounts to
+ * read in the same request.
  *
  * @throws InvalidAccountError "not-found" when the bounty is gone or another instance holds its
  * address, InvalidStateError "bounty-full" when the last slot went to someone else,
@@ -2000,10 +2162,11 @@ async function recheckSolve(
   bounty: BountyAccount,
   solver: Address,
   minContextSlot?: bigint,
-): Promise<"won" | BountyAccount> {
+  others: readonly Address[] = [],
+): Promise<"won" | ProofRead> {
   let now: ProofRead;
   try {
-    now = await readProofState(ctx, bounty.address, solver, "confirmed", minContextSlot);
+    now = await readProofState(ctx, bounty.address, solver, "confirmed", minContextSlot, others);
   } catch (error) {
     if (!isAbsent(error)) throw error;
     // The bounty is gone; the record outlives it, and says whether this wallet won it.
@@ -2036,5 +2199,5 @@ async function recheckSolve(
       now.bounty.revealDeadline,
     );
   }
-  return now.bounty;
+  return now;
 }

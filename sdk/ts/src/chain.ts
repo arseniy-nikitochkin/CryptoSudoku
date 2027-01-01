@@ -7,10 +7,12 @@ import type { Address } from "@solana/kit";
 import {
   type BountyAccount,
   decodeBounty,
+  decodeProofUpload,
   decodeSubmission,
   decodeWinnerRecord,
   deriveSubmission,
   deriveWinnerRecord,
+  type ProofUploadAccount,
   type SubmissionAccount,
   unwrapAccount,
   type WinnerRecordAccount,
@@ -20,7 +22,7 @@ import { decodeClockData } from "./clock.ts";
 import { CLOCK_SYSVAR_ADDRESS } from "./constants.ts";
 import type { SdkContext } from "./context.ts";
 import { AbortedError, InvalidAccountError, NetworkError } from "./errors.ts";
-import type { Commitment } from "./transport.ts";
+import type { AccountSnapshot, Commitment } from "./transport.ts";
 
 /** The chain's clock at a commitment. */
 export interface ChainTime {
@@ -125,6 +127,24 @@ function winnerRecordOrNull(result: ReturnType<typeof decodeWinnerRecord>) {
   throw result.error;
 }
 
+/**
+ * Reads the ProofUpload at `address`. An absent account, including lamports sent to the address,
+ * is `null` (spec 5.3 "Existence").
+ *
+ * @throws InvalidAccountError when the account is owned by the program but malformed.
+ */
+export async function readProofUpload(
+  ctx: SdkContext,
+  address: Address,
+  minContextSlot?: bigint,
+): Promise<ProofUploadAccount | null> {
+  const { value } = await readSnapshotAt(ctx.transport, address, "confirmed", minContextSlot);
+  const result = decodeProofUpload(address, value, ctx.program);
+  if (result.ok) return result.account;
+  if (result.error.reason === "not-found") return null;
+  throw result.error;
+}
+
 /** The clock, a Bounty and a solver's winner record from one answer. */
 export interface ProofRead {
   readonly clock: ChainTime;
@@ -132,12 +152,15 @@ export interface ProofRead {
   readonly record: WinnerRecordAccount | null;
   /** The slot the answer reflects. */
   readonly contextSlot: bigint;
+  /** The other accounts asked for, in that order. */
+  readonly others: readonly (AccountSnapshot | null)[];
 }
 
 /**
  * Reads the clock, the Bounty and the solver's winner record in one request, so that they
  * describe one moment (spec 7.5 "solve", step 1).
  *
+ * @param others More accounts to read in the same request.
  * @throws InvalidAccountError when the Bounty is absent, malformed, of another version or of a
  * mode this SDK does not know, or the record is malformed. @throws NetworkError.
  */
@@ -147,15 +170,16 @@ export async function readProofState(
   solver: Address,
   commitment: Commitment,
   minContextSlot?: bigint,
+  others: readonly Address[] = [],
 ): Promise<ProofRead> {
   const record = await deriveWinnerRecord(bounty, solver, ctx.program);
   const { value, contextSlot } = await readSnapshots(
     ctx.transport,
-    [CLOCK_SYSVAR_ADDRESS as Address, bounty, record.address],
+    [CLOCK_SYSVAR_ADDRESS as Address, bounty, record.address, ...others],
     commitment,
     minContextSlot,
   );
-  const [clockAccount = null, bountyAccount = null, recordAccount = null] = value;
+  const [clockAccount = null, bountyAccount = null, recordAccount = null, ...rest] = value;
   const account = unwrapAccount(decodeBounty(bounty, bountyAccount, ctx.program));
   if (clockAccount === null) throw new NetworkError("The clock could not be read.");
   const clock = decodeClockData(clockAccount.data);
@@ -164,6 +188,7 @@ export async function readProofState(
     bounty: account,
     record: winnerRecordOrNull(decodeWinnerRecord(record.address, recordAccount, ctx.program)),
     contextSlot,
+    others: rest,
   };
 }
 

@@ -1,21 +1,21 @@
 # Devnet
 
-What runs on devnet and the transactions that prove it, for milestone M8 (`docs/plan.md`, section 3.1). Every transaction below was read back from devnet, those of phase 1 on 2026-12-29 and those of 2026-12-31 on that day or the next: each is finalized without an error.
+What runs on devnet and the transactions that prove it, for milestone M8 and the milestones of phase 2 (`docs/plan.md`, sections 3.1 and 3.2). Every transaction below was read back from devnet, each on the day it was made or the next: each is finalized without an error.
 
 ## Program
 
 | | |
 | --- | --- |
 | Program id | `Eby5azNebEU1Cpx5vuDmHf54T81soAH5yQL3MMRod18a` |
-| Deploy transaction of the current code, an upgrade | [`5h85MKAdizXvgdY65Tcy9UhExNnjfUVj45wNWcBzzQreGDXd8HDUwcmrBRpHjpSHaAPv6iQjZceipi2J1XV7Cadf`](https://explorer.solana.com/tx/5h85MKAdizXvgdY65Tcy9UhExNnjfUVj45wNWcBzzQreGDXd8HDUwcmrBRpHjpSHaAPv6iQjZceipi2J1XV7Cadf?cluster=devnet), slot 539160247, 2026-12-31 |
-| Built from | the program source of commit `123d97b`, with the feature `devnet-test-keys` and the toolchain of spec 4.2 |
-| SHA-256 of `target/deploy-devnet/sudoku_bounty.so` | `5e63255bf03c3ac5cd412c818126696cacff7896f9d716454800fa23a83ad6d8` |
+| Deploy transaction of the current code, an upgrade | [`5kMXnX9h82da9M8YGLd8GPpXXBJLQ5TSiQFSMitJ8THe9YEWRjuUEketTUkoe8caarb9TJKTfc9wen5JqMbnx3KC`](https://explorer.solana.com/tx/5kMXnX9h82da9M8YGLd8GPpXXBJLQ5TSiQFSMitJ8THe9YEWRjuUEketTUkoe8caarb9TJKTfc9wen5JqMbnx3KC?cluster=devnet), slot 539562648, 2027-01-01 (UTC) |
+| Built from | the program source of commit `f4862f1`, with the feature `devnet-test-keys` and the toolchain of spec 4.2 |
+| SHA-256 of `target/deploy-devnet/sudoku_bounty.so` | `29a06a93358cf2a906b1b5a7d72d7afeecb96e31f6a18af0641ca3d313f3c730` |
 
-The code on devnet is the same, byte for byte, as a local build of that source. It holds the test keys of a one-party setup (spec 15.6) and the PLONK verifier (15.16). The upgrade before it, built from commit `8151cfd` (SHA-256 `c199dc38...0db6d0a7`), was [`3PLtzY4bwmcS2J59U7hij5ztWoZkcp24gryACtXfmVgMrSoZwMpf6xeAUfPyk4KVRCxg1agGNSvyehzhR8Jt4myc`](https://explorer.solana.com/tx/3PLtzY4bwmcS2J59U7hij5ztWoZkcp24gryACtXfmVgMrSoZwMpf6xeAUfPyk4KVRCxg1agGNSvyehzhR8Jt4myc?cluster=devnet) in slot 539110786. The commit-reveal runs below were made on the code before that upgrade, built from commit `6d1113e` (SHA-256 `0971ced5...74555073`).
+The code on devnet is the same, byte for byte, as a local build of that source. It holds the test keys of a one-party setup (spec 15.6) and the PLONK and STARK verifiers (15.16, 15.17). The upgrade before it, built from commit `123d97b` (SHA-256 `5e63255b...a83ad6d8`), was [`5h85MKAdizXvgdY65Tcy9UhExNnjfUVj45wNWcBzzQreGDXd8HDUwcmrBRpHjpSHaAPv6iQjZceipi2J1XV7Cadf`](https://explorer.solana.com/tx/5h85MKAdizXvgdY65Tcy9UhExNnjfUVj45wNWcBzzQreGDXd8HDUwcmrBRpHjpSHaAPv6iQjZceipi2J1XV7Cadf?cluster=devnet) in slot 539160247. The one before that, built from commit `8151cfd` (SHA-256 `c199dc38...0db6d0a7`), was [`3PLtzY4bwmcS2J59U7hij5ztWoZkcp24gryACtXfmVgMrSoZwMpf6xeAUfPyk4KVRCxg1agGNSvyehzhR8Jt4myc`](https://explorer.solana.com/tx/3PLtzY4bwmcS2J59U7hij5ztWoZkcp24gryACtXfmVgMrSoZwMpf6xeAUfPyk4KVRCxg1agGNSvyehzhR8Jt4myc?cluster=devnet) in slot 539110786. The commit-reveal runs below were made on the code before these three upgrades, built from commit `6d1113e` (SHA-256 `0971ced5...74555073`).
 
 ## IDL
 
-`idl/sudoku_bounty.codama.json` is published with the Program Metadata program, in the account `7gb81ok6xu8myo5PPn4AMg4zcGwG2hvCYE4hTPfkEHFi`. Read back from devnet, it has the same bytes as the file. It was published again for proof mode on 2026-12-31, in slot 539115540 ([`JJSTa2fbpWi2TU5WKWZxXTxXpeNuiK3vs4BxCA7UPWZ1kdpQUYfWXTuHAMrYJADeNh4ftbDvUqvdCNGMcwoFur8`](https://explorer.solana.com/tx/JJSTa2fbpWi2TU5WKWZxXTxXpeNuiK3vs4BxCA7UPWZ1kdpQUYfWXTuHAMrYJADeNh4ftbDvUqvdCNGMcwoFur8?cluster=devnet)). When the program's interface changes, it is published again.
+`idl/sudoku_bounty.codama.json` is published with the Program Metadata program, in the account `7gb81ok6xu8myo5PPn4AMg4zcGwG2hvCYE4hTPfkEHFi`. Read back from devnet, it has the same bytes as the file. It was published again for proof mode on 2026-12-31, in slot 539115540 ([`JJSTa2fbpWi2TU5WKWZxXTxXpeNuiK3vs4BxCA7UPWZ1kdpQUYfWXTuHAMrYJADeNh4ftbDvUqvdCNGMcwoFur8`](https://explorer.solana.com/tx/JJSTa2fbpWi2TU5WKWZxXTxXpeNuiK3vs4BxCA7UPWZ1kdpQUYfWXTuHAMrYJADeNh4ftbDvUqvdCNGMcwoFur8?cluster=devnet)), and for the proof upload on 2027-01-01 (UTC), in slot 539562740 ([`3WGpjyyqnwcXdradm5EtUN3hkmvuB4zwmPpgGpXKUQBizwJAyaqGL8PTi3w6R8w55H36VKQNRDd31mJeMzYSwBcD`](https://explorer.solana.com/tx/3WGpjyyqnwcXdradm5EtUN3hkmvuB4zwmPpgGpXKUQBizwJAyaqGL8PTi3w6R8w55H36VKQNRDd31mJeMzYSwBcD?cluster=devnet)). When the program's interface changes, it is published again.
 
 | Slot | Transaction |
 | --- | --- |
@@ -80,7 +80,7 @@ The last column is the creator's net cost. The creator funds the solver wallets,
 
 ## Proof mode
 
-`sudoku-bounty e2e --asset sol --scheme 1` (spec 7.4) was run on 2026-12-31 on the upgrade before the current code, for milestones M13 and M14: Groth16 with arkworks on a 4x4 board, two winner places of 0.001 SOL. The bounty is `FQqMqjNhiBwmuGDKezDVK1B2zbFg2y7UURoHQ4AZSbL6`. Each proof was verified and its solver paid 0.001 SOL in the same transaction. The bounty and both winner records were closed.
+`sudoku-bounty e2e --asset sol --scheme 1` (spec 7.4) was run on 2026-12-31 on the code of commit `8151cfd`, for milestones M13 and M14: Groth16 with arkworks on a 4x4 board, two winner places of 0.001 SOL. The bounty is `FQqMqjNhiBwmuGDKezDVK1B2zbFg2y7UURoHQ4AZSbL6`. Each proof was verified and its solver paid 0.001 SOL in the same transaction. The bounty and both winner records were closed.
 
 | Step | Slot | Transaction | Compute units of the program |
 | --- | --- | --- | ---: |
@@ -95,7 +95,7 @@ The first proof used exactly the units measured in the test runtime (`docs/compu
 
 ### PLONK, from the app
 
-On 2026-12-31 (UTC) a 4x4 bounty for scheme 4 (PLONK with gnark, milestone M16) was created and solved in the web app, on the current code. The proof was made in the browser. The program verified it and paid the solver 0.5 SOL in the same transaction. The bounty is `8S2RC3AxAxj1xc3VuU5EqBP5jhFk2udPX3F5dKEiLYCk`; the wallet that created it also solved it.
+On 2026-12-31 (UTC) a 4x4 bounty for scheme 4 (PLONK with gnark, milestone M16) was created and solved in the web app, on the code of commit `123d97b`. The proof was made in the browser. The program verified it and paid the solver 0.5 SOL in the same transaction. The bounty is `8S2RC3AxAxj1xc3VuU5EqBP5jhFk2udPX3F5dKEiLYCk`; the wallet that created it also solved it.
 
 | Step | Slot | Transaction | Compute units of the program |
 | --- | --- | --- | ---: |
@@ -104,4 +104,30 @@ On 2026-12-31 (UTC) a 4x4 bounty for scheme 4 (PLONK with gnark, milestone M16) 
 
 The proof's transaction is 951 bytes, as measured in `docs/compute.md`.
 
-Not run on devnet: schemes 2 and 3, boards of 9x9 and 16x16, and token prizes in proof mode.
+### STARK, with an upload
+
+`sudoku-bounty e2e --asset sol --scheme 5` was run on 2027-01-01 (UTC) on the code of commit `f4862f1`, for milestone M17: a STARK with Plonky3 on a 4x4 board, two winner places of 0.001 SOL. The bounty is `HSez23iVsDXN94DLUzEABPHanFFUUowmMuDPZqVX4T2V`. Each proof was uploaded in parts, verified and paid for in the transaction that submitted it, which also closed the upload. The run made 105 transactions of the program, all finalized, none with an error.
+
+| Step | Slot | Transaction | Compute units of the program |
+| --- | --- | --- | ---: |
+| Create the bounty | 539562778 | [`5BAwyTduwGggpchTyiXtBmaErWCACVo5tQNhrHF3pwksiv8jgQBsYecBVfH2T6ycKJVUsazS9JG31PwVriBnM4MZ`](https://explorer.solana.com/tx/5BAwyTduwGggpchTyiXtBmaErWCACVo5tQNhrHF3pwksiv8jgQBsYecBVfH2T6ycKJVUsazS9JG31PwVriBnM4MZ?cluster=devnet) | 5,857 |
+| Open the upload, solver `DrfuxcP9gNMUZeLUHDhx9vcaBz6L7DmyTxwi8wriL6i2` | 539562788 | [`hfxmdM15eHBwoeYQyGHL4dHft1qdxwjfWjkHMaaGcsBrXRNwttFB54DNank5U6wDYjRFFuNac2Rbs9rKqvcUKgh`](https://explorer.solana.com/tx/hfxmdM15eHBwoeYQyGHL4dHft1qdxwjfWjkHMaaGcsBrXRNwttFB54DNank5U6wDYjRFFuNac2Rbs9rKqvcUKgh?cluster=devnet) | 10,236, five `resize_proof_upload` |
+| Open the upload, solver `GgbhehacwE9eLF3aHkzYUR6ioLfemzT3kJZnUGzh5dCi` | 539562788 | [`3ecFWDEcQmyrfziQ9tV13p81ExDGemk2Eud9avhXSFr8vtbYW6dQutTDfMBxgLjjQvUsmGJhxv6wotfvtEEG29kt`](https://explorer.solana.com/tx/3ecFWDEcQmyrfziQ9tV13p81ExDGemk2Eud9avhXSFr8vtbYW6dQutTDfMBxgLjjQvUsmGJhxv6wotfvtEEG29kt?cluster=devnet) | 10,234, five `resize_proof_upload` |
+| Proof, prize and closing the upload, solver `Ggbheh...` | 539563103 | [`2xNVYLVrCTarNsi1XcSxizyYS7LG3hVFJPTj2kdssEhWFZcUnSmKNucEivR9G6VLnuxLqY8QkVU3Y8aQaY3Dp6tq`](https://explorer.solana.com/tx/2xNVYLVrCTarNsi1XcSxizyYS7LG3hVFJPTj2kdssEhWFZcUnSmKNucEivR9G6VLnuxLqY8QkVU3Y8aQaY3Dp6tq?cluster=devnet) | 515,370 and 374 |
+| Proof, prize and closing the upload, solver `Drfuxc...` | 539563165 | [`65EhTi1hPA97DtbZFBrRBx3K9rv9fMkP1AP4Ynyu9giKx59zfGRKZJG32AWZT7KzaDzF2aHjDMcGoGLa5iw4NHQR`](https://explorer.solana.com/tx/65EhTi1hPA97DtbZFBrRBx3K9rv9fMkP1AP4Ynyu9giKx59zfGRKZJG32AWZT7KzaDzF2aHjDMcGoGLa5iw4NHQR?cluster=devnet) | 518,502 and 374 |
+| Close the bounty | 539563173 | [`45fF8XZ6vsVDLfP1PuYn7XAVx3WK2AchXAKxu9xVpk11VGZ9ka6LkVAUJ82uSNN8118JUWzbe8iEBhsZoRxpdNKK`](https://explorer.solana.com/tx/45fF8XZ6vsVDLfP1PuYn7XAVx3WK2AchXAKxu9xVpk11VGZ9ka6LkVAUJ82uSNN8118JUWzbe8iEBhsZoRxpdNKK?cluster=devnet) | 674 |
+| Recover the rent of the winner record of `Drfuxc...` | 539563183 | [`2xoszeQNSa5NFH89STSHZ3HPgxb3guRDH6NVm5FPTuEr8dRkgayecrGpxy9NKELHgixQ1Gg1X4QefCXssGxQp48e`](https://explorer.solana.com/tx/2xoszeQNSa5NFH89STSHZ3HPgxb3guRDH6NVm5FPTuEr8dRkgayecrGpxy9NKELHgixQ1Gg1X4QefCXssGxQp48e?cluster=devnet) | 437 |
+| Recover the rent of the winner record of `Ggbheh...` | 539563183 | [`5K31vBuw9cRBP4LoZt12QaMw8LDyEAW3AXGNALstgFdRiBuUa6DWxG9FvDRgrYAo5Hfpdz4bPkLwM7U8ayibBukf`](https://explorer.solana.com/tx/5K31vBuw9cRBP4LoZt12QaMw8LDyEAW3AXGNALstgFdRiBuUa6DWxG9FvDRgrYAo5Hfpdz4bPkLwM7U8ayibBukf?cluster=devnet) | 437 |
+
+| | `Drfuxc...` | `Ggbheh...` |
+| --- | ---: | ---: |
+| Proof, bytes | 46,484 | 45,940 |
+| Transactions that wrote parts, 373 units each | 49 | 48 |
+| Transactions in all, from opening the upload to the payout | 51 | 50 |
+| Time between those two, by block time | 91 s | 76 s |
+| Deposit of the upload, returned | 0.120201 SOL | 0.118800 SOL |
+| Fees, with recovering the winner record | 0.000261 SOL | 0.000256 SOL |
+
+Each part landed once. Seven of them paid twice the priority price of the others, which the SDK asks for when a transaction expired and is signed again (spec 7.2). Afterwards the bounty, both uploads, both winner records and both solver wallets no longer exist on the chain.
+
+Not run on devnet: schemes 2 and 3, a STARK proof made in the browser, boards of 9x9 and 16x16, and token prizes in proof mode.

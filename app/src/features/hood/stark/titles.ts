@@ -1,11 +1,8 @@
 /**
- * The STARK stages' names, shared by the run's timeline, the drawings and the
- * track, so a drawing's accessible name is its stage's title.
+ * The STARK stages' names, shared by the drawings and the track, so a drawing's accessible name is its stage's title.
  */
 
-import { verifyStepTopic } from "../../proof/figures.ts";
-
-/** Titles of the stages other than the verification steps. */
+/** Titles of the stages other than the verifier's. */
 export const STARK_TITLES = {
   statement: "The statement",
   trace: "Execution trace",
@@ -18,22 +15,23 @@ export const STARK_TITLES = {
   grinding: "Grinding",
   queries: "Query openings",
   proof: "Commitments, evaluations and openings",
-  upload: "Chunked upload",
-  "final-transaction": "Final transaction",
-  verdict: "The verdict",
+  upload: "Upload in parts",
 } as const;
 
-const lowerFirst = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
+/**
+ * The verifier's checks, in the order of the program's verifier (spec 15.17).
+ * All of them happen inside one transaction; each group is a stage.
+ */
+export const CHECK_GROUPS = [
+  {
+    id: "verify-transcript",
+    title: "Transcript and out-of-domain check",
+    short: "Transcript",
+  },
+  { id: "verify-grinding", title: "Grinding check", short: "Grinding" },
+  { id: "verify-folds", title: "Folding check", short: "Folding" },
+  { id: "verify-paths", title: "Merkle path check", short: "Paths" },
+] as const;
 
-/** "Step 1: transcript, grinding and out-of-domain check": step `index`, from 0, of `total`. */
-export function verifyStepTitle(index: number, total: number): string {
-  return `Step ${index + 1}: ${lowerFirst(verifyStepTopic(index, total))}`;
-}
-
-/** "Steps 2 to 7: queries, in 6 batches": the steps between the first and the last. */
-export function queryStepsTitle(total: number): string {
-  const batches = Math.max(1, total - 2);
-  return batches === 1
-    ? `Step 2: ${lowerFirst(verifyStepTopic(1, total))}`
-    : `Steps 2 to ${total - 1}: queries, in ${batches} batches`;
-}
+/** A group of the verifier's checks: its place in {@link CHECK_GROUPS}. */
+export type CheckGroupIndex = 0 | 1 | 2 | 3;

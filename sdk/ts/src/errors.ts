@@ -10,6 +10,7 @@ import {
   isSolanaError,
   type Signature,
   SOLANA_ERROR__INSTRUCTION_ERROR__COMPUTATIONAL_BUDGET_EXCEEDED,
+  SOLANA_ERROR__INSTRUCTION_ERROR__INVALID_ACCOUNT_OWNER,
   SOLANA_ERROR__INSTRUCTION_ERROR__PROGRAM_FAILED_TO_COMPLETE,
   SOLANA_ERROR__TRANSACTION_ERROR__ALREADY_PROCESSED,
   SOLANA_ERROR__TRANSACTION_ERROR__BLOCKHASH_NOT_FOUND,
@@ -72,7 +73,38 @@ export function isAlreadyProcessed(failure: TransactionFailure | null): boolean 
  */
 export function isComputeExhausted(failure: TransactionFailure | null): boolean {
   if (failure === null) return false;
-  const NAMES = ["ComputationalBudgetExceeded", "ProgramFailedToComplete"];
+  return (
+    hasRuntimeError(
+      failure.raw,
+      ["ComputationalBudgetExceeded", "ProgramFailedToComplete"],
+      (error) =>
+        isSolanaError(error, SOLANA_ERROR__INSTRUCTION_ERROR__COMPUTATIONAL_BUDGET_EXCEEDED) ||
+        isSolanaError(error, SOLANA_ERROR__INSTRUCTION_ERROR__PROGRAM_FAILED_TO_COMPLETE),
+    ) ||
+    (!isSolanaError(failure.raw) &&
+      /exceeded (CUs|maximum number of instructions|compute)/i.test(failure.summary))
+  );
+}
+
+/**
+ * Whether a failure is an account that belongs to another program than the one called expects. For
+ * a submission from an upload this is what an upload that was closed meanwhile looks like.
+ */
+export function isWrongOwner(failure: TransactionFailure | null): boolean {
+  return (
+    failure !== null &&
+    hasRuntimeError(failure.raw, ["InvalidAccountOwner"], (error) =>
+      isSolanaError(error, SOLANA_ERROR__INSTRUCTION_ERROR__INVALID_ACCOUNT_OWNER),
+    )
+  );
+}
+
+/** Whether a raw failure is one of the runtime's errors: by name, in text or JSON, or by its code. */
+function hasRuntimeError(
+  raw: unknown,
+  NAMES: readonly string[],
+  coded: (error: unknown) => boolean,
+): boolean {
   const text = (value: unknown): boolean => {
     if (typeof value === "string") return NAMES.some((name) => value.includes(name));
     if (Array.isArray(value)) return value.some(text);
@@ -82,23 +114,15 @@ export function isComputeExhausted(failure: TransactionFailure | null): boolean 
     }
     return false;
   };
-  const raw = failure.raw;
   if (isSolanaError(raw)) {
     let current: unknown = raw;
     for (let depth = 0; depth < 8 && isSolanaError(current); depth++) {
-      if (
-        isSolanaError(current, SOLANA_ERROR__INSTRUCTION_ERROR__COMPUTATIONAL_BUDGET_EXCEEDED) ||
-        isSolanaError(current, SOLANA_ERROR__INSTRUCTION_ERROR__PROGRAM_FAILED_TO_COMPLETE)
-      ) {
-        return true;
-      }
+      if (coded(current)) return true;
       current = current.cause;
     }
     return false;
   }
-  return (
-    text(raw) || /exceeded (CUs|maximum number of instructions|compute)/i.test(failure.summary)
-  );
+  return text(raw);
 }
 
 /** Program error names by code (spec 5.7). */
@@ -143,6 +167,7 @@ export const PROGRAM_ERROR_NAMES: Readonly<Record<number, string>> = {
   6037: "InvalidProofPoint",
   6038: "InvalidProof",
   6039: "InvalidVerifyingKey",
+  6040: "UploadOutOfBounds",
 };
 
 /** The program error name for a custom code, or null when the code is not the program's. */
@@ -172,6 +197,7 @@ export type ErrorKind =
   | "solution-not-found"
   | "solution-mismatch"
   | "invalid-state"
+  | "upload-in-use"
   | "prover-required"
   | "prover"
   | "transaction-failed"
@@ -503,13 +529,33 @@ export class InvalidStateError extends SudokuBountyError {
     | "not-creator"
     | "not-recoverable"
     | "bounty-full"
-    | "already-won";
+    | "already-won"
+    /** Another client of this wallet closed or resized the proof upload while `solve` wrote it. */
+    | "upload-changed"
+    /** A part of the proof was not written within the signatures allowed to it. */
+    | "upload-incomplete"
+    /** The scheme's proof is uploaded in many transactions: there is no instruction-level `solve`. */
+    | "upload-required";
   /** The program error this would raise, by name, when there is one. */
   readonly programError: string | null;
   constructor(reason: InvalidStateError["reason"], message: string, programError: string | null) {
     super("invalid-state", message);
     this.reason = reason;
     this.programError = programError;
+  }
+}
+
+/**
+ * Another `solve` of this client is using this wallet's proof upload for the bounty right now (spec
+ * 7.5 "Proofs that are uploaded"). Nothing was sent. Wait for it, then call again.
+ */
+export class UploadInUseError extends SudokuBountyError {
+  readonly bounty: Address;
+  readonly solver: Address;
+  constructor(bounty: Address, solver: Address) {
+    super("upload-in-use", `A solve of ${solver} on ${bounty} is using its proof upload.`);
+    this.bounty = bounty;
+    this.solver = solver;
   }
 }
 

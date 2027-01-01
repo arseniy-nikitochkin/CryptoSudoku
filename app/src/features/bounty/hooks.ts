@@ -6,6 +6,7 @@ import type {
   Asset,
   Balances,
   BountyView,
+  ProofUploadAccount,
   SolverNextAction,
   SolverStatus,
 } from "../../chain/types.ts";
@@ -306,6 +307,16 @@ export function useMySubmissions(solver: Address | null): Query<readonly Submiss
       boundaries: (rows) => rows.flatMap((row) => nextActionBoundaries(row.status.nextAction)),
       loadGateway: reads,
     },
+  );
+}
+
+/** The signer's proof uploads that are still open (spec 7.5). */
+export function useProofUploads(solver: Address | null): Query<readonly ProofUploadAccount[]> {
+  const reads = useReadsAllowed();
+  return useChainQuery(
+    reads && solver ? `proof-uploads:${solver}` : null,
+    (gateway) => gateway.listProofUploads(solver as Address),
+    { loadGateway: reads },
   );
 }
 

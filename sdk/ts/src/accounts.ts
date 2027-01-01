@@ -16,9 +16,11 @@ import {
 import { findAssociatedTokenPda } from "@solana-program/token";
 import {
   findBountyPda,
+  findProofUploadPda,
   findSubmissionPda,
   findWinnerRecordPda,
   getBountyDecoder,
+  getProofUploadDecoder,
   getSubmissionDecoder,
   getWinnerRecordDecoder,
 } from "@sudoku-bounty/client";
@@ -29,6 +31,8 @@ import {
   LAYOUT_VERSION,
   MODE_COMMIT_REVEAL,
   MODE_PROOF,
+  PROOF_UPLOAD_DISCRIMINATOR,
+  PROOF_UPLOAD_HEADER,
   STATE_COMMITTED,
   STATE_VERIFIED,
   SUBMISSION_DISCRIMINATOR,
@@ -111,6 +115,20 @@ export interface SubmissionAccount {
   /** The Bounty's `created_slot` at commit time. */
   readonly bountyCreatedSlot: bigint;
   /** Lamports held, the rent returned when it closes. */
+  readonly lamports: bigint;
+}
+
+/** A decoded ProofUpload account (spec 15.10). Whether the whole proof is written is not in it. */
+export interface ProofUploadAccount {
+  readonly address: Address;
+  readonly bump: number;
+  /** The address of the bounty it was opened for, which may hold no account. */
+  readonly bounty: Address;
+  /** The solver, the only one who can write or close it. */
+  readonly solver: Address;
+  /** The bytes it has for the proof. */
+  readonly proofLength: number;
+  /** Its rent, returned to the solver when it closes. */
   readonly lamports: bigint;
 }
 
@@ -330,6 +348,52 @@ export function decodeWinnerRecord(
 }
 
 /**
+ * Decodes a ProofUpload, with the rules of a Submission (spec 15.10): owned by `program`, at least
+ * its 68 byte header, discriminator 4 and `version` 1. `proof` is the bytes after the header.
+ */
+export function decodeProofUpload(
+  address: Address,
+  snapshot: AccountSnapshot | null,
+  program: Address,
+): AccountResult<ProofUploadAccount & { readonly proof: Uint8Array }> {
+  if (snapshot === null || snapshot.owner !== program) {
+    return refuse(address, "not-found", `No proof upload exists at ${address}.`);
+  }
+  const data = snapshot.data;
+  if (data[0] !== PROOF_UPLOAD_DISCRIMINATOR) {
+    return refuse(address, "wrong-discriminator", `${address} is not a ProofUpload account.`);
+  }
+  if (data.length < PROOF_UPLOAD_HEADER) {
+    return refuse(
+      address,
+      "wrong-size",
+      `${address} has ${data.length} bytes, fewer than the ${PROOF_UPLOAD_HEADER} of a header.`,
+    );
+  }
+  if (data[1] !== LAYOUT_VERSION) {
+    return refuse(
+      address,
+      "unsupported-version",
+      `The ProofUpload at ${address} has layout version ${data[1]}, which this SDK does not read.`,
+      data[1] ?? null,
+    );
+  }
+  const raw = getProofUploadDecoder().decode(data);
+  return {
+    ok: true,
+    account: {
+      address,
+      bump: raw.bump,
+      bounty: raw.bounty,
+      solver: raw.solver,
+      proofLength: data.length - PROOF_UPLOAD_HEADER,
+      lamports: snapshot.lamports,
+      proof: data.subarray(PROOF_UPLOAD_HEADER),
+    },
+  };
+}
+
+/**
  * Refuses an action of one mode on a bounty of the other (spec 7.2 "Mode-aware"), with the
  * error that refuses an unknown mode, before anything is sent.
  *
@@ -391,6 +455,15 @@ export async function deriveWinnerRecord(
   return toDerived(await findWinnerRecordPda({ bounty, solver }, { programAddress: program }));
 }
 
+/** The ProofUpload address for `(bounty, solver)`. */
+export async function deriveProofUpload(
+  bounty: Address,
+  solver: Address,
+  program: Address,
+): Promise<Derived> {
+  return toDerived(await findProofUploadPda({ bounty, solver }, { programAddress: program }));
+}
+
 /** The associated token account of `owner` for `mint` under `tokenProgram`. */
 export async function deriveAssociatedToken(
   owner: Address,
@@ -424,4 +497,9 @@ export const SUBMISSION_OFFSET = {
 export const WINNER_RECORD_OFFSET = {
   bounty: 3,
   solver: 35,
+} as const;
+/** Byte offsets in a ProofUpload (spec 15.10). */
+export const PROOF_UPLOAD_OFFSET = {
+  bounty: 4,
+  solver: 36,
 } as const;

@@ -144,7 +144,7 @@ export function bountyWarnings(
     warnings.push({ kind: "same-board-in-commit", bounties: sameBoardInCommit });
   const scheme = b.mode === 1 ? schemeById(b.scheme) : null;
   if (scheme?.onePartySetup) warnings.push({ kind: "one-party-setup", scheme: b.scheme });
-  else if (scheme?.built) warnings.push({ kind: "unaudited-verifier", scheme: b.scheme });
+  else if (scheme) warnings.push({ kind: "unaudited-verifier", scheme: b.scheme });
   return warnings;
 }
 

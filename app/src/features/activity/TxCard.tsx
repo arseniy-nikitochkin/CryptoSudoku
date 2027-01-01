@@ -15,7 +15,6 @@ import {
   balanceReasonText,
   failureText,
   instructionText,
-  isPreviewTx,
   partyText,
   programText,
   slotText,
@@ -64,7 +63,6 @@ export function TxCard({
   boardGivens = null,
   className,
 }: TxCardProps) {
-  const preview = isPreviewTx(tx);
   const sent =
     tx.landedSlot !== null ||
     tx.attempts.some((a) => a.signature === tx.signature && a.sent !== null);
@@ -79,19 +77,11 @@ export function TxCard({
       className={cn(
         "@container/tx flex flex-col gap-4 rounded-lg border bg-surface p-4",
         tx.status === "failed" ? "border-danger/35" : "border-line",
-        preview && "border-dashed",
         className,
       )}
     >
       <header className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="flex items-center gap-2 font-medium text-ink text-sm">
-          {txLabelText(tx)}
-          {preview ? (
-            <Badge appearance="outline" className="h-5 px-2 text-2xs">
-              Preview
-            </Badge>
-          ) : null}
-        </h3>
+        <h3 className="flex items-center gap-2 font-medium text-ink text-sm">{txLabelText(tx)}</h3>
         {!tx.signature ? null : simulated ? (
           <span className="tabular truncate font-mono text-2xs text-ink-faint" title={tx.signature}>
             {shortenAddress(tx.signature, 6)}
@@ -309,11 +299,6 @@ function Accounts({ tx }: { tx: TxView }) {
             <Badge tone={CHANGE_TONE[a.change]} className="h-5 px-2 text-2xs">
               {a.change}
             </Badge>
-            {a.provisional ? (
-              <Badge appearance="outline" className="h-5 px-2 text-2xs">
-                provisional
-              </Badge>
-            ) : null}
             {a.change === "written" && a.fields.length > 0 ? (
               <span className="min-w-0 font-mono text-[0.6875rem] text-ink-faint">
                 {a.fields.join(", ")}
@@ -326,7 +311,7 @@ function Accounts({ tx }: { tx: TxView }) {
   );
 }
 
-/** One transaction on one line, for long runs such as a proof's chunk uploads. */
+/** One transaction on one line, for long runs such as the parts of a proof. */
 export function TxRow({ tx }: { tx: TxView }) {
   return (
     <li

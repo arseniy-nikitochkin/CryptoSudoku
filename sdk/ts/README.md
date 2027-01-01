@@ -26,6 +26,7 @@ Export paths:
 - `@sudoku-bounty/sdk/provers/gnark`: `gnarkGroth16()`, the prover of scheme 2, in the same way.
 - `@sudoku-bounty/sdk/provers/gnark-plonk`: `gnarkPlonk()`, the prover of scheme 4, for 4x4 and 9x9
   boards.
+- `@sudoku-bounty/sdk/provers/plonky3`: `plonky3Stark()`, the prover of scheme 5, for 4x4 boards.
 - `@sudoku-bounty/sdk/provers/shared`: what a prover in a package of its own is built from (worker,
   pinned files). The prover of scheme 3, `circomGroth16()`, is such a package,
   [`@sudoku-bounty/prover-circom`](../ts-prover-circom), because snarkjs is under the GPL.
@@ -112,8 +113,9 @@ if (result.mode === "proof") {
   keys come from a one-party setup. Schemes 1, 2 and 3 are Groth16 over BLS12-381 with arkworks,
   gnark and Circom, for box sides 2, 3 and 4, each with keys from a one-party setup. Scheme 4 is
   PLONK over BLS12-381 with gnark, for box sides 2 and 3, with keys from Ethereum's public ceremony;
-  its verification costs about four times the compute of the others. A scheme not in the table, or not for the board size,
-  fails with `UnsupportedSchemeError` before anything is sent. Whether the deployed program accepts
+  its verification costs about four times the compute of the others. Scheme 5 is a STARK with
+  Plonky3, for box side 2 only. It has no keys and no setup; its proof is uploaded (below). A scheme
+  not in the table, or not for the board size, fails with `UnsupportedSchemeError` before anything is sent. Whether the deployed program accepts
   it is the program's answer: `UnsupportedScheme`.
 - `provers` in `sudokuBounty({ provers })` or `createSudokuBountyClient({ provers })` registers the
   provers. Without one, everything but proving works. A prover implements `SolutionProver`
@@ -132,6 +134,16 @@ if (result.mode === "proof") {
   signature after the first, the Bounty and the winner record are read again: a win of this
   instance already there ends the call with success and `alreadyWon: true`, as does one found
   after a failure with `AlreadyWon` or `BountyFull`. A full or closed bounty ends it with a typed error.
+- A proof of scheme 5 has about 47,000 bytes, more than a transaction holds. `solve` opens an upload
+  account, writes the proof to it in parts, about 50 transactions, and then sends one that verifies,
+  pays and closes the upload. Progress reports `uploaded` with `written` and `parts`. The account
+  holds a deposit of about 0.13 SOL, which comes back with the prize. A call that ends without a win
+  closes the upload too, unless a transaction may still land, the call was aborted, the network or
+  the signer failed, or another client of the wallet changed the upload; the next `solve` on the
+  bounty goes on with it, and `recoverRent` closes it. After an `OutcomeUnknownError`, wait until
+  its signatures can no longer land, about a minute, before either: both change the upload, and a
+  submission that is still on its way then fails.
+- `listProofUploads({ solver })` gives a solver's uploads that are still open.
 - The SDK keeps no reference to the solution after the call, and never stores, sends or reports it.
   A prover's WebAssembly memory is not wiped, so copies can stay there until the page closes. In
   Node a proof runs on to its end after an abort.
@@ -148,7 +160,8 @@ if (result.mode === "proof") {
   registered. `solver` finds bounties by Submission and by winner record.
 - `listWinnerRecords({ bounty })` gives the winners of that instance. `listWinnerRecords({ solver })`
   gives the records whose rent can be recovered: no Bounty of their instance exists any more.
-- `recoverRent` closes the caller's Submission on a bounty when it will never be paid, or else the
+- `recoverRent` closes the caller's proof upload on a bounty first, if there is one, at any time
+  unless a `solve` of this client is using it. Without one, it closes the caller's Submission when it will never be paid, or else the
   winner record once the bounty it was won on is closed, and says which in `closed`. It refuses a
   record whose bounty instance still exists (`InvalidStateError` `not-recoverable`). When the address
   holds one of each, one call closes the Submission and the next the record.
@@ -223,6 +236,7 @@ Node.
 - `reveal` and `claim` for a token prize: rent for the winner's associated token account when it is missing.
 - `solve` in proof mode: rent for the winner record (75 bytes), returned by `recoverRent` once the
   bounty is closed; for a token prize, rent for the solver's associated token account when it is missing.
+- `solve` with scheme 5: also the deposit for the upload, returned in the same call, and the fees of about 50 transactions.
 - `closeBounty` for a token prize: rent for the creator's associated token account when it is missing and tokens are returned.
 
 ## Limitations a caller must know (spec 14.1)
@@ -238,7 +252,7 @@ Node.
 - Stored solutions live in one browser or one directory. Losing them loses the prize.
 - `listBounties` and `listWinnerRecords` rely on `getProgramAccounts`.
 - Schemes 1, 2 and 3 use keys from one-party setups: whoever made them could forge a proof and take the prizes. They are for devnet only.
-- Scheme 4 has no such setup, but its verifier is unaudited. It is for devnet only too.
+- Schemes 4 and 5 have no such setup, but their verifiers are unaudited. They are for devnet only too.
 - In proof mode, one solution gives one person with N wallets all N prizes within seconds.
 - In proof mode, anyone who can crowd the Bounty account until the expiry keeps proofs from landing, and the creator gains from it.
 - Bounty accounts stay open, with their rent, until every winner is paid.

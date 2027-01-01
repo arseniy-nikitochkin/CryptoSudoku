@@ -86,6 +86,8 @@ export interface ErrorContext {
   readonly asset: "sol" | "token" | null;
   /** The bounty's admission mode, when known: it picks the account whose rent is recovered. */
   readonly mode?: number | null;
+  /** Whether the proof of the bounty's scheme is uploaded first, when known (7.5). */
+  readonly uploads?: boolean;
   readonly tokenProgram: Address | null;
   /** The transaction a failure belongs to, by signature; the last one when none is given. */
   txIdOf(signature: string | null): string | null;
@@ -110,6 +112,7 @@ const TOKEN_INSTRUCTIONS = new Set<InstructionName>([
   "claim_token",
   "close_bounty_token",
   "submit_proof_token",
+  "submit_uploaded_proof_token",
 ]);
 
 /** Standard instruction errors of 5.7, by Kit's error code. */
@@ -239,7 +242,9 @@ function instructionFor(context: ErrorContext): InstructionName | null {
     case "close-submission":
       return context.mode === 1 ? "close_winner_record" : "close_submission";
     case "prove-and-submit":
-      return variant("submit_proof_sol", "submit_proof_token");
+      return context.uploads
+        ? variant("submit_uploaded_proof_sol", "submit_uploaded_proof_token")
+        : variant("submit_proof_sol", "submit_proof_token");
     default:
       return null;
   }
@@ -605,6 +610,8 @@ export function toChainError(error: unknown, context: ErrorContext): ChainError 
       case "unsupported-scheme":
         if (!(error instanceof UnsupportedSchemeError)) break;
         return precheck("UnsupportedScheme", context, raw);
+      case "upload-in-use":
+        return { kind: "client-check", check: "upload-in-use", raw, instruction: null };
       case "prover-required":
         return {
           kind: "client-check",

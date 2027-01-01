@@ -122,13 +122,7 @@ export function InstructionChecks({
   const rows = checkRows(spec.checks, reported, failedId, neverRan, txFailed);
 
   return (
-    <section
-      aria-label={`Checks of ${spec.label}`}
-      className={cn(
-        "flex flex-col gap-2",
-        spec.provisional && "rounded-md border border-line border-dashed p-3",
-      )}
-    >
+    <section aria-label={`Checks of ${spec.label}`} className="flex flex-col gap-2">
       <header className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
         <h4 className="font-medium text-ink text-sm">
           {spec.label}
@@ -151,12 +145,6 @@ export function InstructionChecks({
           </button>
         </span>
       </header>
-      {spec.provisional ? (
-        <p className="text-ink-muted text-xs">
-          Checks of the simulation's STARK preview: the program has no such instruction, so their
-          order is illustrative.
-        </p>
-      ) : null}
       {inferred ? (
         <p className="text-ink-muted text-xs" data-inferred="">
           These checks are inferred from the result: the network reports only that the transaction

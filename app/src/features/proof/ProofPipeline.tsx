@@ -1,9 +1,4 @@
-import {
-  MAX_COMPUTE_UNITS_PER_TRANSACTION,
-  type SchemeInfo,
-  schemeById,
-  VERIFY_STEP_COMPUTE_LIMIT,
-} from "../../chain/index.ts";
+import { type SchemeInfo, schemeById } from "../../chain/index.ts";
 import { cn } from "../../lib/cn.ts";
 import { formatInteger } from "../../lib/format.ts";
 import { Badge, PROOF_SYSTEM_LABELS } from "../../ui/Badge.tsx";
@@ -16,12 +11,11 @@ import {
   type ProofView,
   proofSteps,
   type StepView,
-  type VerifyStepView,
 } from "../activity/model.ts";
 import { secondsText, stepText } from "../activity/narrator.ts";
 import { StageDots } from "../activity/StageTrack.tsx";
 import { LabLink } from "../hood/LabLink.tsx";
-import { msText, verifyStepTopic } from "./figures.ts";
+import { msText } from "./figures.ts";
 
 /** The stub prover's local stages, in order (spec 8: placeholders of a stub). */
 const LOCAL = ["load-prover", "compute-witness", "prove", "serialise"] as const;
@@ -37,10 +31,9 @@ export type ProofPipelineProps = {
  * then how the proof reaches the program. On the simulation the prover is a
  * stub with placeholder timings, and so marked; on devnet a real prover
  * reports only its start and its end (7.5). Inline, the proof is one
- * transaction. Chunked (the simulation's STARK preview), it is a grid of
- * chunk cells lighting up through queued, sending, written and confirmed,
- * four in flight, then the verification steps with their compute units, then
- * the final submission.
+ * transaction. Uploaded (7.5), it is a grid of the proof's parts lighting up
+ * through queued, sending, written and confirmed, then the one transaction
+ * that checks the proof, pays and closes the upload.
  */
 export function ProofPipeline({ op, className }: ProofPipelineProps) {
   const proof = op.proof;
@@ -48,11 +41,10 @@ export function ProofPipeline({ op, className }: ProofPipelineProps) {
   const scheme = proof.scheme !== null ? schemeById(proof.scheme) : null;
   const steps = proofSteps(op);
   const chunked = proof.generated?.delivery === "chunked" || scheme?.delivery === "chunked";
+  const parts = proof.chunkTotal || proof.generated?.chunks || 0;
   const txs = operationTxs(op);
-  const finalTx = txs.find(
-    (t) => t.label === "submit-proof" || t.label === "submit-buffered-proof",
-  );
-  const openTx = txs.find((t) => t.label === "open-proof-buffer");
+  const finalTx = txs.find((t) => t.label === "submit-proof");
+  const openTx = txs.find((t) => t.label === "open-proof-upload");
   return (
     <section
       aria-label={op.simulated ? "Proof pipeline, stub prover" : "Proof pipeline"}
@@ -73,16 +65,9 @@ export function ProofPipeline({ op, className }: ProofPipelineProps) {
         </span>
         <span className="flex items-center gap-1.5">
           {op.simulated ? (
-            <>
-              {scheme?.built === false ? (
-                <Badge appearance="outline" className="h-5 px-2 text-2xs">
-                  Preview
-                </Badge>
-              ) : null}
-              <Badge appearance="outline" className="h-5 px-2 text-2xs">
-                Stub prover
-              </Badge>
-            </>
+            <Badge appearance="outline" className="h-5 px-2 text-2xs">
+              Stub prover
+            </Badge>
           ) : (
             <Badge appearance="outline" className="h-5 px-2 text-2xs">
               Real proof
@@ -92,7 +77,7 @@ export function ProofPipeline({ op, className }: ProofPipelineProps) {
       </header>
       <p className="text-ink-muted text-xs">
         {op.simulated
-          ? `On the simulation a stub stands in for the prover and the verifier: it checks the solution, waits through placeholder times and writes random bytes.${scheme?.built === false ? " This scheme is a preview: it is not built, and its delivery below illustrates the design of spec 15.2." : ""}`
+          ? "On the simulation a stub stands in for the prover and the verifier: it checks the solution, waits through placeholder times and writes random bytes."
           : "The proof is made in this browser and checked by the program. The prover reports only when it starts and when it ends."}
       </p>
 
@@ -121,29 +106,32 @@ export function ProofPipeline({ op, className }: ProofPipelineProps) {
             {formatInteger(proof.generated.bytes)} B
           </span>
           <span className="text-ink-muted">
-            {!proof.generated.stub
-              ? `of proof${proof.generated.provingMs !== null ? `, made in ${msText(proof.generated.provingMs)}` : ""}: it fits one transaction next to the accounts.`
-              : proof.generated.delivery === "inline"
-                ? "of stub bytes: it fits one transaction next to the accounts."
-                : `of stub bytes: over the 1,232-byte limit, so ${proof.generated.chunks} chunks.`}
+            {`of ${proof.generated.stub ? "stub bytes" : "proof"}${
+              proof.generated.provingMs !== null && !proof.generated.stub
+                ? `, made in ${msText(proof.generated.provingMs)}`
+                : ""
+            }: ${
+              proof.generated.delivery === "inline"
+                ? "it fits one transaction next to the accounts."
+                : `one transaction holds 1,232, so it is uploaded in ${
+                    parts > 0 ? `${parts} parts` : "parts"
+                  }.`
+            }`}
           </span>
         </p>
       ) : null}
 
       {chunked ? (
         <>
-          {openTx ? (
-            <MiniStage label="Open a proof buffer bound to the solver" tx={openTx} />
-          ) : null}
+          {openTx ? <MiniStage label="Open the upload and pay its deposit" tx={openTx} /> : null}
           <ChunkGrid proof={proof} scheme={scheme} />
-          <VerifySteps proof={proof} scheme={scheme} />
         </>
       ) : null}
 
       <MiniStage
         label={
           chunked
-            ? "Finish: checks again, then pay one prize"
+            ? "Check the proof, pay one prize and return the deposit"
             : "Submit the proof and pay one prize"
         }
         tx={finalTx ?? null}
@@ -263,7 +251,7 @@ const STAGE_WORD: Record<ChunkView["stage"], string> = {
   failed: "failed",
 };
 
-/** A cell per chunk, lighting up as its transaction moves: queued, sending, written, confirmed. */
+/** A cell per part of the proof, lighting up as its transaction moves: queued, sending, written, confirmed. */
 export function ChunkGrid({ proof, scheme }: { proof: ProofView; scheme: SchemeInfo | null }) {
   const total = proof.chunkTotal || proof.generated?.chunks || 0;
   const counts = proof.chunkCounts;
@@ -279,13 +267,13 @@ export function ChunkGrid({ proof, scheme }: { proof: ProofView; scheme: SchemeI
         }));
   const done = counts.confirmed === total && total > 0;
   return (
-    <section aria-label="Chunked upload" className="flex flex-col gap-3">
+    <section aria-label="Upload in parts" className="flex flex-col gap-3">
       <header className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
         <h4 className="font-medium text-ink text-sm">
-          Upload in {total || "…"} chunks
+          Upload in {total || "…"} parts
           {scheme?.stub.chunkBytes ? (
             <span className="ml-2 font-normal text-ink-faint text-xs">
-              {formatInteger(scheme.stub.chunkBytes)} B each, 4 in flight
+              up to {formatInteger(scheme.stub.chunkBytes)} B each
             </span>
           ) : null}
         </h4>
@@ -294,7 +282,7 @@ export function ChunkGrid({ proof, scheme }: { proof: ProofView; scheme: SchemeI
         </span>
       </header>
       <ol
-        aria-label={`${counts.confirmed} of ${total} chunks confirmed, ${counts.sending} sending`}
+        aria-label={`${counts.confirmed} of ${total} parts confirmed, ${counts.sending} sending`}
         className="grid grid-cols-[repeat(auto-fill,minmax(1.75rem,1fr))] gap-1"
       >
         {cells.map((c) => (
@@ -302,7 +290,7 @@ export function ChunkGrid({ proof, scheme }: { proof: ProofView; scheme: SchemeI
             key={c.index}
             data-chunk={c.index}
             data-stage={c.stage}
-            aria-label={`Chunk ${c.index + 1}: ${STAGE_WORD[c.stage]}`}
+            aria-label={`Part ${c.index + 1}: ${STAGE_WORD[c.stage]}`}
             className={cn(
               "relative grid aspect-square place-items-center rounded-xs border font-mono text-[0.5625rem] tabular",
               "transition-[background-color,border-color,color] duration-(--dur-base) ease-out",
@@ -337,74 +325,9 @@ export function ChunkGrid({ proof, scheme }: { proof: ProofView; scheme: SchemeI
       </dl>
       {done ? (
         <p className="text-ink-muted text-xs animate-enter">
-          Every chunk is in the buffer. Spec 15.7 puts a full-size proof at about a hundred upload
-          transactions; the stub keeps it to {total}.
+          Every part is written. One more transaction checks the whole proof.
         </p>
       ) : null}
-    </section>
-  );
-}
-
-const STEP_CELL: Record<VerifyStepView["stage"] | "waiting", string> = {
-  waiting: "border-line-strong border-dashed text-ink-faint",
-  sending: "border-accent text-ink",
-  passed: "border-proof-stark/50 bg-proof-stark-soft text-ink",
-  confirmed: "border-proof-stark bg-proof-stark text-canvas",
-  failed: "border-danger bg-danger-soft text-danger",
-};
-
-/** The verification transactions, each with its compute units. */
-export function VerifySteps({ proof, scheme }: { proof: ProofView; scheme: SchemeInfo | null }) {
-  const total = proof.verifyTotal || scheme?.stub.verifyTransactions || 0;
-  if (total <= 1) return null;
-  const per = scheme ? Math.ceil(scheme.stub.verifyComputeUnits / total) : 0;
-  const steps = Array.from({ length: total }, (_, i) => proof.verifySteps[i] ?? null);
-  const units = steps.reduce((sum, s) => sum + (s?.stage === "confirmed" ? s.computeUnits : 0), 0);
-  return (
-    <section aria-label="Verification steps" className="flex flex-col gap-3">
-      <header className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-        <h4 className="font-medium text-ink text-sm">
-          Verify over {total} transactions
-          <span className="ml-2 font-normal text-ink-faint text-xs">
-            placeholder compute, at most {formatInteger(VERIFY_STEP_COMPUTE_LIMIT)} each
-          </span>
-        </h4>
-        <span className="tabular font-mono text-ink-faint text-xs">
-          {formatInteger(units)} / {formatInteger(per * total)} CU
-        </span>
-      </header>
-      <ol className="grid grid-cols-2 gap-2 @[28rem]/proof:grid-cols-4">
-        {steps.map((s, i) => {
-          const stage = s?.stage ?? "waiting";
-          return (
-            <li
-              // Steps are numbered positions of one verification.
-              // biome-ignore lint/suspicious/noArrayIndexKey: positional steps
-              key={i}
-              data-verify={i}
-              data-stage={stage}
-              className={cn(
-                "flex flex-col gap-1 rounded-md border px-2.5 py-2 transition-[background-color,border-color,color] duration-(--dur-base)",
-                STEP_CELL[stage],
-              )}
-            >
-              <span className="text-xs">Step {i + 1}</span>
-              <span className="text-[0.625rem] leading-tight">{verifyStepTopic(i, total)}</span>
-              <span className="tabular font-mono text-[0.625rem] opacity-80">
-                {formatInteger(s?.computeUnits ?? per)} CU
-              </span>
-              <span className="text-[0.625rem] opacity-80">{stage}</span>
-            </li>
-          );
-        })}
-      </ol>
-      <p className="text-ink-muted text-xs">
-        The chunks were for the proof's size; these steps assume its verification needs more compute
-        than the {formatInteger(MAX_COMPUTE_UNITS_PER_TRANSACTION)} one transaction allows. The
-        placeholder total is spec 15.7's 9.4 million, the target of Mosaic's unfinished FRI-STARK
-        verifier, not a Plonky3 figure. Two verifiers of other statements in 15.4 fit one
-        transaction after their upload. No reusable verifier exists; these steps are illustrative.
-      </p>
     </section>
   );
 }

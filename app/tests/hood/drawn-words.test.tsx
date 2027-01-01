@@ -18,13 +18,13 @@
 
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { textWidth } from "../../src/features/hood/draw/measure.ts";
 import LiveTheatre from "../../src/features/hood/LiveTheatre.tsx";
 import type { HoodContext } from "../../src/features/hood/model.ts";
 import { labInput } from "../../src/features/hood/sample.ts";
 import { starkTrack } from "../../src/features/hood/stark/track.ts";
 import type { StarkRun } from "../../src/features/hood/stark/types.ts";
 import { act, mountApp } from "../helpers/app.tsx";
+import { puzzle } from "../helpers/sim.ts";
 import {
   drawingText,
   fakeFrames,
@@ -46,7 +46,13 @@ let good: ProofRun;
 let big: ProofRun;
 beforeAll(async () => {
   good = await starkRun();
-  big = await starkRun({ boxSide: 3 });
+  // The scheme is for 4x4 boards alone (spec 15.17), so no 9x9 run exists: the theatre is given the
+  // events of a 4x4 run beside a 9x9 board, to show that the drawings follow the board they are given.
+  const p = puzzle(3, 9);
+  big = {
+    ...good,
+    board: { boxSide: 3, givens: p.givens, solution: p.solution } as unknown as ProofRun["board"],
+  };
 }, 120_000);
 
 beforeEach(() => {
@@ -239,7 +245,7 @@ describe("the marks a STARK drawing keeps", () => {
         expect(svg.getAttribute("data-mode"), s.id).toBe("computed");
         expect(svgText(), s.id).toMatch(/toy parameters/i);
       } else {
-        expect(svgText(), s.id).toMatch(/toy parameters|drawn|placeholder|estimate/i);
+        expect(svgText(), s.id).toMatch(/toy parameters|toy proof|drawn|placeholder|measured/i);
       }
     }
     expect(seen).toBeGreaterThanOrEqual(12);
@@ -345,69 +351,42 @@ describe("the pairing stage keeps the mark that a pairing is drawn, not computed
   );
 });
 
-describe("the compute label and the limit label of a verification step", () => {
-  /** The two labels on one baseline, as drawn: their extents from x, anchor, size and text. */
-  function labels() {
-    const all = [...(shownSvg()?.querySelectorAll("text") ?? [])];
-    const find = (re: RegExp) => all.find((t) => re.test(t.textContent ?? ""));
-    const compute = find(/compute units/);
-    const limit = find(/^1\.4M per/);
-    if (!compute || !limit) throw new Error(`labels missing: ${svgTexts().join(" | ")}`);
-    const extent = (t: Element) => {
-      const x = Number(t.getAttribute("x"));
-      const size = Number(t.getAttribute("font-size"));
-      const w = textWidth(t.textContent ?? "", size, { mono: true });
-      return t.getAttribute("text-anchor") === "end" ? [x - w, x] : [x, x + w];
-    };
-    return {
-      compute,
-      limit,
-      c: extent(compute),
-      l: extent(limit),
-    };
-  }
-
+describe("the drawing of a group of the verifier's checks", () => {
+  // The four groups run in one transaction (spec 8): the drawing says which of the four it is, and
+  // that they share a transaction, at the width of a phone and of a desktop alike.
   it.each([
     { width: 300, name: "narrow" },
     { width: 900, name: "desktop width" },
-  ])("$name: the two labels share a baseline and do not overlap", async ({ width }) => {
-    measureFigure(width);
-    await showLive(good);
-    await click(railButton("verify-transcript"));
-    const { compute, limit, c, l } = labels();
-    expect(compute.getAttribute("y")).toBe(limit.getAttribute("y"));
-    expect(c[1], `${compute.textContent} | ${limit.textContent}`).toBeLessThanOrEqual(
-      l[0] as number,
-    );
-  });
-
-  it("at desktop width the limit is written in full and the compute is marked a placeholder", async () => {
-    measureFigure(900);
-    await showLive(good);
-    await click(railButton("verify-transcript"));
-    const { compute, limit } = labels();
-    expect(limit.textContent).toBe("1.4M per transaction");
-    expect(compute.textContent).toMatch(/^[\d,]+ compute units · placeholder$/);
-  });
-
-  it("narrow, the limit is in full or in its short form, and the compute label carries no placeholder qualifier", async () => {
-    measureFigure(300);
-    await showLive(good);
-    await click(railButton("verify-transcript"));
-    const { compute, limit } = labels();
-    expect(["1.4M per transaction", "1.4M per tx"]).toContain(limit.textContent);
-    expect(compute.textContent).toMatch(/^[\d,]+ compute units$/);
-  });
-
-  it("the compute figure is explained in the hint named Compute, which says what CU stands for", async () => {
-    measureFigure(900);
-    await showLive(good);
-    await click(railButton("verify-transcript"));
-    const desc = drawingText()?.desc ?? "";
-    expect(desc).toMatch(/Compute: [^|]*\(CU\)/);
-    // The short limit label "1.4M per tx" is explained where the hint says (tx).
-    expect(desc).toMatch(/Compute: [^|]*\(tx\)/);
-  });
+  ])(
+    "$name: names the group it is, of four, and that they are one transaction",
+    async ({ width }) => {
+      measureFigure(width);
+      await showLive(good);
+      const groups = [
+        ["verify-transcript", "Transcript and out-of-domain check"],
+        ["verify-grinding", "Grinding check"],
+        ["verify-folds", "Folding check"],
+        ["verify-paths", "Merkle path check"],
+      ] as const;
+      for (const [index, [id, title]] of groups.entries()) {
+        await click(railButton(id));
+        const texts = svgTexts();
+        expect(texts, id).toContain(`One transaction · checks ${index + 1} of 4`);
+        expect(texts, id).toContain(title);
+        // The four groups are listed in the program's order.
+        const listed = ["Transcript", "Grinding", "Folding", "Paths"].map((n) => texts.indexOf(n));
+        expect(
+          listed.every((i) => i >= 0),
+          id,
+        ).toBe(true);
+        expect(
+          [...listed].sort((x, y) => x - y),
+          id,
+        ).toEqual(listed);
+        expect(drawingText()?.desc, id).toMatch(/All four groups run inside one transaction/);
+      }
+    },
+  );
 });
 
 describe("the copied-proof variation's drawn words", () => {

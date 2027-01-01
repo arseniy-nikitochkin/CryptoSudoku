@@ -146,7 +146,6 @@ export function makeBounty(o: BountyOptions = {}): BountyView {
       simulated: false,
     },
     winners,
-    preview: false,
   };
 }
 

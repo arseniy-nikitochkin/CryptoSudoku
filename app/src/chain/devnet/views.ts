@@ -204,7 +204,6 @@ export function toBountyView(
     asset: status.prize.asset,
     status,
     winners,
-    preview: false,
   };
 }
 

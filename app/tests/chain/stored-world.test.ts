@@ -100,15 +100,21 @@ describe("a stored world with a bad field is replaced by a fresh seed", () => {
       },
     ],
     [
-      "the version before this one (2)",
+      "a version before this one (2)",
       (w) => {
         w.version = 2;
       },
     ],
     [
-      "a later version (4)",
+      "the version before this one (3), which has no proof uploads",
       (w) => {
-        w.version = 4;
+        w.version = 3;
+      },
+    ],
+    [
+      "a later version (5)",
+      (w) => {
+        w.version = 5;
       },
     ],
     [
@@ -180,7 +186,7 @@ describe("a stored world with a bad field is replaced by a fresh seed", () => {
       // Fresh: not the stored world, so our bounty is not in it, and it was seeded anew.
       expect(gw.world.bounties.has(saved.bounty)).toBe(false);
       expect(gw.world.seededAt).toBeGreaterThanOrEqual(saved.seededAt);
-      expect(gw.world.version).toBe(3);
+      expect(gw.world.version).toBe(4);
       // It works, and what it saved is a valid world.
       expect((await gw.getClock()).slot).toBeGreaterThan(0);
       expect((await gw.listAssets()).length).toBeGreaterThan(1);
@@ -191,9 +197,9 @@ describe("a stored world with a bad field is replaced by a fresh seed", () => {
     });
   }
 
-  it("a world this version saves says version 3", async () => {
+  it("a world this version saves says version 4", async () => {
     const saved = await savedWorldWithBounty();
-    expect((JSON.parse(saved.text) as { version: number }).version).toBe(3);
+    expect((JSON.parse(saved.text) as { version: number }).version).toBe(4);
   });
 
   it("text that is not JSON is replaced too", async () => {

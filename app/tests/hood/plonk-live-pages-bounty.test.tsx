@@ -77,7 +77,6 @@ beforeEach(async () => {
     seen.add(e.type);
     if (e.type === "step.started" || e.type === "step.finished") seen.add(`${e.type}:${e.step}`);
     if (e.type === "tx.built") seen.add(`tx.built:${e.label}`);
-    if (e.type === "verify.step") seen.add(`verify.step:${e.index}:${e.stage}`);
     if (e.type === "chunk") seen.add(`chunk:${e.index}:${e.stage}`);
     if (e.type === "operation.finished" && e.kind === "prove-and-submit") finished.push(e.outcome);
   });

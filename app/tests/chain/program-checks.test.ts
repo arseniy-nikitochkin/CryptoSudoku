@@ -1855,13 +1855,15 @@ describe("through the gateway, unchecked: the program's own check decides, the f
 
   // Spec 15.10 "Creation": `scheme` names a scheme this build has a key for at this board size,
   // else UnsupportedScheme; 0 and an unknown id are among them. Scheme 4 has keys for 4x4 and 9x9
-  // only (15.16). The simulation also has the preview 65003 (8); 65001 and 65002 are not used.
+  // only (15.16), scheme 5 for 4x4 only (15.17). The ids 65001 to 65003 were previews and are no
+  // scheme any more.
   for (const [label, scheme] of [
     ["scheme 0", 0],
-    ["the unknown id 5", 5],
+    ["the unknown id 6", 6],
     ["the unknown id 9", 9],
     ["the unused 65001", 65_001],
     ["the retired preview 65002", 65_002],
+    ["the retired preview 65003", 65_003],
     ["the unknown id 65004", 65_004],
     ["the largest id, 65535", 65_535],
   ] as const) {
@@ -1893,9 +1895,10 @@ describe("through the gateway, unchecked: the program's own check decides, the f
     });
   }
 
-  for (const id of [1, 2, 3, 4, 65_003]) {
+  for (const id of [1, 2, 3, 4, 5]) {
     for (const box of [2, 3, 4] as const) {
       if (id === 4 && box === 4) continue; // refused: the next test
+      if (id === 5 && box !== 2) continue; // refused: the test after it
       it(`proof-mode creation naming scheme ${id} on a ${box * box}x${box * box} board is accepted, with its scheme and no commit deadline`, async () => {
         const creator = await sim.signer();
         const made = await sim.gw.createBounty(
@@ -1913,6 +1916,29 @@ describe("through the gateway, unchecked: the program's own check decides, the f
       });
     }
   }
+
+  it.each([3, 4] as const)(
+    "proof-mode creation naming scheme 5 on a %i-box board is refused with UnsupportedScheme (scheme): the STARK is for 4x4 alone (15.17)",
+    async (box) => {
+      const creator = await sim.signer();
+      const input = createInput(puzzle(box === 3 ? 3 : 4, 4), {
+        mode: "proof",
+        scheme: 5,
+        schedule: { expiresIn: 3_600 },
+      });
+      await expectPrecheck(sim.gw.createBounty(input, { signer: creator }), {
+        error: "UnsupportedScheme",
+        checkId: "scheme",
+      });
+      const bountiesBefore = sim.gw.world.bounties.size;
+      await expectProgramError(sim.gw.createBounty(input, { signer: creator, unchecked: true }), {
+        error: "UnsupportedScheme",
+        checkId: "scheme",
+        instruction: "create_bounty_sol",
+      });
+      expect(sim.gw.world.bounties.size).toBe(bountiesBefore);
+    },
+  );
 
   it("proof-mode creation naming scheme 4 on a 16x16 board is refused with UnsupportedScheme (scheme): it has no key for that size (15.16)", async () => {
     const creator = await sim.signer();
@@ -1956,8 +1982,13 @@ describe("through the gateway, unchecked: the program's own check decides, the f
     expect(proofSchemeValid(4, 3)).toBe(true);
     expect(proofSchemeValid(4, 4)).toBe(false);
     // A size the program has no board for has no key for any scheme; 65002 is no scheme.
-    for (const id of [1, 2, 3, 4, 65_003]) expect(proofSchemeValid(id, 5)).toBe(false);
-    for (const box of [2, 3, 4]) expect(proofSchemeValid(65_002, box)).toBe(false);
+    for (const id of [1, 2, 3, 4, 5]) expect(proofSchemeValid(id, 5)).toBe(false);
+    // Spec 15.17: scheme 5 has parameters for 4x4 alone.
+    expect(proofSchemeValid(5, 2)).toBe(true);
+    expect(proofSchemeValid(5, 3)).toBe(false);
+    expect(proofSchemeValid(5, 4)).toBe(false);
+    for (const id of [65_002, 65_003])
+      for (const box of [2, 3, 4]) expect(proofSchemeValid(id, box)).toBe(false);
   });
 
   it("a proof bounty at the exact edges of its expiry (15.10): 1 hour is accepted, 1 second less is not", async () => {

@@ -5,10 +5,9 @@
  *
  * - The stages are drawn, not computed, with placeholder shares.
  * - The prover's stages follow the stub's stages.
- * - The STARK's upload and each verification step follow their transactions,
+ * - The STARK's upload follows its transactions and its four groups of checks play once the one transaction that checks is sent,
  *   in order, at every moment of the page, set against the gateway's events.
  * - After the run its stages can be stepped through.
- * - A 9x9 board is drawn as a schematic of its own size.
  */
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -59,8 +58,8 @@ vi.mock("../../src/sudoku/engine-client.ts", () => ({
 }));
 
 const ids = starkTrack.stages.map((s) => s.id);
-const CHUNKS = 25;
-const STEPS = 8;
+/** The stub's 47,092 bytes in parts of 967 bytes (spec 15.17). */
+const CHUNKS = 49;
 
 let gw: SimulatedGateway;
 /** Names of what the chain has said so far, finer than the Groth16 tests need. */
@@ -81,7 +80,6 @@ beforeEach(async () => {
     seen.add(e.type);
     if (e.type === "step.started" || e.type === "step.finished") seen.add(`${e.type}:${e.step}`);
     if (e.type === "tx.built") seen.add(`tx.built:${e.label}`);
-    if (e.type === "verify.step") seen.add(`verify.step:${e.index}:${e.stage}`);
     if (e.type === "chunk") seen.add(`chunk:${e.index}:${e.stage}`);
     if (e.type === "operation.finished" && e.kind === "prove-and-submit") finished.push(e.outcome);
   });
@@ -134,7 +132,7 @@ describe("the solver page", () => {
     });
   }
 
-  it("a STARK run from the 'Prove with' menu shows its stages as the run goes: the upload and each verification step follow their transactions, in order, and the stages can be stepped through after it", async () => {
+  it("a STARK run from the 'Prove with' menu shows its stages as the run goes: the upload follows its transactions and the four groups of checks play once the transaction that checks is sent, in order, and the stages can be stepped through after it", async () => {
     const { scheme } = await openStarkBounty();
     expect(document.querySelector("[data-hood-system]")).toBeNull();
     const rec = record(() => seen);
@@ -147,15 +145,18 @@ describe("the solver page", () => {
     expect(finished).toEqual(["succeeded"]);
     expect(Object.keys(railStatuses())).toEqual(ids);
     expectFollowsTheStarkRun(rec.snaps);
-    // The chain really did what the stages followed: every chunk and every step.
+    // The chain really did what the stages followed: every part.
     for (let i = 0; i < CHUNKS; i++) expect(seen.has(`chunk:${i}:confirmed`)).toBe(true);
-    for (let i = 0; i < STEPS; i++) expect(seen.has(`verify.step:${i}:confirmed`)).toBe(true);
+    expect(seen.has("tx.built:submit-proof")).toBe(true);
+    expect(seen.has("tx.built:open-proof-upload")).toBe(true);
 
-    // The view says what a live run is, and that the upload and each step are transactions of their own.
+    // The view says what a live run is, and that the upload is transactions of its own and that one more checks the proof.
     const live = document.querySelector("[data-hood-live-honesty]")?.textContent ?? "";
     expect(live).toMatch(/drawn, not computed/);
     expect(live).toMatch(/placeholder/);
-    expect(document.querySelector("[data-hood-chunked]")).not.toBeNull();
+    expect(document.querySelector("[data-hood-chunked]")?.textContent).toMatch(
+      /Each part of the upload is a transaction of its own.*one more transaction/,
+    );
     expect(document.querySelector("[data-hood-one-transaction]")).toBeNull();
     expect(document.querySelector("[data-hood-waiting]")).toBeNull();
 
@@ -166,31 +167,15 @@ describe("the solver page", () => {
     await act(async () => {
       fireEvent.click(control("Previous stage") as HTMLElement);
     });
-    expect(shownStage()).toBe("final-transaction");
+    expect(shownStage()).toBe("verify-paths");
     // A jump loops the landed stage from its beginning (spec 8, "Proof lab"); it is held there.
-    await jumpAndHold("verify-queries");
-    expect(shownStage()).toBe("verify-queries");
-    expect(railStatuses()["verify-queries"]).toBe("active");
+    await jumpAndHold("verify-folds");
+    expect(shownStage()).toBe("verify-folds");
+    expect(railStatuses()["verify-folds"]).toBe("active");
     expect(railStatuses().verdict).toBe("upcoming");
-    // Held at its beginning the drawing names its first batch; the list names the stage.
-    expect(railButton("verify-queries")?.textContent).toMatch(/Steps 2 to 7/);
-    expect(drawingText()?.desc).toMatch(/Verification step 2 of 8/);
-  }, 150_000);
-
-  it("a 9x9 board is drawn as a schematic of its own size: the run says 81 cells, and shows nothing of the 4x4 sample", async () => {
-    const { scheme } = await openStarkBounty(3);
-    await runIt(scheme);
-    await waitFor(() => expect(railStatuses().verdict).toBe("done"), { timeout: 90_000 });
-    expect(finished).toEqual(["succeeded"]);
-    await waitFor(() => expect(control("Previous stage")).not.toBeNull());
-    await jumpAndHold("trace");
-    expect(drawingText()?.desc).toMatch(/81 rows/);
-    expect(document.querySelector("[data-hood-summary]")?.textContent).toMatch(/81 rows/);
-    expect(document.querySelector("[data-hood-summary]")?.textContent).not.toMatch(/16 rows/);
-    await jumpAndHold("statement");
-    expect(drawingText()?.desc).toMatch(/9 by 9 solution/);
-    expect(document.querySelector("[data-hood-system]")?.textContent).not.toContain(
-      "Toy parameters",
-    );
+    // The list names the group, and the drawing says which of the four it is, inside one transaction.
+    expect(railButton("verify-folds")?.textContent).toMatch(/Folding check/);
+    expect(drawingText()?.desc).toMatch(/group 3 of 4 of the verifier's checks/);
+    expect(drawingText()?.desc).toMatch(/one transaction/i);
   }, 150_000);
 });

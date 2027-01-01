@@ -9,10 +9,9 @@
  * are reported as not simulated (spec 8). On a real network an adapter maps
  * a failure's error back to checks with `checksForError`.
  *
- * Proof mode follows 15.10: `create_bounty_*` with mode 1, `submit_proof_*`
- * and `close_winner_record`. Everything marked `provisional: true` belongs to
- * the simulation's chunked STARK preview (spec 8): the program has no such
- * instructions, so their names, order and errors are the simulation's own.
+ * Proof mode follows 15.10: `create_bounty_*` with mode 1, `submit_proof_*`,
+ * the proof upload's three instructions with `submit_uploaded_proof_*`, and
+ * `close_winner_record`.
  */
 
 import { address } from "@solana/kit";
@@ -51,6 +50,14 @@ export const LAYOUT_VERSION = 1;
 export const BOUNTY_SEED = "bounty";
 /** First PDA seed of a Submission: `["submission", bounty, solver]` (5.1). */
 export const SUBMISSION_SEED = "submission";
+/** Size of a ProofUpload's header in bytes: the proof follows it (15.10). */
+export const PROOF_UPLOAD_HEADER_SIZE = 68;
+/** `discriminator` of a ProofUpload (15.10). */
+export const PROOF_UPLOAD_DISCRIMINATOR = 4;
+/** First PDA seed of a ProofUpload: `["proof", bounty, solver]` (15.10). */
+export const PROOF_UPLOAD_SEED = "proof";
+/** The most one instruction adds to an account, in bytes: the runtime's limit (15.10). */
+export const MAX_ACCOUNT_GROWTH = 10_240;
 /** First PDA seed of a WinnerRecord: `["winner", bounty, solver]` (15.10). */
 export const WINNER_RECORD_SEED = "winner";
 /** Solana's transaction size limit in bytes (5.8). */
@@ -80,7 +87,7 @@ export const ZERO_ADDRESS = SYSTEM_PROGRAM_ID;
 
 // ---------------------------------------------------------------- errors (spec 5.7)
 
-/** The program's own errors, codes 6000 to 6039 (5.7, 15.10). */
+/** The program's own errors, codes 6000 to 6040 (5.7, 15.10). */
 export type ProgramErrorName =
   | "UnsupportedVersion"
   | "UnsupportedMode"
@@ -121,7 +128,8 @@ export type ProgramErrorName =
   | "InvalidProofLength"
   | "InvalidProofPoint"
   | "InvalidProof"
-  | "InvalidVerifyingKey";
+  | "InvalidVerifyingKey"
+  | "UploadOutOfBounds";
 
 /** Standard Solana program errors the program returns where they describe a check exactly (5.7). */
 export type StandardErrorName =
@@ -148,15 +156,11 @@ export type TransactionErrorName =
   | "BlockhashExpired"
   | "TransactionTooLarge";
 
-/** Errors of the simulation's chunked STARK preview, which the program does not have (spec 8). */
-export type ProvisionalErrorName = "ProofBufferMismatch" | "ProofIncomplete";
-
 /** Every error name the app can show. */
-export type ErrorName =
-  ProgramErrorName | StandardErrorName | CpiErrorName | TransactionErrorName | ProvisionalErrorName;
+export type ErrorName = ProgramErrorName | StandardErrorName | CpiErrorName | TransactionErrorName;
 
 /** Where an error comes from. */
-export type ErrorSource = "program" | "standard" | "cpi" | "transaction" | "provisional";
+export type ErrorSource = "program" | "standard" | "cpi" | "transaction";
 
 /** One row of the error table. */
 export interface ErrorInfo {
@@ -178,7 +182,6 @@ export interface ErrorInfo {
     | "proof";
   /** Plain words, for the narrator. */
   readonly message: string;
-  readonly provisional: boolean;
 }
 
 const programErrors: readonly [ProgramErrorName, ErrorInfo["group"], string][] = [
@@ -274,6 +277,11 @@ const programErrors: readonly [ProgramErrorName, ErrorInfo["group"], string][] =
     "proof",
     "A verifying key in this program does not fit its scheme and board size.",
   ],
+  [
+    "UploadOutOfBounds",
+    "proof",
+    "A part of the proof would be written past the end of its upload.",
+  ],
 ];
 
 const otherErrors: readonly ErrorInfo[] = [
@@ -302,7 +310,6 @@ const otherErrors: readonly ErrorInfo[] = [
       source: "standard",
       group: "standard",
       message,
-      provisional: false,
     }),
   ),
   {
@@ -311,7 +318,6 @@ const otherErrors: readonly ErrorInfo[] = [
     source: "cpi",
     group: "cpi",
     message: "The payer holds too few lamports for this transfer or rent deposit.",
-    provisional: false,
   },
   {
     name: "TokenInsufficientFunds",
@@ -319,7 +325,6 @@ const otherErrors: readonly ErrorInfo[] = [
     source: "cpi",
     group: "cpi",
     message: "The token account holds too few tokens for this transfer.",
-    provisional: false,
   },
   {
     name: "InsufficientFundsForFee",
@@ -327,7 +332,6 @@ const otherErrors: readonly ErrorInfo[] = [
     source: "transaction",
     group: "transaction",
     message: "The fee payer cannot pay the transaction fee.",
-    provisional: false,
   },
   {
     name: "InsufficientFundsForRent",
@@ -335,7 +339,6 @@ const otherErrors: readonly ErrorInfo[] = [
     source: "transaction",
     group: "transaction",
     message: "The fee payer would be left with less SOL than an account must hold.",
-    provisional: false,
   },
   {
     name: "BlockhashExpired",
@@ -343,7 +346,6 @@ const otherErrors: readonly ErrorInfo[] = [
     source: "transaction",
     group: "transaction",
     message: "The transaction did not land before its blockhash expired.",
-    provisional: false,
   },
   {
     name: "TransactionTooLarge",
@@ -351,26 +353,7 @@ const otherErrors: readonly ErrorInfo[] = [
     source: "transaction",
     group: "transaction",
     message: "The transaction is larger than 1,232 bytes.",
-    provisional: false,
   },
-  ...(
-    [
-      [
-        "ProofBufferMismatch",
-        "The proof buffer does not belong to this signer and bounty, or the chunk does not fit.",
-      ],
-      ["ProofIncomplete", "The uploaded proof is not complete, or not fully verified."],
-    ] as const
-  ).map(
-    ([name, message]): ErrorInfo => ({
-      name,
-      code: null,
-      source: "provisional",
-      group: "proof",
-      message,
-      provisional: true,
-    }),
-  ),
 ];
 
 /** Every error the app knows, program errors first in code order (5.7). */
@@ -382,7 +365,6 @@ export const ERRORS: readonly ErrorInfo[] = [
       source: "program",
       group,
       message,
-      provisional: false,
     }),
   ),
   ...otherErrors,
@@ -397,7 +379,7 @@ export function errorInfo(name: ErrorName): ErrorInfo {
   return info;
 }
 
-/** The program error with this custom code (6000 to 6039), or null. */
+/** The program error with this custom code (6000 to 6040), or null. */
 export function programErrorByCode(code: number): ErrorInfo | null {
   return ERRORS.find((e) => e.source === "program" && e.code === code) ?? null;
 }
@@ -425,7 +407,7 @@ export function decodeInstructionError(
 
 // ---------------------------------------------------------------- instruction catalogue (spec 5.3)
 
-/** The program's instructions (5.3, 15.10), and the simulation's STARK preview's (provisional). */
+/** The program's instructions (5.3, 15.10). */
 export type InstructionName =
   | "create_bounty_sol"
   | "create_bounty_token"
@@ -438,11 +420,11 @@ export type InstructionName =
   | "close_submission"
   | "submit_proof_sol"
   | "submit_proof_token"
-  | "open_proof_buffer"
-  | "write_proof_chunk"
-  | "verify_proof_step"
-  | "submit_buffered_proof_sol"
-  | "submit_buffered_proof_token"
+  | "resize_proof_upload"
+  | "write_proof_upload"
+  | "close_proof_upload"
+  | "submit_uploaded_proof_sol"
+  | "submit_uploaded_proof_token"
   | "close_winner_record";
 
 /** Instructions of other programs that the app's transactions carry (Compute Budget, System, ATA, token). */
@@ -476,7 +458,6 @@ export interface CheckSpec {
   readonly otherErrors: readonly ErrorName[];
   /** When the check runs at all, if not always. */
   readonly when: string | null;
-  readonly provisional: boolean;
 }
 
 /** One account of an instruction (5.3: **s** signer, **w** writable). */
@@ -484,7 +465,7 @@ export interface AccountSpec {
   readonly name: string;
   readonly signer: boolean;
   readonly writable: boolean;
-  /** May be absent: the bounty and vault at creation, the submission at commit, the bounty in `close_submission` (5.3). */
+  /** May be absent: the accounts that 5.3 lists under "Accounts that may be absent". */
   readonly mayBeAbsent: boolean;
 }
 
@@ -498,21 +479,19 @@ export interface ArgSpec {
 export interface InstructionSpec {
   readonly name: InstructionName;
   readonly label: string;
-  /** First byte of the instruction data (5.3); null for provisional ones. */
-  readonly discriminator: number | null;
+  /** First byte of the instruction data (5.3). */
+  readonly discriminator: number;
   readonly specRef: string;
   readonly args: readonly ArgSpec[];
   readonly accounts: readonly AccountSpec[];
   readonly checks: readonly CheckSpec[];
   /** What it does once every check has passed, in order. */
   readonly effects: readonly string[];
-  readonly provisional: boolean;
 }
 
 interface CheckOptions {
   readonly otherErrors?: readonly ErrorName[];
   readonly when?: string;
-  readonly provisional?: boolean;
 }
 
 function check(
@@ -532,7 +511,6 @@ function check(
     error,
     otherErrors: options.otherErrors ?? [],
     when: options.when ?? null,
-    provisional: options.provisional ?? false,
   };
 }
 
@@ -708,7 +686,6 @@ const createSol: InstructionSpec = {
     "Write the state, with created_slot set to this slot",
     "Move prize × winners lamports from the creator into the bounty",
   ],
-  provisional: false,
 };
 
 const createToken: InstructionSpec = {
@@ -831,7 +808,6 @@ const createToken: InstructionSpec = {
     "Create the vault with the idempotent create; the creator pays its rent",
     "TransferChecked prize × winners from the creator's token account into the vault",
   ],
-  provisional: false,
 };
 
 const commitSpec: InstructionSpec = {
@@ -910,7 +886,6 @@ const commitSpec: InstructionSpec = {
     "Store the commitment, state Committed, seq = commit_count, and the bounty's created_slot",
     "Increment commit_count",
   ],
-  provisional: false,
 };
 
 const revealSpec: InstructionSpec = {
@@ -1000,7 +975,6 @@ const revealSpec: InstructionSpec = {
     "Set the submission to Verified",
     "Insert its number into the sorted winners list; drop the highest past N",
   ],
-  provisional: false,
 };
 
 const claimShared = (asset: "sol" | "token"): CheckSpec[] => [
@@ -1089,7 +1063,6 @@ const claimSol: InstructionSpec = {
     "Increment claimed",
     "Close the submission; its rent returns to the solver",
   ],
-  provisional: false,
 };
 
 const claimToken: InstructionSpec = {
@@ -1187,7 +1160,6 @@ const claimToken: InstructionSpec = {
     "Increment claimed",
     "Close the submission; its rent returns to the solver",
   ],
-  provisional: false,
 };
 
 const closeShared: readonly CheckSpec[] = [bountyExists("5.3"), bountyLayout("5.3")];
@@ -1226,7 +1198,6 @@ const closeSol: InstructionSpec = {
     "Refund (once): pay (N − winners) × prize back to the creator and set refunded",
     "If every winner is paid: close the bounty, returning all its lamports to the creator",
   ],
-  provisional: false,
 };
 
 const closeToken: InstructionSpec = {
@@ -1300,7 +1271,6 @@ const closeToken: InstructionSpec = {
     "Refund (once): TransferChecked (N − winners) × prize to the creator and set refunded",
     "If every winner is paid: send what is left in the vault to the creator, close the vault, close the bounty",
   ],
-  provisional: false,
 };
 
 const closeSubmission: InstructionSpec = {
@@ -1339,15 +1309,12 @@ const closeSubmission: InstructionSpec = {
     ),
   ],
   effects: ["Close the submission; its rent returns to the solver"],
-  provisional: false,
 };
 
 // ---------------------------------------------------------------- proof mode (spec 15.10)
 
 const proofRef = "15.10 submit_proof_*";
-/** The chunked STARK preview's instructions are the simulation's own (spec 8). */
-const P = { provisional: true } as const;
-const previewRef = "8, 15.7 (simulation only)";
+const uploadRef = "15.10 The proof upload";
 
 const proofHeader = (asset: "sol" | "token"): CheckSpec[] => [
   check("signer", "account", "The solver signed", "MissingRequiredSignature", proofRef),
@@ -1389,64 +1356,67 @@ const proofHeader = (asset: "sol" | "token"): CheckSpec[] => [
   ),
 ];
 
-/** Checks of 15.10 from the mode to the winner record. `again` for the preview's final transaction. */
-const proofAdmission = (again = false, options: CheckOptions = {}): CheckSpec[] => {
-  const re = (text: string) => (again ? `Again: ${text[0]?.toLowerCase()}${text.slice(1)}` : text);
-  return [
-    check(
-      "mode",
-      "state",
-      re("The bounty is in proof mode (mode 1)"),
-      "UnsupportedMode",
-      proofRef,
-      options,
-    ),
-    check(
-      "open",
-      "time",
-      re("Now is before the expiry, and no refund has run"),
-      "BountyExpired",
-      proofRef,
-      options,
-    ),
-    check("free-slot", "state", re("A winner slot is free"), "BountyFull", proofRef, options),
-    check(
-      "scheme",
-      "state",
-      re("This program has a key for the bounty's scheme and board size"),
-      "UnsupportedScheme",
-      proofRef,
-      options,
-    ),
-    check(
-      "record-address",
-      "account",
-      re("The winner record is the PDA of (bounty, signer)"),
-      "InvalidSeeds",
-      "15.10 Winner record",
-      options,
-    ),
-    check(
-      "one-per-wallet",
-      "state",
-      re("This wallet has no winner record of this bounty instance"),
-      "AlreadyWon",
-      "15.2, 15.10",
-      { ...options, otherErrors: ["AccountAlreadyInitialized"] },
-    ),
-  ];
-};
+/** Checks of 15.10 from the mode to the winner record. */
+const proofAdmission: readonly CheckSpec[] = [
+  check("mode", "state", "The bounty is in proof mode (mode 1)", "UnsupportedMode", proofRef),
+  check(
+    "open",
+    "time",
+    "Now is before the expiry, and no refund has run",
+    "BountyExpired",
+    proofRef,
+  ),
+  check("free-slot", "state", "A winner slot is free", "BountyFull", proofRef),
+  check(
+    "scheme",
+    "state",
+    "This program has a key for the bounty's scheme and board size",
+    "UnsupportedScheme",
+    proofRef,
+  ),
+  check(
+    "record-address",
+    "account",
+    "The winner record is the PDA of (bounty, signer)",
+    "InvalidSeeds",
+    "15.10 Winner record",
+  ),
+  check(
+    "one-per-wallet",
+    "state",
+    "This wallet has no winner record of this bounty instance",
+    "AlreadyWon",
+    "15.2, 15.10",
+    { otherErrors: ["AccountAlreadyInitialized"] },
+  ),
+];
 
-const tokenDestinationChecks = (options: CheckOptions = {}): CheckSpec[] => [
-  check("mint", "account", "The mint is the bounty's mint", "MintMismatch", proofRef, options),
-  check("vault", "account", "The vault is the bounty's vault", "VaultMismatch", proofRef, options),
+const uploadExists = check(
+  "upload-exists",
+  "state",
+  "The proof upload exists",
+  "InvalidAccountOwner",
+  uploadRef,
+);
+const uploadAccount = check(
+  "upload-account",
+  "account",
+  "The upload has the right type, version and size, and belongs to the signer and its bounty",
+  "InvalidAccountData",
+  uploadRef,
+  { otherErrors: ["UnsupportedVersion", "InvalidAccountSize", "InvalidSeeds"] },
+);
+
+const tokenDestinationChecks: readonly CheckSpec[] = [
+  check("mint", "account", "The mint is the bounty's mint", "MintMismatch", proofRef),
+  check("vault", "account", "The vault is the bounty's vault", "VaultMismatch", proofRef),
   check(
     "mint-account",
     "account",
     "The mint is an initialized mint of the token program",
     "InvalidAccountOwner",
     "5.6",
-    { ...options, otherErrors: MINT_ERRORS },
+    { otherErrors: MINT_ERRORS },
   ),
   check(
     "destination-not-vault",
@@ -1454,7 +1424,6 @@ const tokenDestinationChecks = (options: CheckOptions = {}): CheckSpec[] => [
     "The destination is not the vault",
     "DuplicateAccounts",
     proofRef,
-    options,
   ),
   check(
     "destination-account",
@@ -1462,7 +1431,7 @@ const tokenDestinationChecks = (options: CheckOptions = {}): CheckSpec[] => [
     "The destination is a token account of the token program",
     "InvalidAccountOwner",
     "5.6",
-    { ...options, otherErrors: MINT_ERRORS },
+    { otherErrors: MINT_ERRORS },
   ),
   check(
     "destination-owner",
@@ -1470,18 +1439,16 @@ const tokenDestinationChecks = (options: CheckOptions = {}): CheckSpec[] => [
     "The destination's authority is the solver",
     "DestinationNotOwned",
     proofRef,
-    options,
   ),
 ];
 
-const proofPayChecks = (asset: "sol" | "token", options: CheckOptions = {}): CheckSpec[] => [
+const proofPayChecks = (asset: "sol" | "token"): CheckSpec[] => [
   check(
     "record-rent",
     "funds",
     "The solver can pay the winner record's rent deposit",
     "SystemInsufficientLamports",
     "15.10 Winner record",
-    options,
   ),
   asset === "sol"
     ? check(
@@ -1490,202 +1457,181 @@ const proofPayChecks = (asset: "sol" | "token", options: CheckOptions = {}): Che
         "The bounty holds the prize above its rent deposit",
         "InsufficientFunds",
         "4, 5.6",
-        options,
       )
-    : check("pay", "funds", "The vault holds the prize", "TokenInsufficientFunds", "5.6", options),
+    : check("pay", "funds", "The vault holds the prize", "TokenInsufficientFunds", "5.6"),
 ];
 
-const submitProof = (asset: "sol" | "token"): InstructionSpec => ({
-  name: asset === "sol" ? "submit_proof_sol" : "submit_proof_token",
-  label: asset === "sol" ? "Submit proof (SOL)" : "Submit proof (token)",
-  discriminator: asset === "sol" ? 9 : 10,
-  specRef: proofRef,
-  args: [{ name: "proof", type: "bytes" }],
-  accounts: [
-    acct("solver", "sw"),
-    acct("bounty", "w"),
-    acct("winner record", "w", true),
-    ...(asset === "token"
-      ? [
-          acct("mint", ""),
-          acct("vault", "w"),
-          acct("solver token account", "w"),
-          acct("token program", ""),
-        ]
-      : []),
-    acct("system program", ""),
-  ],
-  checks: [
-    ...proofHeader(asset),
-    ...proofAdmission(),
-    check(
-      "public-inputs",
-      "state",
-      "The program builds the public inputs from the signer's address and the givens",
-      null,
-      "15.3",
-    ),
-    ...(asset === "token" ? tokenDestinationChecks() : []),
-    check(
-      "verify",
-      "state",
-      "The scheme's verifier accepts the proof under its key for this board size",
-      "InvalidProof",
-      "15.10, 15.11",
-      { otherErrors: ["InvalidProofLength", "InvalidProofPoint", "InvalidVerifyingKey"] },
-    ),
-    ...proofPayChecks(asset),
-  ],
-  effects: [
-    "Create the winner record, or overwrite one of an earlier instance; the solver pays its rent",
-    "Increment winners_len, then pay one prize through the settlement routine, which increments claimed",
-  ],
-  provisional: false,
-});
-
-const openProofBuffer: InstructionSpec = {
-  name: "open_proof_buffer",
-  label: "Open proof buffer (preview)",
-  discriminator: null,
-  specRef: previewRef,
-  args: [{ name: "proof_len", type: "u32" }],
-  accounts: [
-    acct("solver", "sw"),
-    acct("bounty", ""),
-    acct("proof buffer", "w", true),
-    acct("system program", ""),
-  ],
-  checks: [
-    check("signer", "account", "The solver signed", "MissingRequiredSignature", previewRef, P),
-    bountyExists(previewRef),
-    bountyLayout(previewRef),
-    ...proofAdmission(false, P),
-    check(
-      "buffer-address",
-      "account",
-      "The buffer address is the PDA of (bounty, signer)",
-      "InvalidSeeds",
-      previewRef,
-      P,
-    ),
-    check(
-      "buffer-rent",
-      "funds",
-      "The solver can pay the buffer's rent deposit",
-      "SystemInsufficientLamports",
-      previewRef,
-      P,
-    ),
-  ],
-  effects: [
-    "Create a buffer bound to the signer and this bounty instance; the solver pays its rent",
-  ],
-  provisional: true,
+/** The two families of `submit_*`: the proof comes as the argument, or from the upload (15.10). */
+const submitProof = (asset: "sol" | "token", from: "argument" | "upload"): InstructionSpec => {
+  const uploaded = from === "upload";
+  return {
+    name: uploaded
+      ? asset === "sol"
+        ? "submit_uploaded_proof_sol"
+        : "submit_uploaded_proof_token"
+      : asset === "sol"
+        ? "submit_proof_sol"
+        : "submit_proof_token",
+    label: `Submit ${uploaded ? "uploaded " : ""}proof (${asset === "sol" ? "SOL" : "token"})`,
+    discriminator: (uploaded ? 15 : 9) + (asset === "sol" ? 0 : 1),
+    specRef: uploaded ? "15.10 submit_uploaded_proof_*" : proofRef,
+    args: uploaded ? [] : [{ name: "proof", type: "bytes" }],
+    accounts: [
+      acct("solver", "sw"),
+      acct("bounty", "w"),
+      acct("winner record", "w", true),
+      ...(uploaded ? [acct("proof upload", "")] : []),
+      ...(asset === "token"
+        ? [
+            acct("mint", ""),
+            acct("vault", "w"),
+            acct("solver token account", "w"),
+            acct("token program", ""),
+          ]
+        : []),
+      acct("system program", ""),
+    ],
+    checks: [
+      ...proofHeader(asset),
+      ...proofAdmission,
+      check(
+        "public-inputs",
+        "state",
+        "The program builds the public inputs from the signer's address and the givens",
+        null,
+        "15.3",
+      ),
+      ...(asset === "token" ? tokenDestinationChecks : []),
+      ...(uploaded ? [uploadExists, uploadAccount] : []),
+      check(
+        "verify",
+        "state",
+        "The scheme's verifier accepts the proof under its key for this board size",
+        "InvalidProof",
+        "15.10, 15.11",
+        { otherErrors: ["InvalidProofLength", "InvalidProofPoint", "InvalidVerifyingKey"] },
+      ),
+      ...proofPayChecks(asset),
+    ],
+    effects: [
+      "Create the winner record, or overwrite one of an earlier instance; the solver pays its rent",
+      "Increment winners_len, then pay one prize through the settlement routine, which increments claimed",
+    ],
+  };
 };
 
-const bufferChecks: readonly CheckSpec[] = [
-  check("buffer-exists", "state", "The proof buffer exists", "InvalidAccountOwner", previewRef, P),
-  check(
-    "buffer-owner",
-    "account",
-    "The buffer belongs to the signer and this bounty",
-    "ProofBufferMismatch",
-    previewRef,
-    P,
-  ),
-];
+const uploadSigned = check(
+  "signer",
+  "account",
+  "The solver signed",
+  "MissingRequiredSignature",
+  uploadRef,
+);
 
-const writeProofChunk: InstructionSpec = {
-  name: "write_proof_chunk",
-  label: "Write proof chunk (preview)",
-  discriminator: null,
-  specRef: previewRef,
+const resizeProofUpload: InstructionSpec = {
+  name: "resize_proof_upload",
+  label: "Open or grow proof upload",
+  discriminator: 12,
+  specRef: "15.10 resize_proof_upload",
+  args: [{ name: "length", type: "u32" }],
+  accounts: [
+    acct("solver", "sw"),
+    acct("bounty", "", true),
+    acct("proof upload", "w", true),
+    acct("system program", ""),
+  ],
+  checks: [
+    uploadSigned,
+    check(
+      "writable",
+      "account",
+      "Solver and proof upload are writable",
+      "AccountNotWritable",
+      uploadRef,
+    ),
+    check(
+      "system-program",
+      "account",
+      "The System Program id is correct",
+      "IncorrectProgramId",
+      uploadRef,
+    ),
+    check(
+      "upload-address",
+      "account",
+      "The upload's address is the PDA of (bounty, signer)",
+      "InvalidSeeds",
+      uploadRef,
+    ),
+    check(
+      "upload-account",
+      "account",
+      "What is at that address is an upload, or nothing",
+      "InvalidAccountData",
+      uploadRef,
+      { otherErrors: ["AccountAlreadyInitialized", "UnsupportedVersion", "InvalidAccountSize"] },
+    ),
+    check(
+      "upload-rent",
+      "funds",
+      "The solver can pay the rent deposit for the new size",
+      "SystemInsufficientLamports",
+      uploadRef,
+    ),
+  ],
+  effects: [
+    "Create the upload if there is none, bound to the bounty's address and the signer",
+    "Grow it towards the proof's size by at most 10,240 bytes, or cut it at once; the solver pays the rent deposit",
+  ],
+};
+
+const writeProofUpload: InstructionSpec = {
+  name: "write_proof_upload",
+  label: "Write part of the proof",
+  discriminator: 13,
+  specRef: "15.10 write_proof_upload",
   args: [
     { name: "offset", type: "u32" },
-    { name: "bytes", type: "bytes" },
+    { name: "chunk", type: "bytes" },
   ],
-  accounts: [acct("solver", "s"), acct("proof buffer", "w")],
+  accounts: [acct("solver", "s"), acct("proof upload", "w")],
   checks: [
-    check("signer", "account", "The solver signed", "MissingRequiredSignature", previewRef, P),
-    ...bufferChecks,
+    uploadSigned,
+    check("writable", "account", "The proof upload is writable", "AccountNotWritable", uploadRef),
+    uploadExists,
+    uploadAccount,
     check(
       "chunk-range",
       "argument",
-      "The chunk lies inside the buffer",
-      "ProofBufferMismatch",
-      previewRef,
-      P,
-    ),
-    check(
-      "not-verifying",
-      "state",
-      "Verification has not started",
-      "ProofBufferMismatch",
-      previewRef,
-      P,
+      "The part lies inside the proof",
+      "UploadOutOfBounds",
+      uploadRef,
     ),
   ],
-  effects: ["Write the bytes at the offset"],
-  provisional: true,
+  effects: ["Copy the bytes to the offset"],
 };
 
-const verifyProofStep: InstructionSpec = {
-  name: "verify_proof_step",
-  label: "Verify proof step (preview)",
-  discriminator: null,
-  specRef: previewRef,
-  args: [{ name: "step", type: "u8" }],
-  accounts: [acct("solver", "s"), acct("bounty", ""), acct("proof buffer", "w")],
-  checks: [
-    check("signer", "account", "The solver signed", "MissingRequiredSignature", previewRef, P),
-    ...bufferChecks,
-    check("complete", "state", "Every chunk has been written", "ProofIncomplete", previewRef, P),
-    check("step-order", "state", "Steps run in order", "ProofIncomplete", previewRef, P),
-    check("verify-step", "state", "This verification step accepts", "InvalidProof", previewRef, P),
-  ],
-  effects: ["Record the step as passed"],
-  provisional: true,
-};
-
-const submitBufferedProof = (asset: "sol" | "token"): InstructionSpec => ({
-  name: asset === "sol" ? "submit_buffered_proof_sol" : "submit_buffered_proof_token",
-  label:
-    asset === "sol"
-      ? "Finish proof and pay (SOL, preview)"
-      : "Finish proof and pay (token, preview)",
-  discriminator: null,
-  specRef: `${previewRef}: the checks of 15.10 again in the final transaction`,
+const closeProofUpload: InstructionSpec = {
+  name: "close_proof_upload",
+  label: "Close proof upload",
+  discriminator: 14,
+  specRef: "15.10 close_proof_upload",
   args: [],
-  accounts: [
-    acct("solver", "sw"),
-    acct("bounty", "w"),
-    acct("winner record", "w", true),
-    acct("proof buffer", "w"),
-    ...(asset === "token"
-      ? [
-          acct("mint", ""),
-          acct("vault", "w"),
-          acct("solver token account", "w"),
-          acct("token program", ""),
-        ]
-      : []),
-    acct("system program", ""),
-  ],
+  accounts: [acct("solver", "sw"), acct("proof upload", "w")],
   checks: [
-    ...proofHeader(asset).map((c) => ({ ...c, provisional: true })),
-    ...proofAdmission(true, P),
-    ...bufferChecks,
-    check("verified", "state", "Every verification step passed", "ProofIncomplete", previewRef, P),
-    ...(asset === "token" ? tokenDestinationChecks(P) : []),
-    ...proofPayChecks(asset, P),
+    uploadSigned,
+    check(
+      "writable",
+      "account",
+      "Solver and proof upload are writable",
+      "AccountNotWritable",
+      uploadRef,
+    ),
+    uploadExists,
+    uploadAccount,
   ],
-  effects: [
-    "Create the winner record; the solver pays its rent",
-    "Pay one prize through the settlement routine",
-    "Close the buffer; its rent returns to the solver",
-  ],
-  provisional: true,
-});
+  effects: ["Close the upload; its rent returns to the solver"],
+};
 
 const closeWinnerRecord: InstructionSpec = {
   name: "close_winner_record",
@@ -1735,7 +1681,6 @@ const closeWinnerRecord: InstructionSpec = {
     ),
   ],
   effects: ["Close the record; its rent returns to the solver"],
-  provisional: false,
 };
 
 /** Every instruction, by name. */
@@ -1749,13 +1694,13 @@ export const INSTRUCTIONS: Readonly<Record<InstructionName, InstructionSpec>> = 
   close_bounty_sol: closeSol,
   close_bounty_token: closeToken,
   close_submission: closeSubmission,
-  submit_proof_sol: submitProof("sol"),
-  submit_proof_token: submitProof("token"),
-  open_proof_buffer: openProofBuffer,
-  write_proof_chunk: writeProofChunk,
-  verify_proof_step: verifyProofStep,
-  submit_buffered_proof_sol: submitBufferedProof("sol"),
-  submit_buffered_proof_token: submitBufferedProof("token"),
+  submit_proof_sol: submitProof("sol", "argument"),
+  submit_proof_token: submitProof("token", "argument"),
+  resize_proof_upload: resizeProofUpload,
+  write_proof_upload: writeProofUpload,
+  close_proof_upload: closeProofUpload,
+  submit_uploaded_proof_sol: submitProof("sol", "upload"),
+  submit_uploaded_proof_token: submitProof("token", "upload"),
   close_winner_record: closeWinnerRecord,
 };
 
@@ -1812,12 +1757,11 @@ export function instructionDataSize(name: InstructionName, variable = 0): number
     case "submit_proof_sol":
     case "submit_proof_token":
       return 1 + 4 + variable;
-    case "open_proof_buffer":
+    case "resize_proof_upload":
       return 1 + 4;
-    case "write_proof_chunk":
+    case "write_proof_upload":
+      // offset 4, chunk u32 + its bytes.
       return 1 + 4 + 4 + variable;
-    case "verify_proof_step":
-      return 1 + 1;
     default:
       return 1;
   }
@@ -1826,8 +1770,10 @@ export function instructionDataSize(name: InstructionName, variable = 0): number
 /**
  * Compute units measured per instruction and box side (docs/compute.md,
  * Mollusk; phase 1 on 2026-12-21, proof mode on 2026-12-31 on the devnet
- * build with the first scheme's proofs). The simulation reports these as
- * consumed. A token row is the SPL Token figure.
+ * build with the first scheme's proofs, the upload on 2027-01-01). The
+ * simulation reports these as consumed. A token row is the SPL Token figure.
+ * `submit_uploaded_proof_*` has no row: its only figures are those of the
+ * STARK scheme, in `schemes.ts`.
  */
 export const MEASURED_COMPUTE_UNITS: Readonly<
   Partial<Record<InstructionName, Readonly<Record<2 | 3 | 4, number>>>>
@@ -1843,5 +1789,9 @@ export const MEASURED_COMPUTE_UNITS: Readonly<
   close_submission: { 2: 416, 3: 416, 4: 416 },
   submit_proof_sol: { 2: 90_191, 3: 100_437, 4: 131_050 },
   submit_proof_token: { 2: 91_766, 3: 102_012, 4: 132_625 },
+  // An upload's rows do not depend on the board; a resize is the one that creates the upload.
+  resize_proof_upload: { 2: 1_911, 3: 1_911, 4: 1_911 },
+  write_proof_upload: { 2: 373, 3: 373, 4: 373 },
+  close_proof_upload: { 2: 374, 3: 374, 4: 374 },
   close_winner_record: { 2: 431, 3: 431, 4: 431 },
 };

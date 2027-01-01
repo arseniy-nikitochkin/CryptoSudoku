@@ -29,6 +29,7 @@ import type {
   ChainClock,
   ModeName,
   NetworkName,
+  ProofUploadAccount,
   Signer,
   SolutionStorageKind,
   SolverStatus,
@@ -200,8 +201,8 @@ export interface CloseBountyResult extends ActionResult {
 }
 
 export interface CloseSubmissionResult extends ActionResult {
-  /** Which account was closed: the Submission, or the winner record (15.10). */
-  readonly closed: "submission" | "winner-record";
+  /** Which account was closed: a proof upload first, else the Submission, else the winner record (7.5, 15.10). */
+  readonly closed: "proof-upload" | "submission" | "winner-record";
   readonly rentReturned: bigint;
 }
 
@@ -213,7 +214,7 @@ export interface ProveAndSubmitResult extends ActionResult {
   readonly provingMs: number;
   /** The prize paid, in base units. */
   readonly prize: bigint;
-  /** Transactions sent: one inline, many for the simulation's chunked STARK preview. */
+  /** Transactions that landed: one inline, about 50 for a proof that is uploaded (7.5). */
   readonly transactions: number;
   /** Compute units the paying transaction used, once it was read; null when not known. */
   readonly computeUnits: number | null;
@@ -373,6 +374,11 @@ export interface ChainGateway {
    * not know (7.2).
    */
   listSolverStatuses(solver: Address): Promise<readonly SolverStatus[]>;
+  /**
+   * The solver's proof uploads that are still open, left by runs that ended
+   * early (7.5). `closeSubmission` closes one and returns its deposit.
+   */
+  listProofUploads(solver: Address): Promise<readonly ProofUploadAccount[]>;
 
   /** Validates, derives addresses and sends `create_bounty_*` (5.3). */
   createBounty(input: CreateBountyInput, options: CreateBountyOptions): Promise<CreateBountyResult>;
@@ -429,7 +435,7 @@ export interface ChainGateway {
     input: { readonly bounty: Address },
     options: ActionOptions,
   ): Promise<CloseBountyResult>;
-  /** Recovers the rent of a submission that will never be paid, or of a proof-mode winner record (5.3, 15.2). */
+  /** Recovers the rent of a proof upload, of a submission that will never be paid, or of a winner record (7.5). */
   closeSubmission(
     input: { readonly bounty: Address },
     options: ActionOptions,

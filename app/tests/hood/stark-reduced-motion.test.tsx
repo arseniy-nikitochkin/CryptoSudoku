@@ -39,9 +39,9 @@ const ids = [
   "proof",
   "upload",
   "verify-transcript",
-  "verify-queries",
-  "verify-final",
-  "final-transaction",
+  "verify-grinding",
+  "verify-folds",
+  "verify-paths",
   "verdict",
 ];
 let animate: ReturnType<typeof vi.fn>;

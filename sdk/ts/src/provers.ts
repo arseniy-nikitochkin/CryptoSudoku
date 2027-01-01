@@ -20,7 +20,15 @@ export interface ProofScheme {
    * kept its secrets and forge proofs, so a bounty that accepts the scheme is not safe for real funds.
    */
   readonly onePartySetup: boolean;
+  /**
+   * True when a proof is too large for one transaction (spec 7.5 "Proofs that are uploaded"):
+   * `solve` then writes it to an upload account first, in about 50 transactions.
+   */
+  readonly uploaded: boolean;
 }
+
+/** The scheme id of the STARK (spec 15.17). */
+export const STARK_SCHEME = 5;
 
 /** The schemes this SDK knows. Whether the deployed program accepts one is the program's answer. */
 export const PROOF_SCHEMES: readonly ProofScheme[] = [
@@ -29,24 +37,35 @@ export const PROOF_SCHEMES: readonly ProofScheme[] = [
     name: "Groth16 over BLS12-381, arkworks",
     boxSides: [2, 3, 4],
     onePartySetup: true,
+    uploaded: false,
   },
   {
     id: 2,
     name: "Groth16 over BLS12-381, gnark",
     boxSides: [2, 3, 4],
     onePartySetup: true,
+    uploaded: false,
   },
   {
     id: 3,
     name: "Groth16 over BLS12-381, Circom",
     boxSides: [2, 3, 4],
     onePartySetup: true,
+    uploaded: false,
   },
   {
     id: 4,
     name: "PLONK over BLS12-381, gnark",
     boxSides: [2, 3],
     onePartySetup: false,
+    uploaded: false,
+  },
+  {
+    id: STARK_SCHEME,
+    name: "STARK with hashes only, Plonky3",
+    boxSides: [2],
+    onePartySetup: false,
+    uploaded: true,
   },
 ];
 

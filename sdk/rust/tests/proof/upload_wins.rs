@@ -239,16 +239,28 @@ fn a_separate_fee_payer_pays_the_fees_and_the_new_token_account_and_each_write_i
             parts_of(won.proof_len, CHUNK_PAYER),
             "a separate payer adds a signature and an address: 871 bytes a part, {asset:?}"
         );
-        // The chunk is the whole 871 bytes that fit, and the last part holds the rest.
-        let sizes: Vec<usize> = writes
+        // The writes of a round go out on threads of their own, so the order in which the chain
+        // sees them is not fixed: by the offset each names, they are the parts of the proof
+        // without a gap or an overlap, each the whole 871 bytes that fit and the last the rest.
+        let mut parts: Vec<(usize, usize)> = writes
             .iter()
-            .map(|(tx, _, _)| crate::upload_landing::chunk_of(tx).len())
+            .map(|(tx, _, _)| {
+                (
+                    write_offset(tx).expect("a write"),
+                    crate::upload_landing::chunk_of(tx).len(),
+                )
+            })
             .collect();
-        assert!(
-            sizes[..sizes.len() - 1].iter().all(|n| *n == CHUNK_PAYER),
-            "{sizes:?}"
-        );
-        assert_eq!(sizes.iter().sum::<usize>(), won.proof_len);
+        parts.sort_unstable();
+        let mut next = 0;
+        for (i, (offset, len)) in parts.iter().enumerate() {
+            assert_eq!(*offset, next, "a gap or an overlap at part {i}: {parts:?}");
+            if i + 1 < parts.len() {
+                assert_eq!(*len, CHUNK_PAYER, "part {i}: {parts:?}");
+            }
+            next += len;
+        }
+        assert_eq!(next, won.proof_len, "{parts:?}");
         for (_, info, _) in &writes {
             assert_eq!(info.signatures, 2, "the wallet and the payer sign");
             assert_eq!(info.fee_payer, payer.address);

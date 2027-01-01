@@ -501,7 +501,8 @@ account creation.
 | submit_uploaded_proof_token, Token-2022 with all extensions | 96,575 | 514,886 |
 
 The scheme 5 rows are of one proof. The bench makes a new one each time, and the cost depends on it: four
-runs gave 508,802 to 520,183 for SOL, and up to 526,267 for Token-2022 with all extensions. So two
+runs gave 508,802 to 520,183 for SOL, and up to 526,267 for Token-2022 with all extensions. On devnet
+`submit_uploaded_proof_sol` took 515,370 and 518,502 for two proofs (`docs/devnet.md`). So two
 runs cannot be compared to see what a change of the program costs for this scheme, and a compute limit
 needs that margin.
 

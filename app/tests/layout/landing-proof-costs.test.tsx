@@ -53,11 +53,15 @@ describe("the front page's costs of the proof systems", () => {
     expect(high).toBeGreaterThan(405);
   });
 
-  it("STARK's is an estimate, and the note says which are measured", async () => {
+  it("STARK's is the range that docs/compute.md measured for the transaction that checks, said to come after an upload, and the note says which are measured", async () => {
     const rows = await costs();
-    expect(rows[2]).toMatch(/transactions/);
+    // docs/compute.md: 508,802 (SOL, 4x4) in one run, 515,920 and 520,183 in others; the token rows
+    // move by the same amount.
+    expect(rows[2]).toContain("509k");
+    expect(rows[2]).toContain("520k");
+    expect(rows[2]).toMatch(/CU/);
+    expect(rows[2]).toMatch(/after an upload/);
     await waitFor(() => expect(document.body.textContent).toMatch(/Groth16's and PLONK's costs/));
-    expect(document.body.textContent).toMatch(/STARK's is an estimate/);
     expect(document.body.textContent).not.toMatch(/PLONK is planned/);
   });
 });

@@ -2,21 +2,17 @@
  * The STARK track (spec 8, "Under the hood"): the statement; in the browser,
  * the execution trace, its low-degree extension and Merkle commitment, the
  * quotient, the out-of-domain evaluations, DEEP and FRI, grinding and the
- * query openings; the proof's parts; the chunked upload; on-chain, the
- * verification steps and the final transaction; the verdict.
+ * query openings; the proof's parts; the upload; on-chain, the four groups of
+ * the verifier's checks, all in the one transaction that also pays; the
+ * verdict.
  *
  * The lab computes a toy STARK of the 4x4 sample (`prepareStark`). A live run
- * draws its own board, of any size, and follows its transactions: the stub
- * computes nothing, so its drawings show no computed value. That is why
- * `boxSides` lists every size: no live board is redrawn on the lab's sample.
- *
- * The 8 verification steps are three stages, so the rail stays readable:
- * step 1, the query batches of steps 2 to 7, and step 8. Each step keeps its
- * own drawing; the batches' stage plays them in turn, then shows them side by
- * side.
+ * draws its own board, of any size, and follows its transactions; its drawings
+ * show no value of its proof. That is why `boxSides` lists every size: no live
+ * board is redrawn on the lab's sample.
  */
 
-import type { HoodContext, HoodStage, HoodTrack } from "../model.ts";
+import type { HoodStage, HoodTrack } from "../model.ts";
 import { SAMPLE_SOLUTION } from "../sample.ts";
 import { statementStage } from "../shared/statement.tsx";
 import { verdictStage } from "../shared/verdict.tsx";
@@ -24,22 +20,19 @@ import { describeAnatomy } from "./drawings/anatomy.tsx";
 import { describeTraceCommitment } from "./drawings/commitment.tsx";
 import { describeDeep } from "./drawings/deep.tsx";
 import { describeExtension } from "./drawings/extension.tsx";
-import { describeFinalTransaction } from "./drawings/finish.tsx";
 import { describeFri } from "./drawings/fri.tsx";
 import { describeGrinding } from "./drawings/grinding.tsx";
 import { describeOutOfDomain } from "./drawings/ood.tsx";
-import { STUB_VERIFY_STEPS } from "./drawings/props.ts";
 import { describeQueries } from "./drawings/queries.tsx";
 import { describeQuotient } from "./drawings/quotient.tsx";
 import { describeStatement } from "./drawings/statement.tsx";
 import { describeTrace } from "./drawings/trace.tsx";
 import { describeUpload } from "./drawings/upload.tsx";
-import { describeVerifyBatches, describeVerifyStep } from "./drawings/verify.tsx";
+import { describeVerify } from "./drawings/verify.tsx";
 import { prepareStark } from "./index.ts";
 import {
   DeepStageDrawing,
   ExtensionStageDrawing,
-  FinalTransactionStageDrawing,
   FriStageDrawing,
   finalProps,
   GrindingStageDrawing,
@@ -52,14 +45,14 @@ import {
   TraceCommitmentStageDrawing,
   TraceStageDrawing,
   UploadStageDrawing,
-  VerifyFinalStageDrawing,
-  VerifyQueriesStageDrawing,
+  VerifyFoldsStageDrawing,
+  VerifyGrindingStageDrawing,
+  VerifyPathsStageDrawing,
   VerifyTranscriptStageDrawing,
 } from "./stages.tsx";
-import { queryStepsTitle, STARK_TITLES, verifyStepTitle } from "./titles.ts";
+import { CHECK_GROUPS, type CheckGroupIndex, STARK_TITLES } from "./titles.ts";
 import { facts, honesty, notes, starkFailureReason, summary } from "./words.ts";
 
-type Ctx = HoodContext<StarkData>;
 type Stage = HoodStage<StarkData>;
 
 const shared = statementStage<StarkData>();
@@ -127,6 +120,7 @@ const quotient: Stage = {
   summary: summary.quotient,
   describe: (ctx) => describeQuotient(finalProps(ctx)),
   facts: facts.quotient,
+  notes: notes.quotient,
   honesty: honesty.quotient,
   proveShare: 0.24,
   labMs: 7_600,
@@ -167,6 +161,7 @@ const fri: Stage = {
   summary: summary.fri,
   describe: (ctx) => describeFri(finalProps(ctx)),
   facts: facts.fri,
+  notes: notes.fri,
   honesty: honesty.fri,
   proveShare: 0.18,
   labMs: 8_800,
@@ -180,6 +175,7 @@ const grinding: Stage = {
   summary: summary.grinding,
   describe: (ctx) => describeGrinding(finalProps(ctx)),
   facts: facts.grinding,
+  notes: notes.grinding,
   honesty: honesty.grinding,
   proveShare: 0.06,
   labMs: 6_000,
@@ -225,59 +221,58 @@ const upload: Stage = {
   Drawing: UploadStageDrawing,
 };
 
-/** Verification steps in a run: the stub's count live, the toy's 8 in the lab. */
-function stepTotal(ctx: Ctx): number {
-  return ctx.live?.verifySteps?.total ?? STUB_VERIFY_STEPS;
+/** One group of the verifier's checks, with its words and its time in the lab. */
+function verifyStage(
+  group: CheckGroupIndex,
+  words: Pick<Stage, "summary" | "facts" | "notes" | "Drawing">,
+  labMs: number,
+): Stage {
+  const { id, title } = CHECK_GROUPS[group];
+  return {
+    ...words,
+    id,
+    side: "verifier",
+    title,
+    describe: (ctx) => describeVerify({ ...finalProps(ctx), group }),
+    honesty: honesty.verify,
+    labMs,
+  };
 }
 
-const verifyTranscript: Stage = {
-  id: "verify-transcript",
-  side: "verifier",
-  title: verifyStepTitle(0, STUB_VERIFY_STEPS),
-  summary: summary.verifyTranscript,
-  describe: (ctx) => describeVerifyStep({ ...finalProps(ctx), step: 0 }),
-  facts: facts.verifyTranscript,
-  notes: notes.verifyTranscript,
-  honesty: honesty.verify,
-  labMs: 7_000,
-  Drawing: VerifyTranscriptStageDrawing,
-};
-
-const verifyQueries: Stage = {
-  id: "verify-queries",
-  side: "verifier",
-  title: queryStepsTitle(STUB_VERIFY_STEPS),
-  summary: summary.verifyQueries,
-  describe: (ctx) => describeVerifyBatches(finalProps(ctx)),
-  facts: facts.verifyQueries,
-  honesty: honesty.verify,
-  labMs: 18_000,
-  Drawing: VerifyQueriesStageDrawing,
-};
-
-const verifyFinal: Stage = {
-  id: "verify-final",
-  side: "verifier",
-  title: verifyStepTitle(STUB_VERIFY_STEPS - 1, STUB_VERIFY_STEPS),
-  summary: summary.verifyFinal,
-  describe: (ctx) => describeVerifyStep({ ...finalProps(ctx), step: stepTotal(ctx) - 1 }),
-  facts: facts.verifyFinal,
-  honesty: honesty.verify,
-  labMs: 5_400,
-  Drawing: VerifyFinalStageDrawing,
-};
-
-const finish: Stage = {
-  id: "final-transaction",
-  side: "verifier",
-  title: STARK_TITLES["final-transaction"],
-  summary: summary.finish,
-  describe: (ctx) => describeFinalTransaction(finalProps(ctx)),
-  facts: facts.finish,
-  honesty: honesty.finish,
-  labMs: 5_000,
-  Drawing: FinalTransactionStageDrawing,
-};
+const verifyTranscript = verifyStage(
+  0,
+  {
+    Drawing: VerifyTranscriptStageDrawing,
+    summary: summary.verifyTranscript,
+    facts: facts.verifyTranscript,
+    notes: notes.verifyTranscript,
+  },
+  7_000,
+);
+const verifyGrinding = verifyStage(
+  1,
+  {
+    Drawing: VerifyGrindingStageDrawing,
+    summary: summary.verifyGrinding,
+    facts: facts.verifyGrinding,
+  },
+  4_000,
+);
+const verifyFolds = verifyStage(
+  2,
+  {
+    Drawing: VerifyFoldsStageDrawing,
+    summary: summary.verifyFolds,
+    facts: facts.verifyFolds,
+    notes: notes.verifyFolds,
+  },
+  8_000,
+);
+const verifyPaths = verifyStage(
+  3,
+  { Drawing: VerifyPathsStageDrawing, summary: summary.verifyPaths, facts: facts.verifyPaths },
+  8_000,
+);
 
 /** The STARK track. */
 export const starkTrack: HoodTrack<StarkData> = {
@@ -297,9 +292,9 @@ export const starkTrack: HoodTrack<StarkData> = {
     proof,
     upload,
     verifyTranscript,
-    verifyQueries,
-    verifyFinal,
-    finish,
+    verifyGrinding,
+    verifyFolds,
+    verifyPaths,
     verdictStage<StarkData>(),
   ],
   boxSides: [2, 3, 4],
@@ -323,10 +318,5 @@ export const starkTrack: HoodTrack<StarkData> = {
   },
   failsAt: { "wrong-solution": "trace", "copied-proof": "verify-transcript" },
   failureReason: starkFailureReason,
-  chunked: {
-    upload: "upload",
-    verifyStage: (index, total) =>
-      index <= 0 ? "verify-transcript" : index >= total - 1 ? "verify-final" : "verify-queries",
-    finish: "final-transaction",
-  },
+  chunked: { upload: "upload" },
 };

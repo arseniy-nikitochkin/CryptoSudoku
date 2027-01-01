@@ -30,12 +30,18 @@ export const BOUNTY_SIZE = 536;
 export const SUBMISSION_SIZE = 112;
 /** Size of a WinnerRecord account in bytes (spec 15.10). */
 export const WINNER_RECORD_SIZE = 75;
+/** Size of a ProofUpload's header in bytes; the proof follows it (spec 15.10). */
+export const PROOF_UPLOAD_HEADER = 68;
+/** The most a ProofUpload can be created with, and grow by, in one instruction (spec 15.10). */
+export const MAX_RESIZE = 10_240;
 /** Bounty discriminator (spec 5.1). */
 export const BOUNTY_DISCRIMINATOR = 1;
 /** Submission discriminator (spec 5.1). */
 export const SUBMISSION_DISCRIMINATOR = 2;
 /** WinnerRecord discriminator (spec 15.10). */
 export const WINNER_RECORD_DISCRIMINATOR = 3;
+/** ProofUpload discriminator (spec 15.10). */
+export const PROOF_UPLOAD_DISCRIMINATOR = 4;
 /** `Submission.state` of a committed submission. */
 export const STATE_COMMITTED = 1;
 /** `Submission.state` of a verified submission. */

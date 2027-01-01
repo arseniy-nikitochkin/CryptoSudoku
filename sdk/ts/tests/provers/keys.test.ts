@@ -131,13 +131,19 @@ describe("the generated files", () => {
   });
 
   it("there is a generated folder for each prover", () => {
-    expect(folders.sort()).toEqual(["arkworks", "gnark", "gnark-plonk"]);
+    expect(folders.sort()).toEqual(["arkworks", "gnark", "gnark-plonk", "plonky3"]);
+  });
+
+  it("plonky3 (scheme 5) has no key: no keys module, and nothing in its folder is a proving key or a key file", () => {
+    const names = readdirSync(join(providers, "plonky3"), { recursive: true }).map(String);
+    expect(names.filter((name) => /keys?(\.|$|\/)/i.test(name))).toEqual([]);
+    expect(names.filter((name) => /\.(pk|vk|key|zkey|bin)$/i.test(name))).toEqual([]);
   });
 
   /** Paths of a home directory, as a build on a developer's machine leaves them. */
   const HOME_PATH = /\/Users\/[^\s/"'\\\0]+|\/home\/[^\s/"'\\\0]+|C:\\Users\\[^\s\\"']+/g;
 
-  for (const folder of ["arkworks", "gnark", "gnark-plonk"]) {
+  for (const folder of ["arkworks", "gnark", "gnark-plonk", "plonky3"]) {
     it(`${folder}: no file under generated/ contains a home-directory path`, () => {
       const directory = join(providers, folder, "generated");
       const files = readdirSync(directory, { recursive: true, withFileTypes: true }).filter((e) =>

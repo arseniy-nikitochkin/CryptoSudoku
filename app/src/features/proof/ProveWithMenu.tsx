@@ -4,7 +4,7 @@ import { cn } from "../../lib/cn.ts";
 import type { BoxSide } from "../../sudoku/index.ts";
 import { Badge, PROOF_SYSTEM_LABELS, toneClasses } from "../../ui/Badge.tsx";
 import { IconAlert } from "../../ui/icons.tsx";
-import { ONE_PARTY_SETUP, UNAUDITED_VERIFIER } from "../bounty/WarningList.tsx";
+import { schemeWarning } from "../bounty/WarningList.tsx";
 import { deliveryText, type FigureMark, figureRows } from "./figures.ts";
 import { canSolveHere, type ProofNetwork } from "./offered.ts";
 
@@ -92,11 +92,6 @@ export function ProveWithMenu({ scheme: id, boxSide, network, className }: Prove
             <span className="flex min-w-0 flex-1 flex-col">
               <span className="flex flex-wrap items-center gap-x-2 font-medium text-ink text-sm">
                 {scheme.label}
-                {scheme.built ? null : (
-                  <Badge appearance="outline" className="h-4 px-1.5 font-normal text-[0.625rem]">
-                    preview
-                  </Badge>
-                )}
               </span>
               <span className="text-ink-muted text-xs">
                 {PROOF_SYSTEM_LABELS[scheme.system]} · {deliveryText(scheme)}
@@ -116,15 +111,13 @@ export function ProveWithMenu({ scheme: id, boxSide, network, className }: Prove
           </span>
         </label>
       )}
-      {scheme?.built && provable ? (
+      {scheme && provable ? (
         <p
           className="flex items-start gap-2.5 text-ink-muted text-xs"
           data-warning={scheme.onePartySetup ? "one-party-setup" : "unaudited-verifier"}
         >
           <IconAlert size={14} className="mt-0.5 shrink-0 text-warning" />
-          <span className="min-w-0">
-            {scheme.onePartySetup ? ONE_PARTY_SETUP : UNAUDITED_VERIFIER}
-          </span>
+          <span className="min-w-0">{schemeWarning(scheme)}</span>
         </p>
       ) : null}
       {scheme !== null && provable ? (

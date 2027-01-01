@@ -338,7 +338,7 @@ export function DeepDrawing(props: StarkDrawingProps) {
       t={p}
       at={[0.0]}
       shift={ribbonDrop}
-      drawn={mode === "drawn" ? "The stub combines nothing: drawn, not computed." : null}
+      drawn={mode === "drawn" ? "The terms are drawn, not computed." : null}
     />
   );
 

@@ -9,6 +9,7 @@ import {
   MIN_FEE_CAP_SOL,
   MIN_PRIORITY_PRICE,
 } from "./constants.ts";
+import { STARK_SCHEME } from "./provers.ts";
 
 /** The token program and mint a token instruction runs against, for sizing its compute limit. */
 export type TokenVariant =
@@ -57,6 +58,10 @@ export type TokenVariant =
  * Groth16 schemes (1, 2 and 3), which differ by at most 3 units; scheme 4
  * (PLONK) adds `PLONK_EXTRA_UNITS`.
  *
+ * The STARK (scheme 5, 4x4 only) costs what its proof makes it: 508,802 to 520,183 units for SOL
+ * over four proofs. `STARK_EXTRA_UNITS` puts that row at 530,000. The instructions of a proof upload
+ * do not depend on the board; their rows repeat one figure for every size.
+ *
  * Not measured: a mint whose extension data is large (a long `TokenMetadata`),
  * and account extensions beyond `ImmutableOwner`. A transaction that runs out
  * of compute is signed again once with twice the limit (spec 7.2), which covers
@@ -89,6 +94,15 @@ export const MEASURED_UNITS = {
   submitProofSol: { 2: 90_200, 3: 100_500, 4: 131_100 },
   submitProofToken: { 2: 91_800, 3: 102_100, 4: 132_700 },
   closeWinnerRecord: { 2: 700, 3: 700, 4: 700 },
+  /** What `submit_uploaded_proof_*` costs above `submit_proof_*` (measured 276 to 277). */
+  readProofUpload: { 2: 300, 3: 300, 4: 300 },
+  /**
+   * The dearest growth (2,138), or a creation with lamports below the rent at the address, which
+   * costs 2,277 more than one without (1,911) for the program's other accounts.
+   */
+  resizeProofUpload: { 2: 4_200, 3: 4_200, 4: 4_200 },
+  writeProofUpload: { 2: 373, 3: 373, 4: 373 },
+  closeProofUpload: { 2: 374, 3: 374, 4: 374 },
 } as const satisfies Record<string, Record<BoxSide, number>>;
 
 /** Same as `MEASURED_UNITS` for the token instructions run by Token-2022 with a mint without extensions. */
@@ -131,6 +145,9 @@ const PLONK_SCHEME = 4;
  * proof measured is above it, rounded up. The scheme has no key for 16x16.
  */
 export const PLONK_EXTRA_UNITS: Readonly<Record<2 | 3, number>> = { 2: 295_000, 3: 311_000 };
+
+/** Units the verifier of scheme 5 costs above that of the Groth16 schemes, for its dearest proofs. */
+export const STARK_EXTRA_UNITS = 440_000;
 
 /**
  * Units a create with scheme 4 costs above one with another scheme (measured 4,576): the program
@@ -235,6 +252,7 @@ export function measuredUnits(
   if (name === "submitProofSol" || name === "submitProofToken") {
     units += PREFUNDED_RECORD_UNITS;
     if (scheme === PLONK_SCHEME && boxSide !== 4) units += PLONK_EXTRA_UNITS[boxSide];
+    if (scheme === STARK_SCHEME) units += STARK_EXTRA_UNITS;
   }
   return units;
 }

@@ -180,7 +180,6 @@ function summarize(ix: SimIx): InstructionSummary {
     name: ix.name,
     dataBytes: ix.dataBytes,
     accounts: ix.accounts.length,
-    provisional: ix.provisional,
   };
 }
 
@@ -256,7 +255,6 @@ async function emitTrace(
         account: e.account,
         change: e.change,
         fields: e.fields,
-        provisional: e.provisional,
       });
       if (request.paced) await host.clock.sleep(60);
     }

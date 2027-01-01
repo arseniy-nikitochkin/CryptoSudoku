@@ -20,9 +20,9 @@
  *    `operation.finished`. A dropped transaction gives `tx.expired`, then
  *    `tx.awaiting-signature`, `tx.signed` and `tx.resent` with the raised fee,
  *    and continues as after `tx.sent`.
- * 4. proof mode: the prover's steps, `proof.generated`, then on the
- *    simulation's chunked STARK preview `chunk` and `verify.step` events
- *    around their transactions (spec 8).
+ * 4. proof mode: the prover's steps, `proof.generated`, then for a proof that
+ *    is uploaded the step `upload-proof` with a `chunk` event for each move of
+ *    a part (spec 7.5, 8), around their transactions.
  * 5. `operation.finished`
  *
  * Shape for a future adapter: the SDK's send-and-confirm progress reports
@@ -44,9 +44,8 @@
  *   reports a resend rather than each expiry; `step.*` for local work;
  *   `balance` and `account`, which a real network gives only by comparing
  *   accounts before and after.
- * - Simulation only: `clock.moved`, and the STARK preview's `chunk` and
- *   `verify.step`. `proof.generated` comes from both: the stub's bytes, or a
- *   real proof's size and proving time from the SDK's progress reports.
+ * - Simulation only: `clock.moved`. `chunk` and `proof.generated` come from both: the
+ *   stub's bytes, or a real proof's size and proving time from the SDK's progress reports.
  * Other actors' transactions produce no event on a real network: the adapter
  * reports them through `ChainGateway.subscribeChanges`.
  */
@@ -155,8 +154,7 @@ export type StepKind =
   | "compute-witness"
   | "prove"
   | "serialise"
-  | "upload-proof"
-  | "verify-proof";
+  | "upload-proof";
 
 /** Adapter: optional, like every `step.*` event. */
 export interface StepStarted extends EventBase {
@@ -166,7 +164,7 @@ export interface StepStarted extends EventBase {
   readonly step: StepKind;
   /**
    * Step inputs. Keys used: `scheme`, `bytes`, `until` and `finalizedUnixTimestamp`
-   * (wait-for-finalized-clock), `chunks`, `steps`.
+   * (wait-for-finalized-clock), `chunks`, `chunkBytes`.
    */
   readonly detail: EventParams;
   /**
@@ -213,10 +211,9 @@ export type TxLabel =
   | "close-submission"
   | "create-token-account"
   | "submit-proof"
-  | "open-proof-buffer"
-  | "write-proof-chunk"
-  | "verify-proof-step"
-  | "submit-buffered-proof"
+  | "open-proof-upload"
+  | "write-proof-upload"
+  | "close-proof-upload"
   | "close-winner-record"
   | "airdrop"
   | "mint-test-tokens";
@@ -232,7 +229,6 @@ export interface InstructionSummary {
   readonly name: InstructionName | ExternalInstructionName;
   readonly dataBytes: number;
   readonly accounts: number;
-  readonly provisional: boolean;
 }
 
 /** Adapter: optional. */
@@ -430,7 +426,7 @@ export type PartyRole =
   | "vault"
   | "submission"
   | "winner-record"
-  | "proof-buffer"
+  | "proof-upload"
   | "token-account"
   | "network"
   | "faucet";
@@ -458,7 +454,7 @@ export interface BalanceChanged extends EventBase {
 
 /** The accounts the visualisation draws. */
 export type AccountKind =
-  "bounty" | "submission" | "vault" | "token-account" | "winner-record" | "proof-buffer";
+  "bounty" | "submission" | "vault" | "token-account" | "winner-record" | "proof-upload";
 
 /** Adapter: optional. */
 export interface AccountChanged extends EventBase {
@@ -469,7 +465,6 @@ export interface AccountChanged extends EventBase {
   readonly change: "created" | "written" | "closed";
   /** Fields written, by their spec 5.1 names. */
   readonly fields: readonly string[];
-  readonly provisional: boolean;
 }
 
 // ---------------------------------------------------------------- proof mode
@@ -491,29 +486,21 @@ export interface ProofGenerated extends EventBase {
   readonly chunks: number;
 }
 
-/** One chunk of a chunked proof upload: the simulation's STARK preview (spec 8, 15.7). */
+/**
+ * One part of a proof that is uploaded (15.10): what became of the transaction
+ * that writes it. On devnet `offset` and `bytes` are read from the message sent.
+ */
 export interface ChunkProgress extends EventBase {
   readonly type: "chunk";
   readonly txId: string | null;
-  readonly buffer: Address;
+  /** The upload account; null on devnet, whose reports do not name it. */
+  readonly upload: Address | null;
   readonly index: number;
   readonly total: number;
   readonly offset: number;
   readonly bytes: number;
+  /** "queued" again after a version of its transaction expired. */
   readonly stage: "queued" | "sending" | "written" | "confirmed" | "failed";
-  readonly provisional: true;
-}
-
-/** One transaction of a multi-transaction verification: the simulation's STARK preview (spec 8, 15.4). */
-export interface VerifyStepProgress extends EventBase {
-  readonly type: "verify.step";
-  readonly txId: string | null;
-  readonly buffer: Address;
-  readonly index: number;
-  readonly total: number;
-  readonly computeUnits: number;
-  readonly stage: "sending" | "passed" | "confirmed" | "failed";
-  readonly provisional: true;
 }
 
 // ---------------------------------------------------------------- clock
@@ -550,7 +537,6 @@ export type ChainEvent =
   | AccountChanged
   | ProofGenerated
   | ChunkProgress
-  | VerifyStepProgress
   | ClockMoved;
 
 /** The `type` of any event. */

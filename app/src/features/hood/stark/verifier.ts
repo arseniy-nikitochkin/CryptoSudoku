@@ -1,23 +1,17 @@
 /**
  * The toy STARK verifier. It reads only the public inputs (givens and wallet)
  * and the proof bytes, replays the transcript, and makes every check. The
- * checks are grouped into the preview's 8 on-chain steps (spec 8); the
- * grouping and order are illustrative:
+ * checks are grouped and ordered as in the program's verifier (spec 15.17):
  *
- * 1. Transcript, grinding and out-of-domain check: parse the proof, replay the
- *    transcript from the public inputs, check `C(ζ) = Q(ζ)·(ζ¹⁶ − 1)`, then the
- *    grinding. The out-of-domain check comes first, as in the transcript.
- * 2. The extended-trace row at each query position, with its Merkle path.
- * 3. The quotient row at each position, with its Merkle path.
- * 4. FRI round 0: its pair and path, and D(x) from the rows of steps 2 and 3
- *    against the round's value at x.
- * 5–7. FRI rounds 1 to 3: each pair and path, and the fold of the previous
- *    round's pair against it.
- * 8. The final polynomial: degree below 1, and the fold of round 3 against it.
+ * 1. Transcript and out-of-domain check: parse the proof, replay the
+ *    transcript from the public inputs, check `C(ζ) = Q(ζ)·(ζ¹⁶ − 1)`.
+ * 2. The grinding.
+ * 3. The queries, folded to the final polynomial: D(x) from the opened rows
+ *    against FRI round 0, each round's fold against the next one, the last
+ *    fold against the final layer, and the final polynomial's degree.
+ * 4. The Merkle paths of every opened row and pair.
  */
 
-import { schemeByKey } from "../../../chain/schemes.ts";
-import { verifyStepTopic } from "../../proof/figures.ts";
 import { CONSTRAINT_KEYS, constraintsFor, publicColumnsFor } from "./air.ts";
 import { encodeElements, toHex } from "./bytes.ts";
 import { type Domain, squareDomain } from "./field.ts";
@@ -37,33 +31,22 @@ import {
   subscript,
   zetaRule,
 } from "./protocol.ts";
+import { CHECK_GROUPS, type CheckGroupIndex } from "./titles.ts";
 import { Transcript } from "./transcript.ts";
 import type {
   StarkChallenges,
   StarkCheck,
+  StarkCheckGroup,
   StarkVerification,
-  StarkVerifyStep,
   VerifierQueryView,
   WalletView,
 } from "./types.ts";
 
-/** On-chain verification steps of the preview (spec 8). */
-export const VERIFY_STEPS = 8;
-
-const STARK_STUB = schemeByKey("stark-plonky3").stub;
-
-/** Placeholder compute of each step: the stub's 9.4 million over its 8 steps. */
-export const STEP_COMPUTE_UNITS = Math.round(STARK_STUB.verifyComputeUnits / VERIFY_STEPS);
-
-const STEP_SUMMARIES: readonly string[] = [
-  "Replays the transcript from the public inputs and the proof's commitments, checks the out-of-domain equation, then the grinding.",
-  "Opens the extended trace at the 4 query positions and checks each Merkle path.",
-  "Opens the quotient at the 4 query positions and checks each Merkle path.",
-  "Combines the openings into D(x) at each position and checks it against FRI round 0, with its path.",
-  "Checks FRI round 1's pairs and paths, and that folding round 0 gives them.",
-  "Checks FRI round 2's pairs and paths, and that folding round 1 gives them.",
-  "Checks FRI round 3's pairs and paths, and that folding round 2 gives them.",
-  "Folds round 3 into the final layer and checks that the final polynomial has degree below 1.",
+const GROUP_SUMMARIES: readonly string[] = [
+  "Replays the transcript from the public inputs and the proof's commitments, then checks the out-of-domain equation.",
+  "Hashes the transcript's state with the nonce and counts the zero bits.",
+  "At the 4 query positions: combines the opened rows into D(x), then follows every fold down to the final layer.",
+  "Hashes every opened row and pair up its path, and compares the result with the committed root.",
 ];
 
 type CheckInput = Omit<StarkCheck, "query" | "round" | "expected" | "actual"> &
@@ -73,35 +56,28 @@ function check(input: CheckInput): StarkCheck {
   return { query: null, round: null, expected: null, actual: null, ...input };
 }
 
-function stepsFrom(checks: readonly StarkCheck[]): {
-  steps: StarkVerifyStep[];
+function groupsFrom(checks: readonly StarkCheck[]): {
+  groups: StarkCheckGroup[];
   firstFailure: StarkCheck | null;
 } {
-  let failedAt = -1;
   let firstFailure: StarkCheck | null = null;
-  const steps: StarkVerifyStep[] = [];
-  for (let index = 0; index < VERIFY_STEPS; index++) {
-    const own = checks.filter((c) => c.step === index + 1);
-    const failed = own.find((c) => !c.pass) ?? null;
-    let outcome: StarkVerifyStep["outcome"];
-    if (failedAt >= 0) outcome = "not-reached";
-    else if (failed) {
-      outcome = "fail";
-      failedAt = index;
-      firstFailure = failed;
-    } else outcome = "pass";
-    steps.push({
-      index,
-      number: index + 1,
-      title: verifyStepTopic(index, VERIFY_STEPS),
-      summary: STEP_SUMMARIES[index] ?? "",
+  const groups = CHECK_GROUPS.map(({ title }, index): StarkCheckGroup => {
+    const own = checks.filter((c) => c.group === index);
+    let outcome: StarkCheckGroup["outcome"] = "pass";
+    if (firstFailure !== null) outcome = "not-reached";
+    else {
+      firstFailure = own.find((c) => !c.pass) ?? null;
+      if (firstFailure !== null) outcome = "fail";
+    }
+    return {
+      index: index as CheckGroupIndex,
+      title,
+      summary: GROUP_SUMMARIES[index] ?? "",
       checks: own,
       outcome,
-      computeUnits: STEP_COMPUTE_UNITS,
-      computePlaceholder: true,
-    });
-  }
-  return { steps, firstFailure };
+    };
+  });
+  return { groups, firstFailure };
 }
 
 async function pathCheck(
@@ -116,7 +92,7 @@ async function pathCheck(
 
 /**
  * Verifies `bytes` against the public inputs. Every check is evaluated when
- * the proof parses; steps after the first failing one are marked not reached.
+ * the proof parses; groups after the first failing one are marked not reached.
  */
 export async function verifyStark(
   bytes: Uint8Array,
@@ -134,7 +110,7 @@ export async function verifyStark(
     const layout = check({
       id: "layout",
       kind: "layout",
-      step: 1,
+      group: 0,
       label: "Proof layout",
       detail: parsed.error.reason,
       pass: false,
@@ -143,18 +119,17 @@ export async function verifyStark(
         ? `${parsed.error.segment} at byte ${parsed.error.offset}`
         : null,
     });
-    const { steps, firstFailure } = stepsFrom([layout]);
+    const { groups, firstFailure } = groupsFrom([layout]);
     return {
       accepted: false,
       firstFailure,
-      steps,
+      groups,
       checks: [layout],
       publicInputs,
       transcript: [...t.events],
       challenges: null,
       outOfDomain: null,
       queries: [],
-      orderIllustrative: true,
     };
   }
   const proof = parsed.proof;
@@ -162,14 +137,14 @@ export async function verifyStark(
     check({
       id: "layout",
       kind: "layout",
-      step: 1,
+      group: 0,
       label: "Proof layout",
       detail: `${bytes.length} bytes in the fixed layout, every field element below 257.`,
       pass: true,
     }),
   ];
 
-  // Step 1: replay the transcript.
+  // Replay the transcript.
   await t.absorb("trace root", proof.traceRoot);
   const alpha = await t.squeezeElement("constraint combination", "α", nonZero);
   await t.absorb("quotient root", proof.quotientRoot);
@@ -203,7 +178,7 @@ export async function verifyStark(
     check({
       id: "ood",
       kind: "out-of-domain",
-      step: 1,
+      group: 0,
       label: "Out-of-domain check",
       detail: `At ζ = ${zeta}: C(ζ) = ${ood.composition} from the opened trace values; Q(ζ)·(ζ¹⁶ − 1) = ${ood.quotient}·${ood.vanishing} = ${ood.expected}.`,
       pass: ood.holds,
@@ -213,7 +188,7 @@ export async function verifyStark(
     check({
       id: "grinding",
       kind: "grinding",
-      step: 1,
+      group: 1,
       label: "Grinding",
       detail: `SHA-256(state ‖ nonce ${proof.nonce}) starts with ${grind.zeroBits} zero bits; ${GRINDING_BITS} are required.`,
       pass: grind.zeroBits >= GRINDING_BITS,
@@ -222,7 +197,7 @@ export async function verifyStark(
     }),
   );
 
-  // Steps 2 to 8, query by query within each step.
+  // The queries: their folds, then their paths.
   const domains: Domain[] = [LDE_DOMAIN];
   for (let r = 1; r <= FRI_ROUNDS; r++) domains.push(squareDomain(domains[r - 1] as Domain));
   const leafIndexIn = (round: number, position: number) => {
@@ -244,7 +219,8 @@ export async function verifyStark(
     }),
   );
   const queryViews: VerifierQueryView[] = [];
-  const stepChecks: StarkCheck[][] = Array.from({ length: VERIFY_STEPS + 1 }, () => []);
+  const foldChecks: StarkCheck[] = [];
+  const pathChecks: StarkCheck[] = [];
   for (let q = 0; q < QUERY_COUNT; q++) {
     const position = positions[q] ?? 0;
     const opened = proof.queries[q];
@@ -253,11 +229,11 @@ export async function verifyStark(
     const x = LDE_DOMAIN.points[position] ?? 1;
 
     const tracePath = openedPaths.trace;
-    stepChecks[2]?.push(
+    pathChecks.push(
       check({
         id: `query-${q}-trace-path`,
         kind: "trace-path",
-        step: 2,
+        group: 3,
         label: `Query ${q}: extended trace row ${position}`,
         detail: "The salted row and its path give the trace root.",
         pass: tracePath.pass,
@@ -267,11 +243,11 @@ export async function verifyStark(
       }),
     );
     const quotientPath = openedPaths.quotient;
-    stepChecks[3]?.push(
+    pathChecks.push(
       check({
         id: `query-${q}-quotient-path`,
         kind: "quotient-path",
-        step: 3,
+        group: 3,
         label: `Query ${q}: quotient row ${position}`,
         detail: "The salted row and its path give the quotient root.",
         pass: quotientPath.pass,
@@ -293,13 +269,12 @@ export async function verifyStark(
       const pairOpening = opened.rounds[round] as Opening;
       const pair: [number, number] = [pairOpening.values[0] ?? 0, pairOpening.values[1] ?? 0];
       const atQuery = index < half ? pair[0] : pair[1];
-      const step = 4 + round;
       const path = openedPaths.rounds[round] as { pass: boolean; computed: string };
-      stepChecks[step]?.push(
+      pathChecks.push(
         check({
           id: `query-${q}-fri-${round}-path`,
           kind: "fri-path",
-          step,
+          group: 3,
           label: `Query ${q}: FRI round ${round} pair ${leafIndex}`,
           detail: `The salted pair and its path give round ${round}'s root.`,
           pass: path.pass,
@@ -308,10 +283,12 @@ export async function verifyStark(
           expected: toHex(proof.friRoots[round] as Uint8Array),
           actual: path.computed,
         }),
+      );
+      foldChecks.push(
         check({
           id: round === 0 ? `query-${q}-deep` : `query-${q}-fold-${round}`,
           kind: round === 0 ? "deep" : "fold",
-          step,
+          group: 2,
           label:
             round === 0
               ? `Query ${q}: combined value at x = ${x}`
@@ -333,11 +310,11 @@ export async function verifyStark(
       carriedLabel = `fold of round ${round}`;
     }
     const finalIndex = position % FINAL_LAYER_SIZE;
-    stepChecks[8]?.push(
+    foldChecks.push(
       check({
         id: `query-${q}-final`,
         kind: "final-value",
-        step: 8,
+        group: 2,
         label: `Query ${q}: fold of round ${FRI_ROUNDS - 1} into the final layer`,
         detail: `Folding round ${FRI_ROUNDS - 1}'s pair with β${subscript(FRI_ROUNDS - 1)} gives the final layer's value at index ${finalIndex}.`,
         pass: carried === (proof.finalLayer[finalIndex] ?? -1),
@@ -352,11 +329,11 @@ export async function verifyStark(
   const finalDomain = domains[FRI_ROUNDS] as Domain;
   const finalCoefficients = interpolate(finalDomain, proof.finalLayer);
   const finalDegree = degree(finalCoefficients);
-  stepChecks[8]?.unshift(
+  foldChecks.push(
     check({
       id: "final-degree",
       kind: "final-degree",
-      step: 8,
+      group: 2,
       label: "Final polynomial has degree below 1",
       detail: `The final layer's ${FINAL_LAYER_SIZE} values interpolate to coefficients [${finalCoefficients.join(", ")}]: degree ${finalDegree}.`,
       pass: finalDegree < 1,
@@ -365,19 +342,18 @@ export async function verifyStark(
       actual: `degree ${finalDegree}`,
     }),
   );
-  for (let s = 2; s <= VERIFY_STEPS; s++) checks.push(...(stepChecks[s] ?? []));
+  checks.push(...foldChecks, ...pathChecks);
 
-  const { steps, firstFailure } = stepsFrom(checks);
+  const { groups, firstFailure } = groupsFrom(checks);
   return {
     accepted: firstFailure === null,
     firstFailure,
-    steps,
+    groups,
     checks,
     publicInputs,
     transcript: [...t.events],
     challenges,
     outOfDomain: ood,
     queries: queryViews,
-    orderIllustrative: true,
   };
 }

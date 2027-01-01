@@ -19,6 +19,7 @@ import {
 import { arkworksGroth16 } from "../../../provers/arkworks/index.ts";
 import { gnarkGroth16 } from "../../../provers/gnark/index.ts";
 import { gnarkPlonk } from "../../../provers/gnark-plonk/index.ts";
+import { plonky3Stark } from "../../../provers/plonky3/index.ts";
 import {
   createMemorySolutionStore,
   type ProgressReport,
@@ -69,9 +70,11 @@ export function realProver(scheme: number): SolutionProver {
           ? gnarkGroth16({ worker: false })
           : scheme === 4
             ? gnarkPlonk({ worker: false })
-            : (() => {
-                throw new Error(`no real prover for scheme ${scheme}`);
-              })();
+            : scheme === 5
+              ? plonky3Stark({ worker: false })
+              : (() => {
+                  throw new Error(`no real prover for scheme ${scheme}`);
+                })();
     realProvers.set(scheme, found);
   }
   return found;

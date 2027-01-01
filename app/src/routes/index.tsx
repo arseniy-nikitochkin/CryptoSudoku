@@ -34,10 +34,7 @@ const PROOF_STEPS: Array<[string, string]> = [
     "Prove in the browser",
     "The solution never leaves the page. Only a proof made for your wallet does.",
   ],
-  [
-    "Send one transaction",
-    "The program verifies the proof and gives you the next free winner slot.",
-  ],
+  ["Send the proof", "The program verifies it and gives you the next free winner slot."],
   ["Paid at once", "No commit, no reveal, no waiting. One slot per wallet."],
 ];
 
@@ -50,13 +47,13 @@ const SCHEDULE: Array<[string, string]> = [
 
 /**
  * Verification cost on Solana: Groth16's and PLONK's measured, the whole
- * submit_proof_sol instruction from the smallest board to the largest each has (docs/compute.md);
- * the STARK is an estimate (spec 15.7).
+ * instruction that checks a proof and pays, from the smallest board to the largest each has
+ * (docs/compute.md). The STARK's 4x4 proof is uploaded in about 50 transactions first.
  */
 const PROOF_SYSTEMS: Array<[ProofSystem, string]> = [
   ["groth16", "90k–131k CU"],
   ["plonk", "382k–409k CU"],
-  ["stark", "several transactions"],
+  ["stark", "509k–520k CU, after an upload"],
 ];
 
 function Landing() {
@@ -157,8 +154,8 @@ function Landing() {
           />
         </div>
         <p className="text-ink-faint text-xs">
-          Groth16's and PLONK's costs are measured, for the program's whole proof instruction.
-          STARK's is an estimate.
+          Groth16's and PLONK's costs are measured, for the program's whole proof instruction. So is
+          STARK's, which changes a little with each proof.
         </p>
       </section>
 

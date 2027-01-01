@@ -1,6 +1,6 @@
 # Sudoku Bounty web app
 
-The browser client of spec section 8: TanStack Start with React, server-rendered on a Cloudflare Worker named `sudoku` and served at https://sudoku.chainworks.workers.dev. It reads and acts on the deployed program on devnet through the TypeScript SDK (`@sudoku-bounty/sdk`); a first visit opens devnet. A network switch also offers a simulation of the program in the browser, which needs no wallet or SOL. Every screen says which of the two it shows. The app refuses an RPC endpoint whose genesis hash is not devnet's. Both networks offer proof mode: on devnet the SDK's provers (`@sudoku-bounty/sdk/provers/arkworks` and `/gnark`) and `@sudoku-bounty/prover-circom` make the proof in a Web Worker in the browser and the program verifies it; the simulation uses stub provers.
+The browser client of spec section 8: TanStack Start with React, server-rendered on a Cloudflare Worker named `sudoku` and served at https://sudoku.chainworks.workers.dev. It reads and acts on the deployed program on devnet through the TypeScript SDK (`@sudoku-bounty/sdk`); a first visit opens devnet. A network switch also offers a simulation of the program in the browser, which needs no wallet or SOL. Every screen says which of the two it shows. The app refuses an RPC endpoint whose genesis hash is not devnet's. Both networks offer proof mode: on devnet the SDK's provers (`@sudoku-bounty/sdk/provers/arkworks`, `/gnark`, `/gnark-plonk` and `/plonky3`) and `@sudoku-bounty/prover-circom` make the proof in a Web Worker in the browser and the program verifies it; the simulation uses stub provers.
 
 The app is under GPL-3.0 ([LICENSE](LICENSE)), because the Circom prover it ships contains snarkjs, which is. Its footer links to the source code.
 
@@ -28,7 +28,7 @@ app/
     chain/                      ChainGateway; devnet/ is its adapter over the SDK, simulated/ the in-browser simulation of the program
     features/board/             the board input component
     features/activity/          narrator, transaction pipeline, program checks; ActivityPanel.tsx is the dock's content
-    features/proof/             mode switch, scheme choice, "Prove with" menu, figures, compact proof view, chunked upload (simulation)
+    features/proof/             mode switch, scheme choice, "Prove with" menu, figures, compact proof view, a proof's upload in parts
     features/bounty/            create form, lists, bounty page
     features/devnet/            endpoint check, funding and faucet notes
     features/wallet/            wallet menu, Wallet Standard client, the devnet demo key

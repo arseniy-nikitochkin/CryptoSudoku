@@ -1,154 +1,89 @@
 /**
- * The STARK stub's verification follows its compute (spec 8 "Proof-mode
- * preview in phase 1"): about 9.4 million compute units (15.7) in steps of at
- * most 1.2 million, so 8 steps; an inline scheme verifies in the one
- * transaction that also pays.
+ * Where the STARK is verified (spec 8 "Proof mode", 15.17): in one transaction, the one that also
+ * records the winner and pays, after the proof was uploaded in parts. It takes about 0.5 million
+ * compute units of a transaction's 1.4 million, so there is no stepwise verification; an inline
+ * scheme verifies in its one transaction too. The test replaces the one that expected eight
+ * verification steps of 1.2 million units, which the spec no longer has.
  */
 
 import { describe, expect, it } from "vitest";
-import {
-  MAX_COMPUTE_UNITS_PER_TRANSACTION,
-  SCHEMES,
-  schemeByKey,
-  VERIFY_STEP_COMPUTE_LIMIT,
-  verifyStepsFor,
-} from "../../src/chain/index.ts";
-import { verifyStepTopic } from "../../src/features/proof/figures.ts";
+import { SCHEMES, STARK_SUBMIT_UNITS, schemeByKey } from "../../src/chain/index.ts";
+import { MAX_COMPUTE_UNITS_PER_TRANSACTION } from "../../src/chain/program.ts";
+import { CHECK_GROUPS } from "../../src/features/hood/stark/titles.ts";
+import { figureRows } from "../../src/features/proof/figures.ts";
 
-const STARK_TOTAL = 9_400_000;
 const stark = () => schemeByKey("stark-plonky3");
 
-describe("the step limit", () => {
-  it("is 1.2 million, within one transaction's 1.4 million", () => {
-    expect(VERIFY_STEP_COMPUTE_LIMIT).toBe(1_200_000);
+describe("the limit of a transaction", () => {
+  it("is 1.4 million compute units", () => {
     expect(MAX_COMPUTE_UNITS_PER_TRANSACTION).toBe(1_400_000);
-    expect(VERIFY_STEP_COMPUTE_LIMIT).toBeLessThanOrEqual(MAX_COMPUTE_UNITS_PER_TRANSACTION);
   });
 });
 
-describe("verifyStepsFor", () => {
-  it("rounds the total over the limit up", () => {
-    expect(verifyStepsFor(STARK_TOTAL)).toBe(8);
-    expect(verifyStepsFor(1_200_000)).toBe(1);
-    expect(verifyStepsFor(1_200_001)).toBe(2);
-    expect(verifyStepsFor(2_400_000)).toBe(2);
-    expect(verifyStepsFor(2_400_001)).toBe(3);
-    expect(verifyStepsFor(9_600_000)).toBe(8);
-    expect(verifyStepsFor(9_600_001)).toBe(9);
+describe("the STARK verifies in one transaction", () => {
+  it("that of docs/compute.md: 508,802 units for SOL and 510,411 for a token, well within the limit", () => {
+    expect(STARK_SUBMIT_UNITS).toEqual({ sol: 508_802, token: 510_411 });
+    expect(STARK_SUBMIT_UNITS.token).toBeLessThan(MAX_COMPUTE_UNITS_PER_TRANSACTION / 2);
   });
 
-  it("is never below one step", () => {
-    expect(verifyStepsFor(0)).toBe(1);
-    expect(verifyStepsFor(1)).toBe(1);
-    expect(verifyStepsFor(95_000)).toBe(1);
+  it("its compute figure is the whole submit_uploaded_proof_sol instruction, measured, for 4x4 only", () => {
+    const f = stark().figures.verifyCompute;
+    expect(f).toMatchObject({ known: true, measured: true, unit: "compute-units" });
+    if (!f.known || !f.measured) throw new Error("a measurement");
+    expect(f.value).toEqual({ 2: 508_802 });
+    expect(f.where).toMatch(/submit_uploaded_proof_sol/);
+    expect(f.where).toMatch(/docs\/compute\.md/);
+  });
+
+  it("the stub has no compute of its own to spread over steps: no stepwise figures in its placeholders", () => {
+    expect(Object.keys(stark().stub).sort()).toEqual([
+      "chunkBytes",
+      "loadProverMs",
+      "placeholder",
+      "proofBytes",
+      "proveMs",
+      "serialiseMs",
+      "witnessMs",
+    ]);
+  });
+
+  it("the verifier's checks are four groups, all in that one transaction, in the order of 15.17", () => {
+    expect(CHECK_GROUPS.map((g) => g.id)).toEqual([
+      "verify-transcript",
+      "verify-grinding",
+      "verify-folds",
+      "verify-paths",
+    ]);
+  });
+
+  it("the rows of the figures name the compute as a measurement, and the transactions as an estimate of spec 15.17", () => {
+    const rows = figureRows(stark(), 2);
+    const verify = rows.find((r) => r.key === "verify");
+    const transactions = rows.find((r) => r.key === "transactions");
+    expect(verify?.mark).toBe("measured");
+    expect(transactions?.mark).toBe("estimate");
+    expect(transactions?.markText).toBe("Spec 15.17 estimate");
+    expect(transactions?.value).toMatch(/51 transactions/);
   });
 });
 
-describe("the STARK stub", () => {
-  it("assumes about 9.4 million compute units in all, over 8 steps", () => {
-    const s = stark().stub;
-    expect(s.verifyComputeUnits).toBe(STARK_TOTAL);
-    expect(s.verifyTransactions).toBe(8);
-    expect(s.verifyTransactions).toBe(Math.ceil(STARK_TOTAL / 1_200_000));
-  });
-
-  it("uses at most 1.2 million per step, which is within one transaction", () => {
-    const s = stark().stub;
-    const per = Math.ceil(s.verifyComputeUnits / s.verifyTransactions);
-    expect(per).toBeLessThanOrEqual(1_200_000);
-    expect(per).toBeLessThanOrEqual(MAX_COMPUTE_UNITS_PER_TRANSACTION);
-  });
-
-  it("would break the limit with one step fewer", () => {
-    const s = stark().stub;
-    const fewer = Math.ceil(s.verifyComputeUnits / (s.verifyTransactions - 1));
-    expect(fewer).toBeGreaterThan(1_200_000);
-  });
-
-  it("is the only chunked scheme", () => {
+describe("chunked and inline delivery", () => {
+  it("the STARK is the only scheme whose proof is uploaded", () => {
     expect(SCHEMES.filter((x) => x.delivery === "chunked").map((x) => x.key)).toEqual([
       "stark-plonky3",
     ]);
   });
-});
 
-describe("the inline schemes", () => {
-  const inline = SCHEMES.filter((s) => s.delivery === "inline");
-  it("are all the others, and there are four: three Groth16 and PLONK", () => {
-    expect(inline).toHaveLength(SCHEMES.length - 1);
+  it("the four others are inline, and each checks its proof in the transaction that pays, within its limit", () => {
+    const inline = SCHEMES.filter((s) => s.delivery === "inline");
     expect(inline).toHaveLength(4);
-  });
-  it.each(inline.map((s) => [s.key, s] as const))(
-    "%s verifies in one transaction that fits its compute",
-    (_key, s) => {
-      expect(s.stub.verifyTransactions).toBe(1);
-      expect(s.stub.verifyComputeUnits).toBeGreaterThan(0);
-      expect(s.stub.verifyComputeUnits).toBeLessThanOrEqual(MAX_COMPUTE_UNITS_PER_TRANSACTION);
-    },
-  );
-});
-
-describe("the STARK compute figure", () => {
-  it("is the 9.4 million of spec 15.7, not the 1.1 to 1.3 million of 15.4", () => {
-    const f = stark().figures.verifyCompute;
-    expect(f.known).toBe(true);
-    expect(f.measured).toBe(false);
-    if (!f.known || f.measured) return;
-    expect(f.min).toBe(STARK_TOTAL);
-    expect(f.max).toBe(STARK_TOTAL);
-    expect(f.unit).toBe("compute-units");
-    expect(f.source).toBe("spec 15.7");
-    expect(f.approximate).toBe(true);
-  });
-
-  it("names the two examples of 15.4 beside it, as verifiers of other statements", () => {
-    const f = stark().figures.verifyCompute;
-    const note = f.note ?? "";
-    expect(note).toMatch(/two examples of 15\.4/);
-    expect(note).toMatch(/verify in one transaction/);
-    expect(note).toMatch(/after their upload/);
-    expect(note).toMatch(/1\.1 to 1\.3 million/);
-    expect(note).toMatch(/other statements/);
-  });
-});
-
-describe("verifyStepTopic", () => {
-  it("the first step covers the transcript, grinding and the out-of-domain check", () => {
-    const t = verifyStepTopic(0, 8);
-    expect(t).toMatch(/transcript/i);
-    expect(t).toMatch(/grinding/i);
-    expect(t).toMatch(/out-of-domain/i);
-  });
-
-  it("the last step covers the final polynomial", () => {
-    expect(verifyStepTopic(7, 8)).toMatch(/final polynomial/i);
-  });
-
-  it("the ones between are query batches, numbered 1 to total minus 2", () => {
-    const mids = [1, 2, 3, 4, 5, 6].map((i) => verifyStepTopic(i, 8));
-    expect(mids).toEqual([1, 2, 3, 4, 5, 6].map((n) => `Queries, batch ${n} of 6`));
-    for (const m of mids) {
-      expect(m).not.toMatch(/transcript|final polynomial/i);
+    for (const s of inline) {
+      expect(s.figures.transactions, s.key).toMatchObject({ min: 1, max: 1 });
+      const units = s.figures.verifyCompute;
+      if (!units.known || !units.measured) throw new Error("a measurement");
+      for (const v of Object.values(units.value as Record<string, number>)) {
+        expect(v, s.key).toBeLessThanOrEqual(MAX_COMPUTE_UNITS_PER_TRANSACTION);
+      }
     }
-  });
-
-  it("gives each of the 8 steps a different topic", () => {
-    const topics = Array.from({ length: 8 }, (_, i) => verifyStepTopic(i, 8));
-    expect(new Set(topics).size).toBe(8);
-  });
-
-  it("two steps: the transcript checks, then the final polynomial", () => {
-    expect(verifyStepTopic(0, 2)).toMatch(/transcript/i);
-    expect(verifyStepTopic(1, 2)).toMatch(/final polynomial/i);
-  });
-
-  it("three steps: one batch of queries between", () => {
-    expect(verifyStepTopic(1, 3)).toMatch(/^Queries/);
-    expect(verifyStepTopic(1, 3)).not.toMatch(/batch \d+ of/);
-  });
-
-  it("a single step, or none, is the whole proof", () => {
-    expect(verifyStepTopic(0, 1)).toMatch(/whole proof/i);
-    expect(verifyStepTopic(0, 0)).toMatch(/whole proof/i);
   });
 });

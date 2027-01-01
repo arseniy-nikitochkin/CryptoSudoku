@@ -13,9 +13,12 @@ import {
   type BountyAccount,
   type BountyMode,
   decodeBounty,
+  decodeProofUpload,
   decodeSubmission,
   decodeWinnerRecord,
   deriveSubmission,
+  PROOF_UPLOAD_OFFSET,
+  type ProofUploadAccount,
   requireMode,
   SUBMISSION_OFFSET,
   type SubmissionAccount,
@@ -53,6 +56,7 @@ import {
   CLOCK_SYSVAR_ADDRESS,
   MODE_COMMIT_REVEAL,
   MODE_PROOF,
+  PROOF_UPLOAD_DISCRIMINATOR,
   REVEAL_GAP,
   SUBMISSION_DISCRIMINATOR,
   SUBMISSION_SIZE,
@@ -744,6 +748,41 @@ export async function listWinnerRecords(
       ? !wonThisInstance(decoded.account, record)
       : decoded.error.reason === "not-found";
     if (recoverable) out.push({ record, recoverable });
+  }
+  return out;
+}
+
+/**
+ * The proof uploads of a solver, on every bounty (spec 7.5 "Winner records"): those a `solve` is
+ * writing now, and forgotten ones, whose rent `recoverRent` returns. Malformed accounts are left
+ * out.
+ *
+ * @throws NetworkError.
+ */
+export async function listProofUploads(
+  root: SdkContext,
+  input: { readonly solver: Address },
+  commitment: Commitment = "confirmed",
+  signal?: AbortSignal,
+): Promise<ProofUploadAccount[]> {
+  if (!input || typeof input.solver !== "string") {
+    throw new InvalidInputError("solver", "solver must be an address.");
+  }
+  const snapshots = await programAccounts(
+    scope(root, signal),
+    // No filter by size: it is the proof's.
+    [
+      { offset: 0, bytes: Uint8Array.of(PROOF_UPLOAD_DISCRIMINATOR) },
+      { offset: PROOF_UPLOAD_OFFSET.solver, bytes: addressBytes(input.solver) },
+    ],
+    commitment,
+  );
+  const out: ProofUploadAccount[] = [];
+  for (const snapshot of snapshots) {
+    const decoded = decodeProofUpload(snapshot.address, snapshot, root.program);
+    if (!decoded.ok) continue;
+    const { proof: _bytes, ...upload } = decoded.account;
+    out.push(upload);
   }
   return out;
 }

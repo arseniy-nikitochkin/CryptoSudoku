@@ -5412,6 +5412,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sudoku-prover-plonky3-wasm"
+version = "0.1.0"
+dependencies = [
+ "sudoku-circuit-plonky3",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "syn"
 version = "1.0.109"
 source = "registry+https://github.com/rust-lang/crates.io-index"

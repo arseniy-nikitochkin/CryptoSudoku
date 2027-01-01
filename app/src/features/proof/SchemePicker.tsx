@@ -5,7 +5,7 @@ import type { BoxSide } from "../../sudoku/index.ts";
 import { Badge, PROOF_SYSTEM_LABELS, toneClasses } from "../../ui/Badge.tsx";
 import { RadioChip } from "../../ui/CheckboxChip.tsx";
 import { IconAlert } from "../../ui/icons.tsx";
-import { ONE_PARTY_SETUP, UNAUDITED_VERIFIER } from "../bounty/WarningList.tsx";
+import { schemeWarning } from "../bounty/WarningList.tsx";
 import { deliveryText, type FigureMark, figureRows } from "./figures.ts";
 
 const SYSTEMS: readonly ProofSystem[] = ["groth16", "plonk", "stark"];
@@ -49,8 +49,7 @@ const MARK_TONE: Record<FigureMark, string> = {
 /**
  * The bounty's one proof scheme (spec 8 "Creating", 15.2): radio buttons
  * drawn as chips, under a heading per proof system in its tint, all in one
- * group, so exactly one is chosen. A scheme that is not built is marked as a
- * preview. Each figure is marked as measured, a spec estimate or a
+ * group, so exactly one is chosen. Each figure is marked as measured, a spec estimate or a
  * placeholder (`figures.ts`). Beside the choice, a scheme whose keys come
  * from one party carries its warning (15.6).
  */
@@ -158,11 +157,6 @@ function SchemeOption({
         label={
           <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
             {scheme.label}
-            {scheme.built ? null : (
-              <Badge appearance="outline" className="h-4 px-1.5 font-normal text-[0.625rem]">
-                preview
-              </Badge>
-            )}
             {scheme.devnetOnly ? (
               <Badge appearance="outline" className="h-4 px-1.5 font-normal text-[0.625rem]">
                 devnet only
@@ -172,11 +166,6 @@ function SchemeOption({
         }
         detail={`${scheme.toolchain} · ${deliveryText(scheme)}`}
       />
-      {scheme.built ? null : (
-        <p className="px-1 text-[0.625rem] text-ink-faint">
-          A preview: this scheme is not built, so only the simulation offers it, with a stub prover.
-        </p>
-      )}
       <dl
         aria-label={`${scheme.label}: figures for a ${size} board`}
         className="grid grid-cols-2 gap-x-4 gap-y-2.5 px-1 @[27rem]/scheme:grid-cols-4"
@@ -219,16 +208,14 @@ function SchemeOption({
           ))}
         </ul>
       ) : null}
-      {checked && scheme.built ? (
+      {checked ? (
         // Beside the choice (spec 8 "A one-party setup"), so that it is read with it.
         <p
           className="flex items-start gap-2.5 px-1 text-ink-muted text-sm animate-enter"
           data-warning={scheme.onePartySetup ? "one-party-setup" : "unaudited-verifier"}
         >
           <IconAlert size={16} className="mt-0.5 shrink-0 text-warning" />
-          <span className="min-w-0">
-            {scheme.onePartySetup ? ONE_PARTY_SETUP : UNAUDITED_VERIFIER}
-          </span>
+          <span className="min-w-0">{schemeWarning(scheme)}</span>
         </p>
       ) : null}
     </li>

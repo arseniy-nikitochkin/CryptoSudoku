@@ -7,9 +7,10 @@
  *
  * - The stages are drawn, not computed: the view says so, and that the shares
  *   are placeholders.
- * - For a STARK the upload and each verification step follow their
- *   transactions; each step names what it checks.
- * - A step the program refuses fails its stage.
+ * - For a STARK the upload follows its transactions; the four groups of the
+ *   verifier's checks play from the moment the one transaction that checks is
+ *   sent, and each names what it checks.
+ * - A proof the verifier refuses fails one group's stage.
  * - Once the run ends, its stages can be stepped through.
  * - A 9x9 board is drawn as a schematic of its own size, never the 4x4
  *   sample's values.
@@ -22,6 +23,7 @@ import { labInput } from "../../src/features/hood/sample.ts";
 import { starkTrack } from "../../src/features/hood/stark/track.ts";
 import type { StarkRun } from "../../src/features/hood/stark/types.ts";
 import { act } from "../helpers/app.tsx";
+import { puzzle } from "../helpers/sim.ts";
 import {
   advance,
   control,
@@ -42,16 +44,18 @@ import {
   waitFor,
 } from "./helpers.tsx";
 import {
+  CHUNKS,
   indexOf,
   starkRun,
+  submitSent,
   throughChunks,
   txBuilt,
-  verifyStep,
-  withFailedStep,
+  VERIFIER_STAGES,
+  withFailedSubmit,
 } from "./stark-helpers.tsx";
 
 // A loaded machine is slow to mount the whole app: the time is not what is tested.
-vi.setConfig({ testTimeout: 60_000 });
+vi.setConfig({ testTimeout: 180_000 });
 
 const ids = starkTrack.stages.map((s) => s.id);
 
@@ -62,7 +66,14 @@ let sample: StarkRun;
 beforeAll(async () => {
   good = await starkRun();
   wrong = await starkRun({ wrong: true });
-  big = await starkRun({ boxSide: 3 });
+  // The scheme is for 4x4 boards alone (spec 15.17), so no 9x9 run exists: the theatre is given the
+  // events of a 4x4 run with a 9x9 board beside them, to show that the drawings follow the board
+  // they are given and never the lab's sample.
+  const p = puzzle(3, 9);
+  big = {
+    ...good,
+    board: { boxSide: 3, givens: p.givens, solution: p.solution } as unknown as ProofRun["board"],
+  };
   sample = (await starkTrack.prepare(labInput("valid"))) as StarkRun;
 }, 90_000);
 
@@ -115,14 +126,15 @@ describe("a live run is drawn, not computed", () => {
     expect(line).toMatch(/placeholder/);
     expect(line).toMatch(/proving time divides among the prover's stages/);
     expect(root.textContent).toContain("Stub prover");
-    expect(root.textContent).toContain("Preview");
+    // The scheme is no preview any more: it is a scheme like the others, with a stub on the simulation.
+    expect(root.textContent).not.toContain("Preview");
   });
 
-  it("says that the upload and each verification step are transactions of their own, not that the verifier is one transaction", async () => {
+  it("says that each part of the upload is a transaction of its own and that one more transaction holds the verifier's stages", async () => {
     show(good);
     await ready();
     expect(document.querySelector("[data-hood-chunked]")?.textContent).toMatch(
-      /the upload and each verification step are transactions of their own/,
+      /Each part of the upload is a transaction of its own.*the verifier's stages then all happen inside one more transaction, the one that also records the winner and pays/,
     );
     expect(document.querySelector("[data-hood-one-transaction]")).toBeNull();
   });
@@ -159,62 +171,158 @@ describe("a live run is drawn, not computed", () => {
     }
     for (const id of ["lde", "fri", "queries"]) {
       await click(railButton(id));
-      expect(honestyTexts(), id).toContain(
-        "Placeholder: this stage's share of the stub's proving time",
-      );
+      expect(honestyTexts(), id).toContain("Placeholder: this stage's share of the proving time");
     }
     await click(railButton("proof"));
     expect(honestyTexts()).toContain(
-      "Placeholder: the stub's 24,000 proof bytes, in the toy proof's proportions",
+      "Placeholder: the stub's 47,092 random bytes, the size measured for a typical proof",
     );
+    expect(honestyTexts()).toContain("Placeholder: how the bytes divide, taken from the toy proof");
   });
 
-  it("the verification steps say the stub verifies nothing and its compute is a placeholder, beside the spec's 9.4 million", async () => {
+  it("the four groups of checks say they are drawn, that the stub verifies nothing, and the compute measured for the whole transaction", async () => {
     show(good);
     await ready();
-    for (const id of ["verify-transcript", "verify-queries", "verify-final"]) {
+    for (const id of VERIFIER_STAGES) {
       await click(railButton(id));
-      expect(honestyKinds(), id).toEqual(
-        expect.arrayContaining(["drawn", "stub", "placeholder", "estimate"]),
-      );
-      expect(honestyTexts(), id).toContain(
-        "Placeholder: the compute each step reports, from the stub",
-      );
-      expect(honestyTexts(), id).toContain(
-        "Spec 15.7: about 9.4 million compute units in all, the target of an unfinished verifier",
-      );
-      expect(drawingText()?.desc, id).toMatch(
-        /The stub verifies nothing: the steps are real transactions, the checks are drawn, not computed/,
-      );
+      expect(honestyKinds(), id).toEqual(expect.arrayContaining(["drawn", "stub", "measured"]));
+      expect(
+        honestyTexts().some((t) =>
+          /^Measured: about 509,000 compute units for the whole transaction/.test(t),
+        ),
+        id,
+      ).toBe(true);
+      expect(drawingText()?.desc, id).toMatch(/The checks are drawn, not computed/);
+      expect(drawingText()?.desc, id).toMatch(/of the verifier's checks/);
     }
   });
 
-  it("the upload and the final transaction are the stub's own transactions, drawn from their events", async () => {
+  it("the upload and the transaction that checks are the stub's own transactions, drawn from their events", async () => {
     show(good);
     await ready();
     await click(railButton("upload"));
     expect(opens(honestyTexts(), "Stub")).toBe(true);
     expect(document.querySelector("[data-hood-stage-view]")?.parentElement?.textContent).toMatch(
-      /Confirmed25 of 25/,
+      new RegExp(`Confirmed${CHUNKS} of ${CHUNKS}`),
     );
-    await click(railButton("final-transaction"));
-    expect(opens(honestyTexts(), "Stub")).toBe(true);
-    expect(drawingText()?.desc).toMatch(/Its state: confirmed/);
   });
+});
+
+describe("the words of a live run use the scheme's own numbers (spec 15.17)", () => {
+  // The drawing keeps the lab's smaller toy numbers, and the stage says so beside the real ones.
+  const stage = () =>
+    document.querySelector("[data-hood-stage-view]")?.parentElement?.textContent ?? "";
+
+  it.each([
+    ["trace", [/Rows64/, /Columns16/, /16 columns/, /64 rows/]],
+    [
+      "lde",
+      [/Blowup64/, /64 times as many/, /4 times as many/, /real proof goes to 64 times as many/],
+    ],
+    [
+      "grinding",
+      [
+        /Bits16/,
+        /16 zero bits/,
+        /65,536 tries/,
+        /drawing asks for 8 zero bits/,
+        /real proof needs 16/,
+      ],
+    ],
+    [
+      "queries",
+      [/Queries22/, /22 random query positions/, /drawing shows 4 queries/, /answers 22/],
+    ],
+    ["fri", [/folds by 8, by 8 and by 2/, /folds in half, four times/]],
+  ] as const)(
+    "the %s stage names the real numbers and says the drawing keeps the lab's",
+    async (id, patterns) => {
+      show(good);
+      await ready();
+      await click(railButton(id));
+      for (const pattern of patterns) expect(stage(), String(pattern)).toMatch(pattern);
+    },
+  );
+
+  it("the words of the stages say no number of the lab's toy where the scheme's own is meant", async () => {
+    show(good);
+    await ready();
+    await click(railButton("queries"));
+    expect(stage()).not.toMatch(/draws 4 random query positions/);
+    await click(railButton("grinding"));
+    expect(stage()).not.toMatch(/ends in 8 zero bits/);
+    await click(railButton("lde"));
+    expect(stage()).not.toMatch(/reads it at 4 times as many new points/);
+  });
+});
+
+describe("a run that ends during the upload", () => {
+  /** The run cut after its tenth part, and ended as `outcome` says, with no verifier reached. */
+  function endedInUpload(outcome: "failed" | "cancelled", error: object): ProofRun["events"] {
+    const kept = throughChunks(good, 10);
+    const last = kept[kept.length - 1] as ProofRun["events"][number];
+    return [
+      ...kept,
+      {
+        seq: last.seq + 1,
+        at: last.at + 50,
+        slot: last.slot,
+        unixTimestamp: last.unixTimestamp,
+        operationId: last.operationId,
+        simulated: true,
+        type: "operation.finished",
+        kind: "prove-and-submit",
+        outcome,
+        error,
+        result: null,
+      } as unknown as ProofRun["events"][number],
+    ];
+  }
+
+  it.each([
+    [
+      "the network gave no answer",
+      "failed",
+      {
+        kind: "network",
+        reason: "timeout",
+        raw: "x",
+        txId: null,
+        mayHaveLanded: false,
+        upload: "left",
+      },
+    ],
+    ["it was stopped", "cancelled", { kind: "cancelled", upload: "left" }],
+  ] as const)(
+    "when %s, the upload stage does not stay active and no later stage is reached",
+    async (_why, outcome, error) => {
+      const events = endedInUpload(outcome, error);
+      fakeFrames({ date: lastProveOp(events).lastAt + 5_000 });
+      show(good, events);
+      await ready();
+      const status = railStatuses();
+      expect(status.upload).not.toBe("active");
+      expect(status.upload).not.toBe("done");
+      for (const id of VERIFIER_STAGES) expect(status[id], id).not.toBe("done");
+      expect(status.verdict).not.toBe("done");
+      expect(Object.values(status)).not.toContain("active");
+    },
+  );
 });
 
 describe("while the run goes on", () => {
   it("shows the stage the run is at, with no playback controls and no jumping while it runs", async () => {
-    cut(good, upTo(good, verifyStep(3, "sending")));
+    // The transaction that checks was sent a moment ago: the first group plays.
+    cut(good, upTo(good, submitSent(good)), 100);
     await ready();
-    expect(shownStage()).toBe("verify-queries");
+    expect(shownStage()).toBe("verify-transcript");
     expect(shownStatus()).toBe("active");
     expect(railStatuses()).toMatchObject({
       upload: "done",
-      "verify-transcript": "done",
-      "verify-queries": "active",
-      "verify-final": "upcoming",
-      "final-transaction": "upcoming",
+      "verify-transcript": "active",
+      "verify-grinding": "upcoming",
+      "verify-folds": "upcoming",
+      "verify-paths": "upcoming",
       verdict: "upcoming",
     });
     for (const name of ["Play", "Pause", "Restart", "Previous stage", "Next stage"])
@@ -222,77 +330,63 @@ describe("while the run goes on", () => {
     for (const id of ids) expect(railButton(id), id).toBeNull();
     expect(
       document
-        .querySelector('li[data-hood-stage="verify-queries"] [aria-label]')
+        .querySelector('li[data-hood-stage="verify-transcript"] [aria-label]')
         ?.getAttribute("aria-label"),
-    ).toBe("Stage 14 of 17: Steps 2 to 7: queries, in 6 batches, now");
+    ).toBe("Stage 13 of 17: Transcript and out-of-domain check, now");
   });
 
-  it("the upload shows how many chunks have been confirmed", async () => {
+  it("the upload shows how many parts have been confirmed", async () => {
     cut(good, throughChunks(good, 10));
     await ready();
     expect(shownStage()).toBe("upload");
     expect(drawingText()?.desc).toMatch(/10 confirmed so far/);
+    expect(drawingText()?.desc).toMatch(/in 49 parts of at most 967 bytes/);
     expect(document.querySelector("[data-hood-stage-view]")?.parentElement?.textContent).toMatch(
-      /Confirmed10 of 25/,
+      new RegExp(`Confirmed10 of ${CHUNKS}`),
     );
   });
 
-  it("each step is named with what it checks, as its transaction is sent", async () => {
-    const topics: Array<[number, RegExp]> = [
-      [0, /Verification step 1 of 8: Transcript, grinding and out-of-domain check/],
-      [7, /Verification step 8 of 8: Final polynomial/],
+  it("each group is named with what it checks, and says it is one of four inside one transaction", async () => {
+    const titles = [
+      /Transcript and out-of-domain check: group 1 of 4 of the verifier's checks/,
+      /Grinding check: group 2 of 4 of the verifier's checks/,
+      /Folding check: group 3 of 4 of the verifier's checks/,
+      /Merkle path check: group 4 of 4 of the verifier's checks/,
     ];
-    for (const [k, topic] of topics) {
+    const starts = [100, 4_300, 6_700, 11_500];
+    for (const [k, title] of titles.entries()) {
       cleanup();
-      cut(good, upTo(good, verifyStep(k, "sending")));
+      cut(good, upTo(good, submitSent(good)), starts[k]);
       await ready();
-      expect(drawingText()?.desc, `step ${k + 1}`).toMatch(topic);
+      expect(shownStage(), `group ${k + 1}`).toBe(VERIFIER_STAGES[k]);
+      expect(drawingText()?.desc, `group ${k + 1}`).toMatch(title);
+      expect(drawingText()?.desc, `group ${k + 1}`).toMatch(/one transaction/i);
       expect(shownStatus()).toBe("active");
     }
     cleanup();
-    cut(good, upTo(good, verifyStep(4, "sending")));
+    cut(good, upTo(good, submitSent(good)), 6_700);
     await ready();
-    expect(shownStage()).toBe("verify-queries");
-    expect(drawingText()?.desc).toMatch(/Verification step 5 of 8: Queries, batch 4 of 6/);
-    expect(summary()).toMatch(/^Steps 2 to 7 go through the 4 queries, one transaction per step/);
-    expect(summary()).toMatch(/hashes up its path to the committed root/);
+    expect(summary()).toMatch(/the program works out D from the opened rows/);
   });
 
-  it("once the six batches are confirmed, the stage lists each, named with what it checks, in order", async () => {
+  it("once the run has ended, each group lists what it checks, in the program's order", async () => {
     show(good);
     await ready();
-    await click(railButton("verify-queries"));
-    const desc = drawingText()?.desc ?? "";
-    expect(desc).toMatch(/Steps 2 to 7 of 8, one transaction each: the queries, in 6 batches/);
-    const batches = [1, 2, 3, 4, 5, 6].map(
-      (k) => new RegExp(`step ${k + 1}, queries, batch ${k} of 6: confirmed`),
-    );
-    let at = -1;
-    for (const b of batches) {
-      const m = desc.match(b);
-      expect(m, b.source).not.toBeNull();
-      expect(m?.index as number).toBeGreaterThan(at);
-      at = m?.index as number;
-    }
-  });
-
-  it("the verification steps are listed with the stub's compute, each under the 1.2 million a step may use", async () => {
-    show(good);
-    await ready();
-    await click(railButton("verify-queries"));
+    await click(railButton("verify-transcript"));
     const facts =
       document.querySelector("[data-hood-stage-view]")?.parentElement?.textContent ?? "";
-    expect(facts).toMatch(/Steps2 to 7/);
-    expect(facts).toMatch(/Confirmed6 of 6/);
-    expect(facts).toMatch(/Limit per step1,200,000 CU/);
+    expect(facts).toMatch(/Limit per transaction1,400,000 CU/);
+    expect(facts).toMatch(/Compute in the simulation[\d,]+ CU/);
+    await click(railButton("verify-paths"));
+    expect(view()).toMatch(/Merkle path check/);
+    expect(summary()).toMatch(/goes up its Merkle path/);
   });
 
-  it("the final transaction is drawn from its own transaction: sending, then done once it has landed", async () => {
-    cut(good, upTo(good, txBuilt("submit-buffered-proof")));
+  it("the transaction that checks is drawn from its own events: the groups have not begun before it is sent", async () => {
+    cut(good, upTo(good, txBuilt("submit-proof")));
     await ready();
-    expect(shownStage()).toBe("final-transaction");
-    expect(shownStatus()).toBe("active");
-    expect(drawingText()?.desc).toMatch(/Its state: sending/);
+    expect(shownStage()).toBe("upload");
+    expect(railStatuses()["verify-transcript"]).toBe("upcoming");
     expect(railStatuses().verdict).toBe("upcoming");
   });
 
@@ -312,56 +406,44 @@ describe("while the run goes on", () => {
   });
 });
 
-describe("a step the program refuses", () => {
-  it("fails its stage, marks the later ones as not reached, fails the verdict and says what was refused", async () => {
-    const events = withFailedStep(good, 3);
+describe("a proof the verifier refuses", () => {
+  /** The failed stage among the four, read from the rail. */
+  const failedGroup = () => VERIFIER_STAGES.find((id) => railStatuses()[id] === "failed");
+
+  it("fails one group's stage, marks the later ones as not reached, fails the verdict and says what was refused", async () => {
+    const events = withFailedSubmit(good);
     fakeFrames({ date: lastProveOp(events).lastAt + 120_000 });
     show(good, events);
     await ready();
     await advance(5_000);
-    expect(railStatuses()).toMatchObject({
-      upload: "done",
-      "verify-transcript": "done",
-      "verify-queries": "failed",
-      "verify-final": "not-reached",
-      "final-transaction": "not-reached",
-      verdict: "failed",
+    const failed = failedGroup();
+    expect(failed).toBeDefined();
+    const at = VERIFIER_STAGES.indexOf(failed as (typeof VERIFIER_STAGES)[number]);
+    VERIFIER_STAGES.forEach((id, k) => {
+      if (k < at) expect(railStatuses()[id], id).toBe("done");
+      if (k > at) expect(railStatuses()[id], id).toBe("not-reached");
     });
-    for (const id of ["verify-final", "final-transaction"]) expect(railButton(id), id).toBeNull();
-    expect(railButton("verify-queries")).not.toBeNull();
+    expect(railStatuses().upload).toBe("done");
+    expect(railStatuses().verdict).toBe("failed");
+    for (const id of VERIFIER_STAGES.slice(at + 1)) expect(railButton(id), id).toBeNull();
+    expect(railButton(failed as string)).not.toBeNull();
     expect(shownStage()).toBe("verdict");
     expect(view()).toContain("Rejected");
     expect(summary().length).toBeGreaterThan(20);
     expect(summary()).toMatch(/rejected|refused|InvalidProof|verifier/i);
   });
 
-  it("step 1 refused fails the first verification stage, and nothing of the later stages is reached", async () => {
-    const events = withFailedStep(good, 0);
-    fakeFrames({ date: lastProveOp(events).lastAt + 120_000 });
-    show(good, events);
-    await ready();
-    await advance(5_000);
-    expect(railStatuses()["verify-transcript"]).toBe("failed");
-    expect(railStatuses()["verify-queries"]).toBe("not-reached");
-    expect(railStatuses().verdict).toBe("failed");
-    await click(railButton("verify-transcript"));
-    expect(shownStatus()).toBe("failed");
-  });
-
   it("a failed run can be stepped through, over the stages it reached", async () => {
-    const events = withFailedStep(good, 7);
+    const events = withFailedSubmit(good);
     fakeFrames({ date: lastProveOp(events).lastAt + 120_000 });
     show(good, events);
     await ready();
     await advance(5_000);
     expect(shownStage()).toBe("verdict");
+    const failed = failedGroup() as string;
     await click(control("Previous stage"));
-    expect(shownStage()).toBe("verify-final");
+    expect(shownStage()).toBe(failed);
     expect(shownStatus()).toBe("failed");
-    await click(control("Previous stage"));
-    expect(shownStage()).toBe("verify-queries");
-    expect(shownStatus()).toBe("done");
-    await click(control("Next stage"));
     await click(control("Next stage"));
     expect(shownStage()).toBe("verdict");
     expect(control("Next stage")?.getAttribute("aria-disabled")).toBe("true");
@@ -505,13 +587,18 @@ describe("a board that is not the lab's sample", () => {
     const statementGrid = [...(shownSvg()?.querySelectorAll("path") ?? [])].filter((p) =>
       /^M[\d.]+ [\d.]+V/.test(p.getAttribute("d") ?? ""),
     ).length;
+    // The drawing is of the board it was given; the words and facts are the scheme's own numbers.
     await click(railButton("trace"));
-    expect(summary()).toMatch(/one row per cell, 81 rows/);
     expect(drawingText()?.desc).toMatch(/81 rows/);
     expect(shownSvg()?.textContent).toContain("81 rows");
+    const trace =
+      document.querySelector("[data-hood-stage-view]")?.parentElement?.textContent ?? "";
+    expect(trace).toMatch(/Rows64/);
+    expect(trace).toMatch(/Columns16/);
+    expect(summary()).not.toMatch(/81 rows/);
     await click(railButton("lde"));
     expect(drawingText()?.desc).toMatch(/81 values/);
-    // The same stage of a 4x4 live run draws a smaller grid and says 16.
+    // The same stage of a 4x4 live run draws a smaller grid.
     cleanup();
     show(good);
     await ready();
@@ -520,9 +607,6 @@ describe("a board that is not the lab's sample", () => {
       /^M[\d.]+ [\d.]+V/.test(p.getAttribute("d") ?? ""),
     ).length;
     expect(statementGrid).toBeGreaterThan(small);
-    await click(railButton("trace"));
-    expect(shownSvg()?.textContent).toContain("16 rows");
-    expect(shownSvg()?.textContent).not.toContain("81 rows");
   });
 
   it("no stage of a 9x9 live run shows a value of the lab's toy computation", async () => {
@@ -541,14 +625,14 @@ describe("a board that is not the lab's sample", () => {
     for (const value of sampleValues()) expect(shown, value).not.toContain(value);
   });
 
-  it("the stages of a 9x9 run say its sizes where they matter: 81 trace rows, the stub's 24,000 bytes in 25 chunks, 8 steps", async () => {
+  it("the stages of a 9x9 run say its sizes where they matter: 81 trace rows, the stub's 47,092 bytes in 49 parts, four groups of checks", async () => {
     show(big);
     await ready();
     await click(railButton("proof"));
-    expect(summary()).toMatch(/24,000 placeholder bytes/);
+    expect(summary()).toMatch(/47,092 bytes/);
     await click(railButton("upload"));
-    expect(summary()).toMatch(/24,000 bytes take 25/);
-    await click(railButton("verify-final"));
-    expect(drawingText()?.desc).toMatch(/Verification step 8 of 8/);
+    expect(summary()).toMatch(/47,092 bytes take 49 transactions/);
+    await click(railButton("verify-paths"));
+    expect(drawingText()?.desc).toMatch(/group 4 of 4 of the verifier's checks/);
   });
 });

@@ -88,7 +88,7 @@ const SUBLINE: Readonly<Record<Kind, string>> = {
   "not-landed": "It did not land on-chain in time",
   stopped: "The run ended before a winner was recorded",
   unknown: "Not known whether the transaction landed",
-  "unknown-step": "Not known whether an earlier step landed",
+  "unknown-step": "Not known whether the upload landed",
   waiting: "The verdict follows the transaction's result",
 };
 
@@ -440,7 +440,7 @@ function verdictHints(kind: Kind): readonly HoodHint[] {
           : unknown
             ? "The transaction was signed, but the network has not said whether it landed."
             : kind === "unknown-step"
-              ? "A step's transaction was signed, but the network has not said whether it landed. The final transaction was never signed, so nobody is paid."
+              ? "A transaction of the upload was signed, but the network has not said whether it landed. The one that checks the proof and pays was never signed, so nobody is paid."
               : "Nothing is recorded and nobody is paid.",
       links: ["winner", "prize"],
     },
@@ -478,7 +478,7 @@ function verdictDescribe(ctx: HoodContext<unknown>, kind: Kind): string {
     case "unknown":
       return "The puzzle, its solution hidden, beside a seal with a question mark: outcome not known. The transaction was signed, but the network has not said whether it landed. It is not known whether the winner record was created or the prize paid.";
     case "unknown-step":
-      return "The puzzle, its solution hidden, beside a seal with a question mark: outcome not known. A step's transaction was signed, but the network has not said whether it landed. The final transaction was never signed, so no winner record is created and no prize is paid.";
+      return "The puzzle, its solution hidden, beside a seal with a question mark: outcome not known. A transaction of the upload was signed, but the network has not said whether it landed. The one that checks the proof and pays was never signed, so no winner record is created and no prize is paid.";
     default:
       return `The puzzle, its solution hidden, beside a seal with a cross: ${HEADLINE[kind].toLowerCase()}. ${ctx.outcome.reason ?? ""} No winner record is created and no prize is paid.`;
   }

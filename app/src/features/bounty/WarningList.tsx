@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
+import type { SchemeInfo } from "../../chain/schemes.ts";
 import type { BountyWarning, MintExtension, SolverWarning } from "../../chain/types.ts";
 import { shortenAddress } from "../../lib/format.ts";
 import { IconAlert } from "../../ui/icons.tsx";
@@ -20,6 +21,16 @@ export const ONE_PARTY_SETUP =
 /** The warning about a scheme whose only such weakness is the program's own verifier (spec 15.16). */
 export const UNAUDITED_VERIFIER =
   "The program's check of proofs of this scheme was written for this project, and nobody outside it has audited it. A mistake in it could let someone take the prizes without solving, so this scheme is for devnet only, where tokens have no value.";
+
+/** What the STARK's pages add to it (spec 15.17 "What clients say"). */
+export const STARK_SECURITY =
+  "This scheme is proven to give 81 bits of security, less than the 100 or more that real money would need.";
+
+/** The warning beside a scheme that is chosen or proved with. */
+export function schemeWarning(scheme: SchemeInfo): string {
+  if (scheme.onePartySetup) return ONE_PARTY_SETUP;
+  return scheme.system === "stark" ? `${UNAUDITED_VERIFIER} ${STARK_SECURITY}` : UNAUDITED_VERIFIER;
+}
 
 function sentence(warning: AnyWarning): ReactNode {
   switch (warning.kind) {
