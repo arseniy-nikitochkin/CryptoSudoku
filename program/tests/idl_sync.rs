@@ -19,7 +19,7 @@ use solana_instruction::{error::InstructionError, AccountMeta, Instruction as Ix
 use sudoku_bounty::{
     error::SudokuBountyError,
     instruction::Instruction,
-    state::{Bounty, Submission, WinnerRecord},
+    state::{Bounty, ProofUpload, Submission, WinnerRecord},
 };
 
 fn idl() -> Value {
@@ -55,7 +55,7 @@ fn instruction_discriminants_match_the_program_both_ways() {
             accepted.push((format!("{instruction:?}"), u64::from(byte)));
         }
     }
-    assert_eq!(accepted.len(), 12);
+    assert_eq!(accepted.len(), 17);
     let mut listed_sorted = listed.clone();
     listed_sorted.sort();
     let mut accepted_sorted = accepted.clone();
@@ -65,7 +65,7 @@ fn instruction_discriminants_match_the_program_both_ways() {
 
 /// Every variant, listed once. The `match` makes the compiler refuse a new
 /// variant that is missing from this test.
-const ALL_ERRORS: [SudokuBountyError; 40] = {
+const ALL_ERRORS: [SudokuBountyError; 41] = {
     use SudokuBountyError::*;
     [
         UnsupportedVersion,
@@ -108,6 +108,7 @@ const ALL_ERRORS: [SudokuBountyError; 40] = {
         InvalidProofPoint,
         InvalidProof,
         InvalidVerifyingKey,
+        UploadOutOfBounds,
     ]
 };
 
@@ -154,7 +155,8 @@ fn every_variant_is_in_the_list(e: SudokuBountyError) {
         | InvalidProofLength
         | InvalidProofPoint
         | InvalidProof
-        | InvalidVerifyingKey => {}
+        | InvalidVerifyingKey
+        | UploadOutOfBounds => {}
     }
 }
 
@@ -177,10 +179,10 @@ fn error_names_and_codes_match_the_program_both_ways() {
     listed.sort();
     program.sort();
     assert_eq!(listed, program);
-    // The codes are the consecutive run 6000..=6039 of spec 5.7.
+    // The codes are the consecutive run 6000..=6040 of spec 5.7.
     let mut codes: Vec<u64> = program.iter().map(|(_, c)| *c).collect();
     codes.sort();
-    assert_eq!(codes, (6000..6040).collect::<Vec<u64>>());
+    assert_eq!(codes, (6000..6041).collect::<Vec<u64>>());
 }
 
 fn width(ty: &Value) -> usize {
@@ -335,7 +337,39 @@ fn winner_record_layout_matches_the_program_accessors() {
 }
 
 #[test]
+fn proof_upload_layout_matches_the_program_accessors() {
+    let idl = idl();
+    let (fields, size) = layout(&idl, "ProofUpload");
+    // The header of spec 15.10; the proof is every byte after it.
+    assert_eq!(size, 68, "spec 15.10");
+    assert_eq!(size, ProofUpload::LEN);
+    let mut data = pattern(size);
+    data[0] = 100;
+    let u = ProofUpload::from_bytes(&data).expect("exact size");
+    compare(
+        &fields,
+        &data,
+        vec![
+            ("discriminator", vec![u.discriminator()]),
+            ("version", vec![u.version()]),
+            ("bump", vec![u.bump()]),
+            ("reserved", vec![u.reserved()]),
+            ("bounty", u.bounty().as_ref().to_vec()),
+            ("solver", u.solver().as_ref().to_vec()),
+        ],
+    );
+    // The proof starts at a multiple of four bytes (spec 15.10, "reserved").
+    assert_eq!(size % 4, 0);
+}
+
+#[test]
 fn the_program_refuses_data_of_another_size() {
+    for len in [ProofUpload::LEN - 1, ProofUpload::LEN + 1, 0] {
+        assert!(
+            ProofUpload::from_bytes(&vec![0; len]).is_err(),
+            "proof upload header of {len}"
+        );
+    }
     for len in [WinnerRecord::LEN - 1, WinnerRecord::LEN + 1] {
         assert!(
             WinnerRecord::from_bytes(&vec![0; len]).is_err(),
@@ -384,6 +418,13 @@ fn valid_data(name: &str) -> Vec<u8> {
         "SubmitProofSol" => vec![9, 0, 0, 0, 0],
         "SubmitProofToken" => vec![10, 0, 0, 0, 0],
         "CloseWinnerRecord" => vec![11],
+        // length 0.
+        "ResizeProofUpload" => vec![12, 0, 0, 0, 0],
+        // offset 0 and an empty chunk.
+        "WriteProofUpload" => vec![13, 0, 0, 0, 0, 0, 0, 0, 0],
+        "CloseProofUpload" => vec![14],
+        "SubmitUploadedProofSol" => vec![15],
+        "SubmitUploadedProofToken" => vec![16],
         other => panic!("unknown instruction {other}"),
     }
 }
@@ -422,6 +463,11 @@ fn each_instruction_needs_exactly_the_accounts_the_idl_lists() {
         ("SubmitProofSol", 4),
         ("SubmitProofToken", 8),
         ("CloseWinnerRecord", 3),
+        ("ResizeProofUpload", 4),
+        ("WriteProofUpload", 2),
+        ("CloseProofUpload", 2),
+        ("SubmitUploadedProofSol", 5),
+        ("SubmitUploadedProofToken", 9),
     ];
     for (name, count) in expected {
         let listed = array(&idl, "instructions")

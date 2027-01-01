@@ -637,8 +637,8 @@ fn create_with_too_few_accounts_fails() {
 fn an_unknown_discriminator_and_empty_data_fail() {
     let m = mollusk();
     let creator = unique();
-    // 0 to 11 are instructions (spec 5.3); 12 is the first unknown byte.
-    for data in [vec![], vec![12u8], vec![255u8]] {
+    // 0 to 16 are instructions (spec 5.3); 17 is the first unknown byte.
+    for data in [vec![], vec![17u8], vec![255u8]] {
         let res = create_case(&creator, &CreateArgs::new(1))
             .data(data)
             .run(&m);

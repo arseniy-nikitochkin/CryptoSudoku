@@ -18,3 +18,8 @@ pub mod curve;
 pub mod plonk;
 #[path = "../../../../src/admission/proof/scalar.rs"]
 pub mod scalar;
+// The STARK verifier itself, recorded by the hasher.
+#[path = "../../../../src/admission/proof/stark.rs"]
+pub mod stark;
+// The same text with its private items public (see `build.rs`).
+include!(concat!(env!("OUT_DIR"), "/stark_exposed.rs"));

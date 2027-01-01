@@ -4,7 +4,7 @@
 mod support;
 
 use solana_address::Address;
-use sudoku_bounty_client::accounts::{Bounty, Submission, WinnerRecord};
+use sudoku_bounty_client::accounts::{Bounty, ProofUpload, Submission, WinnerRecord};
 use sudoku_bounty_client::SUDOKU_BOUNTY_ID;
 use support::*;
 
@@ -186,6 +186,55 @@ fn winner_record_create_pda_equals_the_runtimes_result_for_every_bump() {
         );
         assert_eq!(
             WinnerRecord::create_pda(bounty, solver, bump),
+            expected,
+            "bump {bump}"
+        );
+        if bump != canonical && expected.is_ok() {
+            non_canonical_ok += 1;
+        }
+    }
+    assert!(non_canonical_ok > 0 || canonical == 255);
+}
+
+#[test]
+fn proof_upload_find_pda_matches_the_spec_seeds() {
+    for (bounty, solver) in [(1u8, 2u8), (3, 4), (5, 6), (7, 8), (2, 1), (4, 3)] {
+        let (bounty, solver) = (distinct(bounty), distinct(solver));
+        let expected = Address::find_program_address(
+            &[b"proof", bounty.as_ref(), solver.as_ref()],
+            &program_id(),
+        );
+        assert_eq!(ProofUpload::find_pda(&bounty, &solver), expected);
+        // Neither the Submission's nor the WinnerRecord's address: the prefixes differ.
+        assert_ne!(
+            ProofUpload::find_pda(&bounty, &solver).0,
+            Submission::find_pda(&bounty, &solver).0
+        );
+        assert_ne!(
+            ProofUpload::find_pda(&bounty, &solver).0,
+            WinnerRecord::find_pda(&bounty, &solver).0
+        );
+    }
+    // The order of the two keys matters.
+    assert_ne!(
+        ProofUpload::find_pda(&distinct(1), &distinct(2)).0,
+        ProofUpload::find_pda(&distinct(2), &distinct(1)).0
+    );
+    assert_eq!(ProofUpload::PREFIX, b"proof");
+}
+
+#[test]
+fn proof_upload_create_pda_equals_the_runtimes_result_for_every_bump() {
+    let (bounty, solver) = (distinct(3), distinct(4));
+    let canonical = ProofUpload::find_pda(&bounty, &solver).1;
+    let mut non_canonical_ok = 0;
+    for bump in 0..=255u8 {
+        let expected = Address::create_program_address(
+            &[b"proof", bounty.as_ref(), solver.as_ref(), &[bump]],
+            &program_id(),
+        );
+        assert_eq!(
+            ProofUpload::create_pda(bounty, solver, bump),
             expected,
             "bump {bump}"
         );

@@ -146,6 +146,8 @@ pub enum SudokuBountyError {
     InvalidProof = 6038,
     /// A key compiled into this build does not fit its scheme and board size.
     InvalidVerifyingKey = 6039,
+    /// A chunk would be written past the end of a proof upload.
+    UploadOutOfBounds = 6040,
 }
 
 impl From<SudokuBountyError> for ProgramError {

@@ -130,6 +130,9 @@ pub enum SudokuBountyError {
     /// 6039 - A verifying key in this build does not fit its scheme and board size
     #[error("A verifying key in this build does not fit its scheme and board size")]
     InvalidVerifyingKey = 0x1797,
+    /// 6040 - The chunk would go past the end of the proof upload
+    #[error("The chunk would go past the end of the proof upload")]
+    UploadOutOfBounds = 0x1798,
 }
 
 impl From<SudokuBountyError> for solana_program_error::ProgramError {

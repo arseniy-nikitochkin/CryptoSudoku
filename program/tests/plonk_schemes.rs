@@ -264,8 +264,8 @@ fn a_bounty_that_is_not_in_proof_mode_or_has_no_such_scheme_refuses_the_proof() 
         fx.bounty.mode = mode;
         fails(&fx, &proof, T, UNSUPPORTED_MODE);
     }
-    // Ids 1 to 4 are the schemes of the devnet build; 0 and above 4 name none.
-    for lacking in [0u16, 5, 6, u16::MAX] {
+    // Ids 1 to 5 are the schemes of the devnet build; 0 and above 5 name none.
+    for lacking in [0u16, 6, 7, u16::MAX] {
         let mut fx = fx(2);
         fx.bounty.scheme = lacking;
         fails(&fx, &proof, T, UNSUPPORTED_SCHEME);
@@ -460,7 +460,7 @@ fn a_token_proof_after_the_expiry_or_for_a_scheme_without_a_key_is_refused() {
             .run(&mollusk_tokens_devnet_at(RD));
         assert_eq!(res.raw_result, Err(custom(BOUNTY_EXPIRED)), "{kind:?}");
         let mut fx = tok(kind);
-        fx.tok.bounty.scheme = 5;
+        fx.tok.bounty.scheme = 6;
         let res = fx
             .submit_case(&proof_of("valid", 2), 2 * TOKEN_PRIZE)
             .run(&mollusk_tokens_devnet_at(T));

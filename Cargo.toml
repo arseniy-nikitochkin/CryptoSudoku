@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["program", "program/tests/verifier-harness", "program/tests/hash-recording", "crates/sudoku-core", "circuits/arkworks", "circuits/arkworks-wasm", "clients/rust", "sdk/rust", "cli"]
+members = ["program", "program/tests/verifier-harness", "program/tests/hash-recording", "crates/sudoku-core", "circuits/arkworks", "circuits/arkworks-wasm", "circuits/plonky3", "clients/rust", "sdk/rust", "cli"]
 # A record of milestone M11 with its own lock file.
 exclude = ["prototypes"]
 
@@ -67,4 +67,45 @@ opt-level = 3
 [profile.dev.package."ark-snark@0.6.0"]
 opt-level = 3
 [profile.dev.package."ark-std@0.6.0"]
+opt-level = 3
+[profile.dev.package."p3-challenger"]
+opt-level = 3
+[profile.dev.package."p3-commit"]
+opt-level = 3
+[profile.dev.package."p3-dft"]
+opt-level = 3
+[profile.dev.package."p3-field"]
+opt-level = 3
+[profile.dev.package."p3-fri"]
+opt-level = 3
+[profile.dev.package."p3-koala-bear"]
+opt-level = 3
+[profile.dev.package."p3-matrix"]
+opt-level = 3
+[profile.dev.package."p3-merkle-tree"]
+opt-level = 3
+[profile.dev.package."p3-monty-31"]
+opt-level = 3
+[profile.dev.package."p3-symmetric"]
+opt-level = 3
+[profile.dev.package."p3-uni-stark"]
+opt-level = 3
+# Plonky3's prover panics in a debug build on a trace that breaks a constraint. The
+# tests of the STARK scheme (spec 15.17) need the proof of such a trace, as a release
+# build gives it, to show that the verifiers refuse it.
+debug-assertions = false
+[profile.dev.package."p3-util"]
+opt-level = 3
+[profile.dev.package."sudoku-circuit-plonky3"]
+opt-level = 3
+[profile.dev.package."sha2@0.11.3"]
+opt-level = 3
+# The program's verifier of the STARK scheme hashes thousands of times per proof
+# (spec 15.17); its tests verify thousands of damaged proofs. The host's SHA-256.
+[profile.dev.package."sha2@0.10.9"]
+opt-level = 3
+[profile.dev.package."solana-sha256-hasher"]
+opt-level = 3
+# The program's own code, for the same reason. Overflow checks and debug assertions stay on.
+[profile.dev.package."sudoku-bounty"]
 opt-level = 3

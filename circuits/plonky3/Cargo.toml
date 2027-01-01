@@ -1,0 +1,36 @@
+[package]
+name = "sudoku-circuit-plonky3"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+description = "The constraints, prover and proof converter of the STARK scheme (spec 15.17)"
+
+[dependencies]
+# The proof system (spec 4.2). Used by the prover and by tests, never by the program.
+p3-air = "=0.8.0"
+p3-challenger = "=0.8.0"
+p3-commit = "=0.8.0"
+p3-dft = "=0.8.0"
+p3-field = "=0.8.0"
+p3-fri = "=0.8.0"
+p3-koala-bear = "=0.8.0"
+p3-matrix = "=0.8.0"
+p3-merkle-tree = "=0.8.0"
+p3-symmetric = "=0.8.0"
+p3-uni-stark = "=0.8.0"
+# The versions already in Cargo.lock: the random generator whose traits Plonky3
+# takes, and SHA-256.
+rand = { version = "=0.10.5", default-features = false, features = ["std_rng"] }
+sha2 = { version = "=0.11.3", default-features = false }
+thiserror = "=2.0.21"
+
+[dev-dependencies]
+# The rules' reference for the agreement tests (spec 15.13).
+sudoku-core.workspace = true
+
+[features]
+# Records what Plonky3 hashes, for the test of the program's parameters file.
+recording = []
+
+[lints]
+workspace = true

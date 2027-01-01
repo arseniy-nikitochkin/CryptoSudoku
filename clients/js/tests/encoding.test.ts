@@ -1,4 +1,4 @@
-// The bytes and the account lists of the twelve instructions, against spec 5.3
+// The bytes and the account lists of the seventeen instructions, against spec 5.3
 // built by hand: a one-byte discriminator, arguments in fixed little-endian
 // layout, a u32 length prefix before each byte argument, and the account order,
 // signer and writable flags of the tables.
@@ -26,6 +26,11 @@ import {
   getSubmitProofSolInstruction,
   getSubmitProofTokenInstruction,
   getCloseWinnerRecordInstruction,
+  getResizeProofUploadInstruction,
+  getWriteProofUploadInstruction,
+  getCloseProofUploadInstruction,
+  getSubmitUploadedProofSolInstruction,
+  getSubmitUploadedProofTokenInstruction,
   identifySudokuBountyInstruction,
   parseSudokuBountyInstruction,
   SUDOKU_BOUNTY_PROGRAM_ADDRESS,
@@ -206,11 +211,61 @@ describe("instruction bytes", () => {
     ).toEqual([11]);
   });
 
+  test("resize_proof_upload: 12 and the length as a u32", () => {
+    for (const length of [0, 1, 10_240, 0x0102_0304, 0xffff_ffff]) {
+      const ix = getResizeProofUploadInstruction({
+        solver: noop(1), bounty: address(2), proofUpload: address(3), length,
+      });
+      expect(Array.from(ix.data)).toEqual(Array.from(concat(Uint8Array.of(12), u32le(length))));
+    }
+  });
+
+  test("write_proof_upload: 13, the offset as a u32, then the chunk with a u32 length", () => {
+    const chunk = Uint8Array.from({ length: 300 }, (_, i) => (i * 11) % 253 + 1);
+    const ix = getWriteProofUploadInstruction({
+      solver: noop(1), proofUpload: address(2), offset: 0x0a0b_0c0d, chunk,
+    });
+    expect(Array.from(ix.data)).toEqual(
+      Array.from(concat(Uint8Array.of(13), u32le(0x0a0b_0c0d), u32le(300), chunk)),
+    );
+    for (const len of [0, 1, 965]) {
+      const e = getWriteProofUploadInstruction({
+        solver: noop(1), proofUpload: address(2), offset: 7, chunk: new Uint8Array(len).fill(9),
+      });
+      expect(Array.from(e.data.subarray(1, 9))).toEqual(Array.from(concat(u32le(7), u32le(len))));
+      expect(e.data.length).toBe(9 + len);
+    }
+  });
+
+  test("close_proof_upload, submit_uploaded_proof_sol and _token carry no arguments: 14, 15, 16", () => {
+    expect(
+      Array.from(getCloseProofUploadInstruction({ solver: noop(1), proofUpload: address(2) }).data),
+    ).toEqual([14]);
+    expect(
+      Array.from(
+        getSubmitUploadedProofSolInstruction({
+          solver: noop(1), bounty: address(2), winnerRecord: address(3), proofUpload: address(4),
+        }).data,
+      ),
+    ).toEqual([15]);
+    expect(
+      Array.from(
+        getSubmitUploadedProofTokenInstruction({
+          solver: noop(1), bounty: address(2), winnerRecord: address(3), proofUpload: address(4),
+          mint: address(5), vault: address(6), solverTokenAccount: address(7),
+          tokenProgram: TOKEN_PROGRAM_ADDRESS,
+        }).data,
+      ),
+    ).toEqual([16]);
+  });
+
   test("each discriminator is identified as its instruction, and parsing reads the accounts back", () => {
     const names = [
       "CreateBountySol", "CreateBountyToken", "Commit", "Reveal", "ClaimSol",
       "ClaimToken", "CloseBountySol", "CloseBountyToken", "CloseSubmission",
       "SubmitProofSol", "SubmitProofToken", "CloseWinnerRecord",
+      "ResizeProofUpload", "WriteProofUpload", "CloseProofUpload",
+      "SubmitUploadedProofSol", "SubmitUploadedProofToken",
     ] as const;
     names.forEach((name, discriminator) => {
       expect(SudokuBountyInstruction[name]).toBe(discriminator);
@@ -218,7 +273,7 @@ describe("instruction bytes", () => {
       expect(identifySudokuBountyInstruction(Uint8Array.of(discriminator))).toBe(discriminator);
       expect(SudokuBountyInstruction[discriminator as 0]).toBe(names[discriminator]);
     });
-    expect(() => identifySudokuBountyInstruction(Uint8Array.of(12))).toThrow();
+    expect(() => identifySudokuBountyInstruction(Uint8Array.of(17))).toThrow();
     const ix = getCommitInstruction({
       solver: noop(1), bounty: address(2), submission: address(3),
       commitment: new Uint8Array(32).fill(9),
@@ -326,6 +381,43 @@ describe("account lists of spec 5.3", async () => {
   test("close_winner_record: solver (s, w), winner record (w), bounty", () => {
     const ix = getCloseWinnerRecordInstruction({ solver: signer, winnerRecord: a[1]!, bounty: a[2]! });
     expectAccounts(ix, [[signer.address, "sw"], [a[1]!, "w"], [a[2]!, ""]]);
+  });
+
+  test("resize_proof_upload: solver (s, w), bounty, upload (w), System Program", () => {
+    const ix = getResizeProofUploadInstruction({ solver: signer, bounty: a[1]!, proofUpload: a[2]!, length: 5 });
+    expectAccounts(ix, [[signer.address, "sw"], [a[1]!, ""], [a[2]!, "w"], [SYSTEM_PROGRAM_ADDRESS, ""]]);
+  });
+
+  test("write_proof_upload: solver (s), upload (w)", () => {
+    const ix = getWriteProofUploadInstruction({ solver: signer, proofUpload: a[1]!, offset: 0, chunk: new Uint8Array(1) });
+    expectAccounts(ix, [[signer.address, "s"], [a[1]!, "w"]]);
+  });
+
+  test("close_proof_upload: solver (s, w), upload (w)", () => {
+    const ix = getCloseProofUploadInstruction({ solver: signer, proofUpload: a[1]! });
+    expectAccounts(ix, [[signer.address, "sw"], [a[1]!, "w"]]);
+  });
+
+  test("submit_uploaded_proof_sol: the accounts of submit_proof_sol with the upload, read-only, after the record", () => {
+    const ix = getSubmitUploadedProofSolInstruction({
+      solver: signer, bounty: a[1]!, winnerRecord: a[2]!, proofUpload: a[3]!,
+    });
+    expectAccounts(ix, [
+      [signer.address, "sw"], [a[1]!, "w"], [a[2]!, "w"], [a[3]!, ""], [SYSTEM_PROGRAM_ADDRESS, ""],
+    ]);
+  });
+
+  test("submit_uploaded_proof_token: the accounts of submit_proof_token with the upload after the record", () => {
+    for (const tokenProgram of [TOKEN_PROGRAM_ADDRESS, TOKEN_2022_PROGRAM_ADDRESS]) {
+      const ix = getSubmitUploadedProofTokenInstruction({
+        solver: signer, bounty: a[1]!, winnerRecord: a[2]!, proofUpload: a[3]!, mint: a[4]!,
+        vault: a[5]!, solverTokenAccount: a[6]!, tokenProgram,
+      });
+      expectAccounts(ix, [
+        [signer.address, "sw"], [a[1]!, "w"], [a[2]!, "w"], [a[3]!, ""], [a[4]!, ""], [a[5]!, "w"],
+        [a[6]!, "w"], [tokenProgram, ""], [SYSTEM_PROGRAM_ADDRESS, ""],
+      ]);
+    }
   });
 
   test("the program addresses written into the lists are the real ones", () => {

@@ -7,5 +7,6 @@
  */
 
 export * from "./bounty.ts";
+export * from "./proofUpload.ts";
 export * from "./submission.ts";
 export * from "./winnerRecord.ts";

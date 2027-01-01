@@ -9,8 +9,8 @@
 mod support;
 
 use sudoku_bounty_client::accounts::{
-    Bounty, Submission, WinnerRecord, BOUNTY_DISCRIMINATOR, SUBMISSION_DISCRIMINATOR,
-    WINNER_RECORD_DISCRIMINATOR,
+    Bounty, ProofUpload, Submission, WinnerRecord, BOUNTY_DISCRIMINATOR,
+    PROOF_UPLOAD_DISCRIMINATOR, SUBMISSION_DISCRIMINATOR, WINNER_RECORD_DISCRIMINATOR,
 };
 use support::*;
 
@@ -550,4 +550,79 @@ fn winner_record_data_one_byte_long_decodes_and_a_wrong_discriminator_is_not_ref
     let mut bytes = winner_bytes();
     bytes[0] = 2;
     assert_eq!(WinnerRecord::from_bytes(&bytes).unwrap().discriminator, 2);
+}
+
+// ---------------------------------------------------------------------------
+// ProofUpload: the header of spec 15.10 (the proof is every byte after it)
+// ---------------------------------------------------------------------------
+
+const UPLOAD_HEADER_LEN: usize = 68;
+
+const UPLOAD_FIELDS: [(&str, usize, usize); 7] = [
+    ("discriminator", 0, 1),
+    ("version", 1, 1),
+    ("bump", 2, 1),
+    ("reserved", 3, 1),
+    ("bounty", 4, 32),
+    ("solver", 36, 32),
+    ("end", 68, 0),
+];
+
+fn upload_bytes() -> Vec<u8> {
+    let mut d = vec![0u8; UPLOAD_HEADER_LEN];
+    d[0] = 4;
+    d[1] = 0x13; // version
+    d[2] = 0x24; // bump
+    d[3] = 0; // reserved
+    d[4..36].copy_from_slice(distinct(6).as_ref());
+    d[36..68].copy_from_slice(distinct(7).as_ref());
+    d
+}
+
+#[test]
+fn proof_upload_header_adds_up_to_68_bytes() {
+    let mut offset = 0;
+    for (name, start, size) in UPLOAD_FIELDS {
+        assert_eq!(start, offset, "{name}");
+        offset += size;
+    }
+    assert_eq!(offset, UPLOAD_HEADER_LEN);
+    assert_eq!(
+        UPLOAD_HEADER_LEN % 4,
+        0,
+        "the proof starts at a multiple of four"
+    );
+    assert_eq!(PROOF_UPLOAD_DISCRIMINATOR, 4);
+}
+
+#[test]
+fn every_proof_upload_field_decodes_to_the_value_at_its_offset() {
+    let bytes = upload_bytes();
+    let u = ProofUpload::from_bytes(&bytes).unwrap();
+    assert_eq!(u.discriminator, 4);
+    assert_eq!(u.version, 0x13);
+    assert_eq!(u.bump, 0x24);
+    assert_eq!(u.reserved, 0);
+    assert_eq!(u.bounty, distinct(6));
+    assert_eq!(u.solver, distinct(7));
+    assert_eq!(borsh::to_vec(&u).unwrap(), bytes, "reserialized");
+}
+
+#[test]
+fn a_proof_upload_with_a_proof_after_its_header_decodes_the_header() {
+    let mut bytes = upload_bytes();
+    bytes.extend_from_slice(&[0xEE; 4_000]);
+    assert_eq!(
+        ProofUpload::from_bytes(&bytes).unwrap(),
+        ProofUpload::from_bytes(&upload_bytes()).unwrap()
+    );
+}
+
+#[test]
+fn proof_upload_data_shorter_than_the_header_is_refused() {
+    let bytes = upload_bytes();
+    for short in [&bytes[..UPLOAD_HEADER_LEN - 1], &bytes[..36], &[][..]] {
+        let e = ProofUpload::from_bytes(short).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidData);
+    }
 }

@@ -1,4 +1,4 @@
-//! Handles to a Bounty, a Submission or a WinnerRecord account whose checks have
+//! Handles to a Bounty, a Submission, a WinnerRecord or a ProofUpload account whose checks have
 //! run (spec 5.3,
 //! "Rules for every instruction"): owner, type, version, size and address.
 //!
@@ -9,29 +9,29 @@
 //! does and does not enforce is listed in the `state` module.
 
 // The handles are where the data of the program's accounts is borrowed, and
-// where their lamports are set and they are closed; the rest of the program
+// where their lamports are set and they are resized and closed; the rest of the program
 // goes through them (`program/clippy.toml`).
 #![allow(
     clippy::disallowed_methods,
-    reason = "the handles are the one place that borrows the data of the program's accounts, sets their lamports and closes them"
+    reason = "the handles are the one place that borrows the data of the program's accounts, sets their lamports, resizes and closes them"
 )]
 
 use pinocchio::{
-    account::{Ref, RefMut},
+    account::{Ref, RefMut, MAX_PERMITTED_DATA_INCREASE},
     cpi::{Seed, Signer},
     error::ProgramError,
-    AccountView, Address, ProgramResult,
+    AccountView, Address, ProgramResult, Resize,
 };
 
 use super::{
-    cast, cast_mut, Bounty, NewBounty, Submission, WinnerRecord, BOUNTY_DISCRIMINATOR, BOUNTY_SEED,
-    LAYOUT_VERSION, SUBMISSION_DISCRIMINATOR, SUBMISSION_SEED, WINNER_RECORD_DISCRIMINATOR,
-    WINNER_RECORD_SEED,
+    cast, cast_mut, Bounty, NewBounty, ProofUpload, Submission, WinnerRecord, BOUNTY_DISCRIMINATOR,
+    BOUNTY_SEED, LAYOUT_VERSION, PROOF_UPLOAD_DISCRIMINATOR, PROOF_UPLOAD_SEED,
+    SUBMISSION_DISCRIMINATOR, SUBMISSION_SEED, WINNER_RECORD_DISCRIMINATOR, WINNER_RECORD_SEED,
 };
 use crate::{
     accounts::{
-        find_bounty_address, find_submission_address, find_winner_record_address, is_unused,
-        SignerAccount,
+        find_bounty_address, find_proof_upload_address, find_submission_address,
+        find_winner_record_address, is_unused, SignerAccount,
     },
     error::SudokuBountyError,
     settlement,
@@ -445,6 +445,11 @@ impl<'a> NewWinnerRecord<'a> {
             exists,
         })
     }
+
+    /// The signer who submits the proof.
+    pub(crate) fn solver(&self) -> &SignerAccount<'a> {
+        &self.solver
+    }
 }
 
 /// A WinnerRecord account whose owner, type, version and size have been checked
@@ -544,6 +549,186 @@ impl<'a> WinnerRecordAccount<'a> {
     /// Releases the account to the System Program with no data and consumes
     /// the handle, as [`BountyAccount::close`] does, for
     /// `settlement::close_winner_record_account`.
+    pub(crate) fn close(self) -> ProgramResult {
+        self.account.close()
+    }
+}
+
+/// The header of data that is at least as long (`InvalidAccountSize`).
+fn upload_header(data: &[u8]) -> Result<&ProofUpload, ProgramError> {
+    let header = data
+        .get(..ProofUpload::LEN)
+        .ok_or(SudokuBountyError::InvalidAccountSize)?;
+    cast(header)
+}
+
+/// Owner, type, version and least size of a ProofUpload.
+fn check_proof_upload<'b>(
+    account: &'b AccountView,
+    program_id: &Address,
+) -> Result<Ref<'b, ProofUpload>, ProgramError> {
+    if !account.owned_by(program_id) {
+        return Err(ProgramError::InvalidAccountOwner);
+    }
+    let data = account.try_borrow()?;
+    check_type(&data, PROOF_UPLOAD_DISCRIMINATOR)?;
+    Ref::try_map(data, upload_header).map_err(|(_, error)| error)
+}
+
+/// A ProofUpload account whose owner, type, version and least size have been
+/// checked and whose address is the PDA for a bounty address and a solver
+/// address, the solver always given by the caller, or that `resize_proof_upload`
+/// has just created.
+pub struct ProofUploadAccount<'a> {
+    account: &'a mut AccountView,
+}
+
+impl<'a> ProofUploadAccount<'a> {
+    /// Loads a ProofUpload that must exist: owner, type, version and size, then
+    /// its address against the bounty address given by the caller or, without
+    /// one, the address stored in it, the solver given by the caller and the
+    /// bump stored in it.
+    fn load_for(
+        account: &'a mut AccountView,
+        bounty: Option<&Address>,
+        solver: &Address,
+        program_id: &Address,
+    ) -> Result<Self, ProgramError> {
+        {
+            let upload = check_proof_upload(account, program_id)?;
+            let bounty = bounty.unwrap_or(upload.bounty());
+            let expected = Address::derive_address(
+                &[PROOF_UPLOAD_SEED, bounty.as_ref(), solver.as_ref()],
+                Some(upload.bump()),
+                program_id,
+            );
+            if account.address() != &expected {
+                return Err(ProgramError::InvalidSeeds);
+            }
+        }
+        Ok(Self { account })
+    }
+
+    /// Loads the upload of `(bounty, solver)` (spec 15.10
+    /// `submit_uploaded_proof_*`).
+    pub fn load(
+        account: &'a mut AccountView,
+        bounty: &Address,
+        solver: &Address,
+        program_id: &Address,
+    ) -> Result<Self, ProgramError> {
+        Self::load_for(account, Some(bounty), solver, program_id)
+    }
+
+    /// As [`ProofUploadAccount::load`], with the bounty address stored in the
+    /// upload (spec 15.10 `write_proof_upload`, `close_proof_upload`).
+    pub fn load_with_stored_bounty(
+        account: &'a mut AccountView,
+        solver: &Address,
+        program_id: &Address,
+    ) -> Result<Self, ProgramError> {
+        Self::load_for(account, None, solver, program_id)
+    }
+
+    /// `resize_proof_upload` (spec 15.10): the account must be the ProofUpload
+    /// PDA for `(bounty, payer)` (`InvalidSeeds`). If nothing has been created
+    /// there, it is created with the header, zeros after it, and as much of
+    /// `proof_len` as the runtime lets one instruction add. If an upload exists,
+    /// it is cut to that length, or grown towards it by at most as much. Anything
+    /// else there is an error: an account of this program that is not a
+    /// ProofUpload, or an address in use (`AccountAlreadyInitialized`).
+    pub(crate) fn create_or_resize(
+        payer: &SignerAccount<'_>,
+        account: &'a mut AccountView,
+        bounty: &Address,
+        proof_len: usize,
+        program_id: &Address,
+    ) -> Result<Self, ProgramError> {
+        let solver = payer.address();
+        let (expected, bump) = find_proof_upload_address(bounty, solver, program_id)?;
+        if account.address() != &expected {
+            return Err(ProgramError::InvalidSeeds);
+        }
+        let wanted = ProofUpload::LEN
+            .checked_add(proof_len)
+            .ok_or(ProgramError::ArithmeticOverflow)?;
+
+        if account.owned_by(program_id) {
+            check_proof_upload(account, program_id)?;
+            let space = account.data_len();
+            let most = space
+                .checked_add(MAX_PERMITTED_DATA_INCREASE)
+                .ok_or(ProgramError::ArithmeticOverflow)?;
+            let new_space = wanted.min(most);
+            if new_space > space {
+                settlement::top_up_rent(payer, account, new_space)?;
+            }
+            account.resize(new_space)?;
+            return Ok(Self { account });
+        }
+
+        if !is_unused(account) {
+            return Err(ProgramError::AccountAlreadyInitialized);
+        }
+        let bump_seed = [bump];
+        let seeds = [
+            Seed::from(PROOF_UPLOAD_SEED),
+            Seed::from(bounty.as_ref()),
+            Seed::from(solver.as_ref()),
+            Seed::from(&bump_seed),
+        ];
+        settlement::create_program_account(
+            payer,
+            account,
+            wanted.min(MAX_PERMITTED_DATA_INCREASE),
+            program_id,
+            &Signer::from(&seeds),
+        )?;
+        {
+            let mut data = account.try_borrow_mut()?;
+            let header = data
+                .get_mut(..ProofUpload::LEN)
+                .ok_or(SudokuBountyError::InvalidAccountSize)?;
+            cast_mut::<ProofUpload>(header)?.initialize(bump, bounty, solver);
+        }
+        Ok(Self { account })
+    }
+
+    /// Copies `chunk` into the proof at `offset`. Fails with
+    /// `UploadOutOfBounds` unless all of it fits.
+    pub(crate) fn write_chunk(&mut self, offset: usize, chunk: &[u8]) -> ProgramResult {
+        let mut data = self.account.try_borrow_mut()?;
+        data.get_mut(ProofUpload::LEN..)
+            .and_then(|proof| proof.get_mut(offset..offset.checked_add(chunk.len())?))
+            .ok_or(SudokuBountyError::UploadOutOfBounds)?
+            .copy_from_slice(chunk);
+        Ok(())
+    }
+
+    /// Borrows the proof, every byte after the header, until the guard is
+    /// dropped.
+    pub fn proof(&self) -> Result<Ref<'_, [u8]>, ProgramError> {
+        let data = self.account.try_borrow()?;
+        Ref::try_map(data, |data| {
+            data.get(ProofUpload::LEN..)
+                .ok_or(SudokuBountyError::InvalidAccountSize.into())
+        })
+        .map_err(|(_, error)| error)
+    }
+
+    /// The account, for its address and lamports.
+    pub fn view(&self) -> &AccountView {
+        self.account
+    }
+
+    /// Sets the account's lamports, for the settlement routine that closes it.
+    pub(crate) fn set_lamports(&mut self, lamports: u64) {
+        self.account.set_lamports(lamports);
+    }
+
+    /// Releases the account to the System Program with no data and consumes
+    /// the handle, as [`BountyAccount::close`] does, for
+    /// `settlement::close_proof_upload_account`.
     pub(crate) fn close(self) -> ProgramResult {
         self.account.close()
     }

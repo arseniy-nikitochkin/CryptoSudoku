@@ -6,9 +6,11 @@
 //!
 
 pub(crate) mod r#bounty;
+pub(crate) mod r#proof_upload;
 pub(crate) mod r#submission;
 pub(crate) mod r#winner_record;
 
 pub use self::r#bounty::*;
+pub use self::r#proof_upload::*;
 pub use self::r#submission::*;
 pub use self::r#winner_record::*;

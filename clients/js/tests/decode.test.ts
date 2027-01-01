@@ -14,6 +14,12 @@ import {
   getBountySize,
   getSubmissionDecoder,
   getSubmissionSize,
+  decodeProofUpload,
+  fetchProofUpload,
+  getProofUploadDecoder,
+  getProofUploadEncoder,
+  getProofUploadCodec,
+  PROOF_UPLOAD_DISCRIMINATOR,
   decodeWinnerRecord,
   fetchWinnerRecord,
   getWinnerRecordDecoder,
@@ -406,6 +412,87 @@ describe("WinnerRecord (spec 15.10)", () => {
     const fetched = await fetchWinnerRecord(world.client.rpc, address);
     expect(fetched.data.solver).toBe(b58encode(WINNER.solver));
     expect(fetched.data.bountyCreatedSlot).toBe(0x1807_f6e5_d4c3_b2a1n);
+  });
+});
+
+describe("ProofUpload header (spec 15.10)", () => {
+  const UPLOAD = {
+    version: 0x13,
+    bump: 0x24,
+    bounty: addressBytes(0x31),
+    solver: addressBytes(0x71),
+  };
+  const OFFSETS = { discriminator: 0, version: 1, bump: 2, reserved: 3, bounty: 4, solver: 36, end: 68 };
+
+  function uploadBytes(): Uint8Array {
+    const data = new Uint8Array(OFFSETS.end);
+    data[OFFSETS.discriminator] = 4;
+    data[OFFSETS.version] = UPLOAD.version;
+    data[OFFSETS.bump] = UPLOAD.bump;
+    data.set(UPLOAD.bounty, OFFSETS.bounty);
+    data.set(UPLOAD.solver, OFFSETS.solver);
+    return data;
+  }
+
+  test("the header adds up to 68 bytes, the discriminator is 4 and the client agrees", () => {
+    expect([1, 1, 1, 1, 32, 32].reduce((a, b) => a + b, 0)).toBe(68);
+    expect(getProofUploadCodec().fixedSize).toBe(68);
+    expect(PROOF_UPLOAD_DISCRIMINATOR).toBe(4);
+  });
+
+  test("every field decodes to the value placed at its offset", () => {
+    const u = getProofUploadDecoder().decode(uploadBytes());
+    expect(u.discriminator).toBe(4);
+    expect(u.version).toBe(0x13);
+    expect(u.bump).toBe(0x24);
+    expect(u.reserved).toBe(0);
+    expect(u.bounty).toBe(b58encode(UPLOAD.bounty));
+    expect(u.solver).toBe(b58encode(UPLOAD.solver));
+    expect(b58encode(UPLOAD.bounty)).not.toBe(b58encode(UPLOAD.solver));
+  });
+
+  test("encoding writes the discriminator and the same 68 bytes back", () => {
+    const encoded68 = getProofUploadEncoder().encode({
+      version: UPLOAD.version,
+      bump: UPLOAD.bump,
+      reserved: 0,
+      bounty: b58encode(UPLOAD.bounty) as Address,
+      solver: b58encode(UPLOAD.solver) as Address,
+    });
+    expect(Array.from(encoded68)).toEqual(Array.from(uploadBytes()));
+  });
+
+  test("a field's bytes change only that field", () => {
+    const reference = getProofUploadDecoder().decode(uploadBytes()) as Record<string, unknown>;
+    for (const [name, offset] of Object.entries(OFFSETS)) {
+      if (name === "end") continue;
+      const data = uploadBytes();
+      data[offset] = (data[offset]! + 1) & 0xff;
+      const changed = getProofUploadDecoder().decode(data) as Record<string, unknown>;
+      const different = Object.keys(reference).filter(
+        (key) => JSON.stringify(reference[key], bigintReplacer) !== JSON.stringify(changed[key], bigintReplacer),
+      );
+      expect(different, `offset ${offset} (${name})`).toHaveLength(1);
+    }
+  });
+
+  test("one byte short is refused; the proof after the header is not part of the decoded value", () => {
+    expect(() => getProofUploadDecoder().decode(uploadBytes().subarray(0, 67))).toThrow();
+    const long = new Uint8Array(68 + 4_000).fill(0xee);
+    long.set(uploadBytes());
+    expect(getProofUploadDecoder().decode(long)).toEqual(getProofUploadDecoder().decode(uploadBytes()));
+  });
+
+  test("decodeProofUpload keeps the address; fetchProofUpload reads an upload with a proof from the chain", async () => {
+    const address = b58encode(addressBytes(0x67)) as Address;
+    const withProof = new Uint8Array(68 + 260).fill(0xab);
+    withProof.set(uploadBytes());
+    expect(decodeProofUpload(encoded(address, withProof)).address).toBe(address);
+    const world = await createWorld();
+    world.svm.setAccount(encoded(address, withProof));
+    const fetched = await fetchProofUpload(world.client.rpc, address);
+    expect(fetched.data.solver).toBe(b58encode(UPLOAD.solver));
+    expect(fetched.data.bounty).toBe(b58encode(UPLOAD.bounty));
   });
 });
 

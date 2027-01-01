@@ -31,7 +31,7 @@ use pinocchio::{entrypoint, error::ProgramError, AccountView, Address, ProgramRe
 use crate::{
     admission::{
         commit_reveal::{claim, close_submission, commit, reveal},
-        proof::{close_winner_record, submit_proof},
+        proof::{close_winner_record, submit_proof, upload},
     },
     instruction::Instruction,
     settlement::{close_bounty, create_bounty},
@@ -77,6 +77,15 @@ pub fn process_instruction(
         }
         Instruction::CloseWinnerRecord => {
             close_winner_record::close_winner_record(program_id, accounts, data)
+        }
+        Instruction::ResizeProofUpload => upload::resize_proof_upload(program_id, accounts, data),
+        Instruction::WriteProofUpload => upload::write_proof_upload(program_id, accounts, data),
+        Instruction::CloseProofUpload => upload::close_proof_upload(program_id, accounts, data),
+        Instruction::SubmitUploadedProofSol => {
+            submit_proof::submit_uploaded_proof_sol(program_id, accounts, data)
+        }
+        Instruction::SubmitUploadedProofToken => {
+            submit_proof::submit_uploaded_proof_token(program_id, accounts, data)
         }
     }
 }

@@ -2,12 +2,12 @@
 //! of a bounty, by its scheme id and its board size.
 //!
 //! An id never changes meaning: a changed circuit or key gets a new one. To
-//! revoke a scheme, its rows are removed; creation and `submit_proof_*` then
-//! refuse it.
+//! revoke a scheme, its rows are removed; creation, `submit_proof_*`
+//! and `submit_uploaded_proof_*` then refuse it.
 
 use pinocchio::{error::ProgramError, ProgramResult};
 
-use super::{groth16, plonk, PublicInputs};
+use super::{groth16, plonk, stark, PublicInputs};
 use crate::error::SudokuBountyError;
 
 /// Groth16 over BLS12-381 with arkworks, under the devnet test keys (spec 15.6).
@@ -30,6 +30,11 @@ pub const GROTH16_CIRCOM_TEST: u16 = 3;
 #[cfg(feature = "devnet-test-keys")]
 pub const PLONK_GNARK: u16 = 4;
 
+/// A hash-based STARK with Plonky3, for 4x4 boards (spec 15.17). It has no key,
+/// but its verifier is unaudited too, and its security is 81 proven bits.
+#[cfg(feature = "devnet-test-keys")]
+pub const STARK_PLONKY3: u16 = 5;
+
 /// Starts the file of every key made by a one-party setup, whose operator could
 /// forge proofs. Such a key is compiled in only with `devnet-test-keys`, with
 /// this marker beside it, so that a test finds it in a binary (spec 15.6).
@@ -45,6 +50,7 @@ pub const UNAUDITED_VERIFIER_MARKER: &[u8] = b"sudoku-bounty/unaudited-verifier/
 pub enum Verifier {
     Groth16(groth16::VerifyingKey<'static>),
     Plonk(plonk::VerifyingKey<'static>),
+    Stark(stark::Parameters<'static>),
 }
 
 impl Verifier {
@@ -76,6 +82,8 @@ impl Verifier {
             (PLONK_GNARK, 2) => plonk_key(include_bytes!("keys/plonk/4x4.vk"), 9, 3),
             #[cfg(feature = "devnet-test-keys")]
             (PLONK_GNARK, 3) => plonk_key(include_bytes!("keys/plonk/9x9.vk"), 12, 5),
+            #[cfg(feature = "devnet-test-keys")]
+            (STARK_PLONKY3, 2) => stark_parameters(include_bytes!("keys/plonky3/4x4.params")),
             _ => Err(SudokuBountyError::UnsupportedScheme.into()),
         }
     }
@@ -85,6 +93,11 @@ impl Verifier {
         match self {
             Verifier::Groth16(key) => groth16::verify(key, inputs.as_slice(), proof),
             Verifier::Plonk(key) => plonk::verify(key, inputs.as_slice(), proof),
+            Verifier::Stark(parameters) => {
+                // The table has this scheme for 4x4 boards only.
+                let (wallet, givens) = inputs.for_4x4().ok_or(SudokuBountyError::InvalidBoard)?;
+                stark::verify(parameters, &wallet, &givens, proof)
+            }
         }
     }
 }
@@ -107,4 +120,13 @@ fn plonk_key(file: &'static [u8], log_size: u32, inputs: usize) -> Result<Verifi
     Ok(Verifier::Plonk(plonk::VerifyingKey::parse(
         key, log_size, inputs,
     )?))
+}
+
+/// Reads the STARK scheme's parameters file, which must start with its marker.
+#[cfg(feature = "devnet-test-keys")]
+fn stark_parameters(file: &'static [u8]) -> Result<Verifier, ProgramError> {
+    let parameters = file
+        .strip_prefix(UNAUDITED_VERIFIER_MARKER)
+        .ok_or(SudokuBountyError::InvalidVerifyingKey)?;
+    Ok(Verifier::Stark(stark::Parameters::parse(parameters)?))
 }

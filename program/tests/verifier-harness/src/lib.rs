@@ -13,6 +13,11 @@
 //! Instruction data: the number of public inputs as a `u16`, that many
 //! big-endian scalars of 32 bytes, then the proof, all the bytes that remain.
 //!
+//! The STARK verifier (spec 15.17), when the instruction data start with `0xFFFF` (no
+//! verifier takes that many public inputs): accounts are the parameters file without its
+//! marker (read only) and the proof (read only, its whole data), the data after the
+//! marker are the wallet (32 bytes) and the 16 givens.
+//!
 //! The result is the verifier's own: success, or the custom error of the step
 //! that refused (spec 15.11).
 
@@ -33,7 +38,23 @@ pub fn process_instruction(
     accounts: &mut [AccountView],
     data: &[u8],
 ) -> ProgramResult {
-    use admission::proof::{groth16, plonk, SCALAR_LEN};
+    use admission::proof::{groth16, plonk, stark, SCALAR_LEN};
+
+    if let Some(rest) = data.strip_prefix(&[0xff, 0xff]) {
+        let [parameters, proof] = accounts else {
+            return Err(ProgramError::NotEnoughAccountKeys);
+        };
+        let (wallet, givens) = rest
+            .split_first_chunk::<32>()
+            .and_then(|(w, g)| Some((w, g.first_chunk::<16>()?)))
+            .ok_or(ProgramError::InvalidInstructionData)?;
+        #[allow(clippy::disallowed_methods)]
+        let parameters = parameters.try_borrow()?;
+        #[allow(clippy::disallowed_methods)]
+        let proof = proof.try_borrow()?;
+        let parameters = stark::Parameters::parse(&parameters)?;
+        return stark::verify(&parameters, wallet, givens, &proof);
+    }
 
     let [key_account, extra @ ..] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);

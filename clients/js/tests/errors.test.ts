@@ -1,6 +1,6 @@
 // The error constants against the code table of spec 5.7: every code from 6000
-// to 6039, each once, with its own message. The proof-mode errors of 15.10 and
-// 15.11 are 6032 to 6039.
+// to 6040, each once, with its own message. The proof-mode errors of 15.10 and
+// 15.11 are 6032 to 6040.
 
 import { describe, expect, test } from "vitest";
 import * as generated from "../src/generated/index.ts";
@@ -48,6 +48,7 @@ const TABLE: [number, string][] = [
   [6037, "INVALID_PROOF_POINT"],
   [6038, "INVALID_PROOF"],
   [6039, "INVALID_VERIFYING_KEY"],
+  [6040, "UPLOAD_OUT_OF_BOUNDS"],
 ];
 
 const constants = Object.entries(generated).filter(([name]) => name.startsWith("SUDOKU_BOUNTY_ERROR__"));
@@ -60,10 +61,10 @@ describe("error constants", () => {
     }
   });
 
-  test("there are exactly 40 constants, 6000 to 6039, each once", () => {
-    expect(constants).toHaveLength(40);
+  test("there are exactly 41 constants, 6000 to 6040, each once", () => {
+    expect(constants).toHaveLength(41);
     expect(constants.map(([, v]) => v as number).sort((a, b) => a - b)).toEqual(
-      Array.from({ length: 40 }, (_, i) => 6000 + i),
+      Array.from({ length: 41 }, (_, i) => 6000 + i),
     );
   });
 
@@ -81,6 +82,6 @@ describe("error constants", () => {
   test("every error has a message, and no two are the same", () => {
     const messages = constants.map(([, v]) => getSudokuBountyErrorMessage(v as SudokuBountyError));
     expect(messages.every((m) => typeof m === "string" && m.length > 0)).toBe(true);
-    expect(new Set(messages).size).toBe(40);
+    expect(new Set(messages).size).toBe(41);
   });
 });

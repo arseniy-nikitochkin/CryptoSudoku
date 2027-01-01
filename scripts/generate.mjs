@@ -18,6 +18,7 @@ import { rootNodeFromAnchor } from "@codama/nodes-from-anchor";
 import renderJs from "@codama/renderers-js";
 import renderRust from "@codama/renderers-rust";
 import {
+  accountNode,
   bottomUpTransformerVisitor,
   instructionAccountNode,
   constantPdaSeedNodeFromString,
@@ -123,6 +124,13 @@ codama.update(
         variablePdaSeedNode("solver", publicKeyTypeNode(), "Who won"),
       ],
     },
+    proofUpload: {
+      seeds: [
+        constantPdaSeedNodeFromString("utf8", "proof"),
+        variablePdaSeedNode("bounty", publicKeyTypeNode(), "The bounty the proof is for"),
+        variablePdaSeedNode("solver", publicKeyTypeNode(), "Who writes the proof"),
+      ],
+    },
   }),
 );
 
@@ -132,12 +140,26 @@ codama.update(
     bounty: { field: "discriminator", value: numberValueNode(1) },
     submission: { field: "discriminator", value: numberValueNode(2) },
     winnerRecord: { field: "discriminator", value: numberValueNode(3) },
+    proofUpload: { field: "discriminator", value: numberValueNode(4) },
   }),
 );
 
 // Fixed account sizes (536, 112 and 75 bytes) and byte arrays as bytes: the
 // 32-byte commitment and the 256 cells.
 codama.update(setFixedAccountSizesVisitor());
+// A proof upload has no fixed size: its fields are a header, and the proof is the
+// rest of the account.
+codama.update(
+  bottomUpTransformerVisitor([
+    {
+      select: "[accountNode]proofUpload",
+      transform: (node) => {
+        const { size: _removed, ...rest } = node;
+        return accountNode(rest);
+      },
+    },
+  ]),
+);
 codama.update(transformU8ArraysToBytesVisitor([32, 256]));
 
 // Defaults only for what is constant. The token programs are not: the caller

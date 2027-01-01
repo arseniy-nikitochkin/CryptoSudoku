@@ -35,10 +35,13 @@ import {
 } from "@solana/kit/program-client-core";
 import {
   getBountyCodec,
+  getProofUploadCodec,
   getSubmissionCodec,
   getWinnerRecordCodec,
   type Bounty,
   type BountyArgs,
+  type ProofUpload,
+  type ProofUploadArgs,
   type Submission,
   type SubmissionArgs,
   type WinnerRecord,
@@ -49,30 +52,41 @@ import {
   getClaimTokenInstruction,
   getCloseBountySolInstruction,
   getCloseBountyTokenInstruction,
+  getCloseProofUploadInstruction,
   getCloseSubmissionInstruction,
   getCloseWinnerRecordInstruction,
   getCommitInstruction,
   getCreateBountySolInstruction,
   getCreateBountyTokenInstruction,
+  getResizeProofUploadInstruction,
   getRevealInstruction,
   getSubmitProofSolInstruction,
   getSubmitProofTokenInstruction,
+  getSubmitUploadedProofSolInstruction,
+  getSubmitUploadedProofTokenInstruction,
+  getWriteProofUploadInstruction,
   parseClaimSolInstruction,
   parseClaimTokenInstruction,
   parseCloseBountySolInstruction,
   parseCloseBountyTokenInstruction,
+  parseCloseProofUploadInstruction,
   parseCloseSubmissionInstruction,
   parseCloseWinnerRecordInstruction,
   parseCommitInstruction,
   parseCreateBountySolInstruction,
   parseCreateBountyTokenInstruction,
+  parseResizeProofUploadInstruction,
   parseRevealInstruction,
   parseSubmitProofSolInstruction,
   parseSubmitProofTokenInstruction,
+  parseSubmitUploadedProofSolInstruction,
+  parseSubmitUploadedProofTokenInstruction,
+  parseWriteProofUploadInstruction,
   type ClaimSolInput,
   type ClaimTokenInput,
   type CloseBountySolInput,
   type CloseBountyTokenInput,
+  type CloseProofUploadInput,
   type CloseSubmissionInput,
   type CloseWinnerRecordInput,
   type CommitInput,
@@ -82,20 +96,30 @@ import {
   type ParsedClaimTokenInstruction,
   type ParsedCloseBountySolInstruction,
   type ParsedCloseBountyTokenInstruction,
+  type ParsedCloseProofUploadInstruction,
   type ParsedCloseSubmissionInstruction,
   type ParsedCloseWinnerRecordInstruction,
   type ParsedCommitInstruction,
   type ParsedCreateBountySolInstruction,
   type ParsedCreateBountyTokenInstruction,
+  type ParsedResizeProofUploadInstruction,
   type ParsedRevealInstruction,
   type ParsedSubmitProofSolInstruction,
   type ParsedSubmitProofTokenInstruction,
+  type ParsedSubmitUploadedProofSolInstruction,
+  type ParsedSubmitUploadedProofTokenInstruction,
+  type ParsedWriteProofUploadInstruction,
+  type ResizeProofUploadInput,
   type RevealInput,
   type SubmitProofSolInput,
   type SubmitProofTokenInput,
+  type SubmitUploadedProofSolInput,
+  type SubmitUploadedProofTokenInput,
+  type WriteProofUploadInput,
 } from "../instructions/index.ts";
 import {
   findBountyPda,
+  findProofUploadPda,
   findSubmissionPda,
   findWinnerRecordPda,
 } from "../pdas/index.ts";
@@ -107,9 +131,11 @@ export const SudokuBountyAccount = {
   0: "Bounty",
   1: "Submission",
   2: "WinnerRecord",
+  3: "ProofUpload",
   Bounty: 0,
   Submission: 1,
   WinnerRecord: 2,
+  ProofUpload: 3,
 } as const;
 
 export type SudokuBountyAccount = (typeof SudokuBountyAccount)[Exclude<
@@ -130,6 +156,9 @@ export function identifySudokuBountyAccount(
   if (containsBytes(data, getU8Encoder().encode(3), 0)) {
     return SudokuBountyAccount.WinnerRecord;
   }
+  if (containsBytes(data, getU8Encoder().encode(4), 0)) {
+    return SudokuBountyAccount.ProofUpload;
+  }
   throw new SolanaError(
     SOLANA_ERROR__PROGRAM_CLIENTS__FAILED_TO_IDENTIFY_ACCOUNT,
     { accountData: data, programName: "sudokuBounty" },
@@ -149,6 +178,11 @@ export const SudokuBountyInstruction = {
   9: "SubmitProofSol",
   10: "SubmitProofToken",
   11: "CloseWinnerRecord",
+  12: "ResizeProofUpload",
+  13: "WriteProofUpload",
+  14: "CloseProofUpload",
+  15: "SubmitUploadedProofSol",
+  16: "SubmitUploadedProofToken",
   CreateBountySol: 0,
   CreateBountyToken: 1,
   Commit: 2,
@@ -161,6 +195,11 @@ export const SudokuBountyInstruction = {
   SubmitProofSol: 9,
   SubmitProofToken: 10,
   CloseWinnerRecord: 11,
+  ResizeProofUpload: 12,
+  WriteProofUpload: 13,
+  CloseProofUpload: 14,
+  SubmitUploadedProofSol: 15,
+  SubmitUploadedProofToken: 16,
 } as const;
 
 export type SudokuBountyInstruction = (typeof SudokuBountyInstruction)[Exclude<
@@ -208,6 +247,21 @@ export function identifySudokuBountyInstruction(
   if (containsBytes(data, getU8Encoder().encode(11), 0)) {
     return SudokuBountyInstruction.CloseWinnerRecord;
   }
+  if (containsBytes(data, getU8Encoder().encode(12), 0)) {
+    return SudokuBountyInstruction.ResizeProofUpload;
+  }
+  if (containsBytes(data, getU8Encoder().encode(13), 0)) {
+    return SudokuBountyInstruction.WriteProofUpload;
+  }
+  if (containsBytes(data, getU8Encoder().encode(14), 0)) {
+    return SudokuBountyInstruction.CloseProofUpload;
+  }
+  if (containsBytes(data, getU8Encoder().encode(15), 0)) {
+    return SudokuBountyInstruction.SubmitUploadedProofSol;
+  }
+  if (containsBytes(data, getU8Encoder().encode(16), 0)) {
+    return SudokuBountyInstruction.SubmitUploadedProofToken;
+  }
   throw new SolanaError(
     SOLANA_ERROR__PROGRAM_CLIENTS__FAILED_TO_IDENTIFY_INSTRUCTION,
     { instructionData: data, programName: "sudokuBounty" },
@@ -252,7 +306,22 @@ export type ParsedSudokuBountyInstruction<
     } & ParsedSubmitProofTokenInstruction<TProgram>)
   | ({
       instructionType: typeof SudokuBountyInstruction.CloseWinnerRecord;
-    } & ParsedCloseWinnerRecordInstruction<TProgram>);
+    } & ParsedCloseWinnerRecordInstruction<TProgram>)
+  | ({
+      instructionType: typeof SudokuBountyInstruction.ResizeProofUpload;
+    } & ParsedResizeProofUploadInstruction<TProgram>)
+  | ({
+      instructionType: typeof SudokuBountyInstruction.WriteProofUpload;
+    } & ParsedWriteProofUploadInstruction<TProgram>)
+  | ({
+      instructionType: typeof SudokuBountyInstruction.CloseProofUpload;
+    } & ParsedCloseProofUploadInstruction<TProgram>)
+  | ({
+      instructionType: typeof SudokuBountyInstruction.SubmitUploadedProofSol;
+    } & ParsedSubmitUploadedProofSolInstruction<TProgram>)
+  | ({
+      instructionType: typeof SudokuBountyInstruction.SubmitUploadedProofToken;
+    } & ParsedSubmitUploadedProofTokenInstruction<TProgram>);
 
 export function parseSudokuBountyInstruction<TProgram extends string>(
   instruction: Instruction<TProgram> & InstructionWithData<ReadonlyUint8Array>,
@@ -343,6 +412,41 @@ export function parseSudokuBountyInstruction<TProgram extends string>(
         ...parseCloseWinnerRecordInstruction(instruction),
       };
     }
+    case SudokuBountyInstruction.ResizeProofUpload: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: SudokuBountyInstruction.ResizeProofUpload,
+        ...parseResizeProofUploadInstruction(instruction),
+      };
+    }
+    case SudokuBountyInstruction.WriteProofUpload: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: SudokuBountyInstruction.WriteProofUpload,
+        ...parseWriteProofUploadInstruction(instruction),
+      };
+    }
+    case SudokuBountyInstruction.CloseProofUpload: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: SudokuBountyInstruction.CloseProofUpload,
+        ...parseCloseProofUploadInstruction(instruction),
+      };
+    }
+    case SudokuBountyInstruction.SubmitUploadedProofSol: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: SudokuBountyInstruction.SubmitUploadedProofSol,
+        ...parseSubmitUploadedProofSolInstruction(instruction),
+      };
+    }
+    case SudokuBountyInstruction.SubmitUploadedProofToken: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: SudokuBountyInstruction.SubmitUploadedProofToken,
+        ...parseSubmitUploadedProofTokenInstruction(instruction),
+      };
+    }
     default:
       throw new SolanaError(
         SOLANA_ERROR__PROGRAM_CLIENTS__UNRECOGNIZED_INSTRUCTION_TYPE,
@@ -370,6 +474,8 @@ export type SudokuBountyPluginAccounts = {
     SelfFetchFunctions<SubmissionArgs, Submission>;
   winnerRecord: ReturnType<typeof getWinnerRecordCodec> &
     SelfFetchFunctions<WinnerRecordArgs, WinnerRecord>;
+  proofUpload: ReturnType<typeof getProofUploadCodec> &
+    SelfFetchFunctions<ProofUploadArgs, ProofUpload>;
 };
 
 export type SudokuBountyPluginInstructions = {
@@ -429,12 +535,38 @@ export type SudokuBountyPluginInstructions = {
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getCloseWinnerRecordInstruction> &
     SelfPlanAndSendFunctions;
+  resizeProofUpload: (
+    input: ResizeProofUploadInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getResizeProofUploadInstruction> &
+    SelfPlanAndSendFunctions;
+  writeProofUpload: (
+    input: WriteProofUploadInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getWriteProofUploadInstruction> &
+    SelfPlanAndSendFunctions;
+  closeProofUpload: (
+    input: CloseProofUploadInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getCloseProofUploadInstruction> &
+    SelfPlanAndSendFunctions;
+  submitUploadedProofSol: (
+    input: SubmitUploadedProofSolInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getSubmitUploadedProofSolInstruction> &
+    SelfPlanAndSendFunctions;
+  submitUploadedProofToken: (
+    input: SubmitUploadedProofTokenInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getSubmitUploadedProofTokenInstruction> &
+    SelfPlanAndSendFunctions;
 };
 
 export type SudokuBountyPluginPdas = {
   bounty: typeof findBountyPda;
   submission: typeof findSubmissionPda;
   winnerRecord: typeof findWinnerRecordPda;
+  proofUpload: typeof findProofUploadPda;
 };
 
 export type SudokuBountyPluginRequirements = ClientWithRpc<
@@ -455,6 +587,7 @@ export function sudokuBountyProgram(
           bounty: addSelfFetchFunctions(client, getBountyCodec()),
           submission: addSelfFetchFunctions(client, getSubmissionCodec()),
           winnerRecord: addSelfFetchFunctions(client, getWinnerRecordCodec()),
+          proofUpload: addSelfFetchFunctions(client, getProofUploadCodec()),
         },
         instructions: {
           createBountySol: (input, instructionConfig) =>
@@ -553,6 +686,46 @@ export function sudokuBountyProgram(
                   instructionConfig?.programAddress ?? config.programAddress,
               }),
             ),
+          resizeProofUpload: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getResizeProofUploadInstruction(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          writeProofUpload: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getWriteProofUploadInstruction(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          closeProofUpload: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getCloseProofUploadInstruction(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          submitUploadedProofSol: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getSubmitUploadedProofSolInstruction(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          submitUploadedProofToken: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getSubmitUploadedProofTokenInstruction(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
         },
         pdas: {
           bounty: (seeds, pdaConfig) =>
@@ -567,6 +740,11 @@ export function sudokuBountyProgram(
             }),
           winnerRecord: (seeds, pdaConfig) =>
             findWinnerRecordPda(seeds, {
+              programAddress:
+                pdaConfig?.programAddress ?? config.programAddress,
+            }),
+          proofUpload: (seeds, pdaConfig) =>
+            findProofUploadPda(seeds, {
               programAddress:
                 pdaConfig?.programAddress ?? config.programAddress,
             }),

@@ -1,5 +1,5 @@
-//! Proof admission, mode 1 (spec 15.10): `submit_proof_*` and
-//! `close_winner_record`, the hooks of mode 1, and the public inputs.
+//! Proof admission, mode 1 (spec 15.10): `submit_proof_*`,
+//! `submit_uploaded_proof_*`, the proof upload and `close_winner_record`, the hooks of mode 1, and the public inputs.
 //!
 //! A solver sends a zero-knowledge proof that they know a solution and is paid
 //! in the same transaction. The winners are the first `max_winners` wallets
@@ -12,7 +12,9 @@ pub mod groth16;
 pub mod plonk;
 pub mod scalar;
 pub mod schemes;
+pub mod stark;
 pub mod submit_proof;
+pub mod upload;
 
 use pinocchio::{error::ProgramError, Address, ProgramResult};
 
@@ -83,6 +85,24 @@ impl PublicInputs {
                 .ok_or(ProgramError::ArithmeticOverflow)?;
         }
         Ok(inputs)
+    }
+
+    /// The wallet and the givens of a 4x4 board, unpacked again, for a scheme
+    /// whose field needs another packing (spec 15.17). `None` for another board.
+    pub fn for_4x4(&self) -> Option<([u8; 32], [u8; 16])> {
+        let [first, second, givens] = self.as_slice() else {
+            return None;
+        };
+        let mut wallet = [0; 32];
+        let bytes = first.iter().rev().take(CHUNK).chain(second.iter().rev());
+        for (to, from) in wallet.iter_mut().zip(bytes) {
+            *to = *from;
+        }
+        let mut cells = [0; 16];
+        for (to, from) in cells.iter_mut().zip(givens.iter().rev()) {
+            *to = *from;
+        }
+        Some((wallet, cells))
     }
 
     pub fn as_slice(&self) -> &[[u8; SCALAR_LEN]] {

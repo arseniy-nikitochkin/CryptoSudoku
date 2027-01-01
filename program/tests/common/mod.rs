@@ -11,6 +11,7 @@
 pub mod plonk;
 pub mod proof;
 pub mod token;
+pub mod upload;
 
 use litesvm::{types::TransactionResult, LiteSVM};
 use mollusk_svm::{result::InstructionResult, Mollusk};
@@ -84,6 +85,7 @@ pub mod code {
     pub const INVALID_PROOF_POINT: u32 = 6037;
     pub const INVALID_PROOF: u32 = 6038;
     pub const INVALID_VERIFYING_KEY: u32 = 6039;
+    pub const UPLOAD_OUT_OF_BOUNDS: u32 = 6040;
 }
 
 /// `ProgramError::NotEnoughAccountKeys` as the runtime reports it. The variant

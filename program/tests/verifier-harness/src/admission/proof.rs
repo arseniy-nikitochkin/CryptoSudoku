@@ -21,3 +21,5 @@ pub mod groth16;
 pub mod plonk;
 #[path = "../../../../src/admission/proof/scalar.rs"]
 pub mod scalar;
+#[path = "../../../../src/admission/proof/stark.rs"]
+pub mod stark;
