@@ -395,19 +395,78 @@ fn a_later_commit_decides_on_reads_at_or_after_the_slot_in_which_the_first_one_l
 
 #[test]
 fn an_older_answer_counts_as_a_failed_read_and_is_asked_for_again() {
+    // The node answers from 20 seconds (50 blocks) behind and does not refuse. The lag is tied to
+    // the number of the read, not to a time, so that the outcome does not depend on the random
+    // share `pause_for` adds to each pause. The account reads of the call are, in order:
+    //   0      the Bounty, before anything: no floor, so nothing it could be older than; fresh;
+    //   1 to 3 the same read, asked again with the floor of read 0; older, older, older;
+    //   4      fresh;
+    //   5, 6   the read of the Submission before the commit; older, older;
+    //   7      fresh; the commit is signed and lands;
+    //   8, 9   the read-back of the Submission, with the landing slot as its floor; older, older;
+    //   10     fresh.
+    // At most about 10 seconds pass in all (a random share of up to 50 % on pauses of 0.5, 1 and
+    // 2 seconds, three failed reads at most in a row), far from the 20 seconds that would make the
+    // node's answer as new as a floor, and inside the 15 seconds the read-back may take.
+    const OLD: [usize; 7] = [1, 2, 3, 5, 6, 8, 9];
     let env = Env::commit_phase();
-    // The first read is fresh. Later ones come from a node that is 20 seconds behind, and does
-    // not refuse, until 30 seconds have passed.
     env.world.knobs(|k| {
         k.honor_min_context = false;
-        k.account_lag_fn = Some(std::sync::Arc::new(|n| if n == 0 { 0 } else { 50 }));
+        k.account_lag_fn = Some(std::sync::Arc::new(
+            |n| {
+                if OLD.contains(&n) {
+                    50
+                } else {
+                    0
+                }
+            },
+        ));
     });
-    env.world
-        .after_ms(30_000, |w| w.knobs(|k| k.account_lag_fn = None));
     let client = env.client();
     let result = env.ok(env.commit(&client, &SOLUTION_A));
     // The Submission is read back for its sequence number. An old answer shows none.
     assert_eq!(result.seq, Some(0), "{}", env.world.log_text());
+    assert_eq!(env.world.signatures().len(), 1);
+    let reads = env.world.reads();
+    let accounts: Vec<_> = reads
+        .iter()
+        .filter(|r| r.method == Method::GetAccounts)
+        .collect();
+    // Each old answer was really given: the answer is older than the floor the read asked for.
+    let old: Vec<usize> = accounts
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.min_context_slot.is_some_and(|m| r.context_slot < m))
+        .map(|(n, _)| n)
+        .collect();
+    assert_eq!(
+        old,
+        OLD.to_vec(),
+        "the older answers the node gave\n{}",
+        env.world.log_text()
+    );
+    // And each was asked for again, with the same floor and for the same account, until a read
+    // that was not older: the reads 1 to 4, 5 to 7 and 8 to 10 are three requests.
+    assert_eq!(accounts.len(), 11, "{}", env.world.log_text());
+    for (first, last) in [(1usize, 4usize), (5, 7), (8, 10)] {
+        for n in first..=last {
+            assert_eq!(accounts[n].addresses, accounts[first].addresses, "read {n}");
+            assert_eq!(
+                accounts[n].min_context_slot, accounts[first].min_context_slot,
+                "read {n}"
+            );
+        }
+        let m = accounts[last].min_context_slot.expect("a floor");
+        assert!(accounts[last].context_slot >= m, "read {last} is not older");
+    }
+    assert!(accounts[5].addresses.contains(&env.submission));
+    assert!(accounts[8].addresses.contains(&env.submission));
+    assert!(!accounts[1].addresses.contains(&env.submission));
+    assert!(
+        accounts[8].min_context_slot > accounts[5].min_context_slot,
+        "the read-back asks for the slot of the landing"
+    );
+    assert_eq!(accounts[0].min_context_slot, None);
 }
 
 #[test]
