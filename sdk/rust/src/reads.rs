@@ -6,11 +6,12 @@ use sudoku_bounty_client::SUDOKU_BOUNTY_ID;
 
 use crate::abort::AbortSignal;
 use crate::accounts::{
-    decode_bounty, decode_submission, decode_winner_record, derive_submission,
+    decode_bounty, decode_proof_upload, decode_submission, decode_winner_record, derive_submission,
     derive_winner_record, is_absent, mode_byte, won_this_instance, BOUNTY_CREATOR_OFFSET,
-    BOUNTY_MODE_OFFSET, BOUNTY_SIZE, BOUNTY_TAG, SUBMISSION_BOUNTY_OFFSET, SUBMISSION_SIZE,
-    SUBMISSION_SOLVER_OFFSET, SUBMISSION_TAG, WINNER_RECORD_BOUNTY_OFFSET, WINNER_RECORD_SIZE,
-    WINNER_RECORD_SOLVER_OFFSET, WINNER_RECORD_TAG,
+    BOUNTY_MODE_OFFSET, BOUNTY_SIZE, BOUNTY_TAG, PROOF_UPLOAD_SOLVER_OFFSET, PROOF_UPLOAD_TAG,
+    SUBMISSION_BOUNTY_OFFSET, SUBMISSION_SIZE, SUBMISSION_SOLVER_OFFSET, SUBMISSION_TAG,
+    WINNER_RECORD_BOUNTY_OFFSET, WINNER_RECORD_SIZE, WINNER_RECORD_SOLVER_OFFSET,
+    WINNER_RECORD_TAG,
 };
 use crate::admission::{
     admission_for, belongs_to, is_winner, refundable, unpaid_winners, Holdings,
@@ -27,8 +28,9 @@ use crate::stores::{SolutionFilter, StoreKind, StoredSolution};
 use crate::transport::{AccountFilter, Commitment};
 use crate::types::{
     AdmissionMode, AssetDescription, AssetKind, BountyAccount, BountyFilter, BountyStatus,
-    Deadlines, SolverStatus, StatusOptions, SubmissionAccount, SubmissionListing, SubmissionState,
-    WinnerRecordAccount, WinnerRecordFilter, WinnerRecordListing,
+    Deadlines, ProofUploadAccount, SolverStatus, StatusOptions, SubmissionAccount,
+    SubmissionListing, SubmissionState, WinnerRecordAccount, WinnerRecordFilter,
+    WinnerRecordListing,
 };
 
 /// The deadlines of a bounty: in proof mode the expiry alone, in `reveal_deadline`.
@@ -391,6 +393,29 @@ pub(crate) fn list_winner_records(
             Ok(out)
         }
     }
+}
+
+/// The proof uploads of a solver (spec 7.5 "Winner records"). They have no one size, so only the
+/// type and the solver are asked for. Malformed accounts are left out.
+pub(crate) fn list_proof_uploads(
+    shared: &Shared,
+    solver: &Address,
+    abort: &AbortSignal,
+) -> Result<Vec<ProofUploadAccount>> {
+    let call = shared.call(abort);
+    let filters = [
+        AccountFilter::Bytes {
+            offset: 0,
+            bytes: vec![PROOF_UPLOAD_TAG],
+        },
+        address_filter(PROOF_UPLOAD_SOLVER_OFFSET, solver),
+    ];
+    let snapshots = call.program_accounts(&SUDOKU_BOUNTY_ID, &filters, Commitment::Confirmed)?;
+    Ok(snapshots
+        .iter()
+        .filter_map(|snapshot| decode_proof_upload(&snapshot.address, Some(snapshot)).ok())
+        .map(|(upload, _)| upload)
+        .collect())
 }
 
 /// Reads a mint and describes it (spec 5.6, 8).

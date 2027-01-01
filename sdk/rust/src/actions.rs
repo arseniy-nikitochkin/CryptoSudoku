@@ -13,8 +13,8 @@ use sudoku_bounty_client::instructions::REVEAL_DISCRIMINATOR;
 use sudoku_bounty_client::SUDOKU_BOUNTY_ID;
 
 use crate::accounts::{
-    decode_bounty, decode_submission, decode_winner_record, derive_bounty, derive_submission,
-    derive_winner_record, is_absent, mode_byte, won_this_instance,
+    decode_bounty, decode_submission, decode_winner_record, derive_bounty, derive_proof_upload,
+    derive_submission, derive_winner_record, is_absent, mode_byte, won_this_instance,
 };
 use crate::admission::{belongs_to, can_still_win, is_winner};
 use crate::client::Shared;
@@ -25,23 +25,24 @@ use crate::error::{
 };
 use crate::fees::{default_fee_cap, recover_rent_fee_cap};
 use crate::instructions::{
-    build_claim, build_claim_part, build_close, build_close_submission, build_close_winner_record,
-    build_commit, build_create, build_reveal, build_submit_proof, check_payout, random_id,
-    read_vault_balance, validate_create, ClaimPart,
+    build_claim, build_claim_part, build_close, build_close_submission, build_close_upload,
+    build_close_winner_record, build_commit, build_create, build_reveal, build_submit_proof,
+    check_payout, random_id, read_vault_balance, validate_create, ClaimPart, ProofSource,
 };
 use crate::landing::{land, report, Actor, Hooks, Prepared, Spec};
 use crate::programs::CLOCK;
 use crate::progress::{Action, Outcome, Progress, TransactionLabel};
-use crate::provers::{ProveInput, SolutionProver};
+use crate::provers::{proof_scheme, ProveInput, SolutionProver};
 use crate::reads::find_stored_solution;
 use crate::retry::{clock_of, Call, Pending, Ran, FIRST_PAUSE, MAX_PAUSE};
 use crate::schedule::REVEAL_GAP;
 use crate::stores::{SolutionId, SolutionStore, StoredSolution};
 use crate::transport::Commitment;
 use crate::types::*;
+use crate::uploads::{close_after, read_upload, still_open, Upload, Written, MAX_UPLOADED_PROOF};
 
 /// Signatures allowed to an action other than commit and reveal (spec 7.2).
-const MAX_SIGNINGS: u32 = 3;
+pub(crate) const MAX_SIGNINGS: u32 = 3;
 /// A signed create is no longer resent once the clock is less than this before its commit
 /// deadline (spec 5.2).
 const MIN_COMMIT_WINDOW: i64 = 60;
@@ -62,7 +63,7 @@ fn secs(seconds: i64) -> Duration {
     Duration::from_secs(u64::try_from(seconds).unwrap_or(0))
 }
 
-fn invalid_state(reason: StateReason, message: &str) -> Error {
+pub(crate) fn invalid_state(reason: StateReason, message: &str) -> Error {
     Error::InvalidState {
         reason,
         message: message.to_owned(),
@@ -83,6 +84,34 @@ fn wrong_phase(
         closed_at,
         message: message.to_owned(),
     }))
+}
+
+/// The instance of the bounty that a proof was made for is gone.
+pub(crate) fn bounty_instance_gone(bounty: &BountyAccount) -> Error {
+    InvalidAccount {
+        address: bounty.address,
+        reason: AccountReason::NotFound,
+    }
+    .into()
+}
+
+/// The last slot was taken before this call's proof landed.
+pub(crate) fn bounty_full() -> Error {
+    invalid_state(
+        StateReason::BountyFull,
+        "The last winner slot went to another solver before this proof landed.",
+    )
+}
+
+/// The bounty expired before this call's proof landed.
+pub(crate) fn expired_before_landing(bounty: &BountyAccount, now: i64) -> Error {
+    wrong_phase(
+        ProgramError::BountyExpired,
+        "The bounty expired before any version of the proof landed.",
+        now,
+        None,
+        Some(bounty.reveal_deadline),
+    )
 }
 
 fn read_bounty(
@@ -172,7 +201,7 @@ fn cap_for(options: &ActionOptions, bounty: &BountyAccount) -> u64 {
         .unwrap_or_else(|| default_fee_cap(bounty.asset == AssetKind::Sol, bounty.prize_per_winner))
 }
 
-fn spec<'a>(
+pub(crate) fn spec<'a>(
     shared: &Shared,
     actor: &'a Actor,
     options: &ActionOptions,
@@ -1397,13 +1426,19 @@ fn record_recoverable(bounty: Option<&BountyAccount>, record: &WinnerRecordAccou
 
 /// What `recover_rent` closes.
 enum Closable {
+    Upload(ProofUploadAccount),
     Submission(SubmissionAccount),
     Record(WinnerRecordAccount),
 }
 
-/// The Submission when it will never be paid, else the winner record when its bounty instance is
-/// gone (spec 7.5 "Winner records"). With neither, the refusal of the Submission comes first.
+/// A proof upload first, at any time; then the Submission when it will never be paid, else the
+/// winner record when its bounty instance is gone (spec 7.5 "Winner records"). With none, the
+/// refusal of the Submission comes first.
 fn recover_checks(call: &Call, bounty_address: &Address, solver: &Address) -> Result<Closable> {
+    let (upload, _) = derive_proof_upload(bounty_address, solver);
+    if let Some(upload) = read_upload(call, &upload, None)? {
+        return Ok(Closable::Upload(upload));
+    }
     let (submission, _) =
         read_submission(call, bounty_address, solver, Commitment::Confirmed, None)?;
     let mut bounty_read: Option<Option<BountyAccount>> = None;
@@ -1448,6 +1483,7 @@ fn recover_checks(call: &Call, bounty_address: &Address, solver: &Address) -> Re
 impl Closable {
     fn build(&self, solver: &Address) -> Prepared {
         match self {
+            Self::Upload(upload) => build_close_upload(solver, &upload.address),
             Self::Submission(submission) => build_close_submission(solver, submission),
             Self::Record(record) => build_close_winner_record(solver, record),
         }
@@ -1455,6 +1491,7 @@ impl Closable {
 
     fn rent(&self) -> u64 {
         match self {
+            Self::Upload(upload) => upload.lamports,
             Self::Submission(submission) => submission.lamports,
             Self::Record(record) => record.lamports,
         }
@@ -1470,7 +1507,17 @@ pub(crate) fn recover_rent(
         let actor = shared.actor()?;
         let call = shared.call(&options.abort);
         let closable = recover_checks(&call, bounty_address, &actor.address)?;
+        // Held while the upload is closed, so that no `solve` of this client starts on it.
+        let key = (*bounty_address, actor.address);
+        let _guard = match closable {
+            Closable::Upload(_) => Some(shared.claim_upload(key).ok_or(Error::UploadInUse {
+                bounty: *bounty_address,
+                solver: actor.address,
+            })?),
+            _ => None,
+        };
         let (account, label) = match closable {
+            Closable::Upload(_) => (RentAccount::ProofUpload, TransactionLabel::CloseProofUpload),
             Closable::Submission(_) => (RentAccount::Submission, TransactionLabel::CloseSubmission),
             Closable::Record(_) => (
                 RentAccount::WinnerRecord,
@@ -1675,11 +1722,29 @@ fn run_solve(
 ) -> Result<ProofResult> {
     let prover = solve_checks(shared, call, actor, bounty, now, record, solution)?;
     let (scheme, box_side) = (bounty.scheme.unwrap_or(0), bounty.board.box_side());
+    let uploaded = is_uploaded(scheme);
+    // One `solve` of this client at a time writes this wallet's upload on the bounty.
+    let guard = if uploaded {
+        let key = (bounty.address, actor.address);
+        Some(shared.claim_upload(key).ok_or(Error::UploadInUse {
+            bounty: bounty.address,
+            solver: actor.address,
+        })?)
+    } else {
+        None
+    };
     let progress = &options.on_progress;
     report(progress, Progress::ProvingStarted { scheme, box_side });
     let started = Instant::now();
     let proof = prove_on_thread(call, prover, bounty, actor.address, solution)?;
     let proving_time = started.elapsed();
+    if uploaded && proof.len() > MAX_UPLOADED_PROOF {
+        let message = format!(
+            "it returned {} bytes, more than a proof of this scheme can have",
+            proof.len()
+        );
+        return Err(prover_error(scheme, box_side, ProverError::Failed(message)));
+    }
     report(
         progress,
         Progress::Proved {
@@ -1689,6 +1754,22 @@ fn run_solve(
             proof_len: proof.len(),
         },
     );
+    let fee_cap = cap_for(options, bounty);
+    let mut upload = guard
+        .as_ref()
+        .map(|_| Upload::new(shared, call, actor, bounty, options, fee_cap, &proof));
+    let result = submit_proof(
+        shared,
+        call,
+        actor,
+        bounty,
+        options,
+        &proof,
+        upload.as_mut(),
+    );
+    if upload.is_some() && closes_upload(&result) {
+        close_after(shared, call, actor, &bounty.address, options, fee_cap);
+    }
     let (winner_record, _) = derive_winner_record(&bounty.address, &actor.address);
     let won = |outcome: ProofOutcome, transaction: Option<Landed>| ProofResult {
         outcome,
@@ -1699,7 +1780,99 @@ fn run_solve(
         winner_record,
         transaction,
     };
+    result.map(|landed| match landed {
+        Some(landed) => won(ProofOutcome::Won, Some(landed)),
+        None => won(ProofOutcome::WonEarlier, None),
+    })
+}
 
+/// Whether the scheme's proof is uploaded before it is submitted (spec 7.5).
+fn is_uploaded(scheme: u16) -> bool {
+    proof_scheme(scheme).is_some_and(|scheme| scheme.uploaded)
+}
+
+/// Whether the upload is closed after a `solve` that ended so (spec 7.5). The transaction that wins
+/// closes it itself. While a submission may still land, or the chain or the signer cannot be asked,
+/// it stays. It also stays after another client of the wallet changed it: that one may still be
+/// writing it.
+fn closes_upload(result: &Result<Option<Landed>>) -> bool {
+    match result {
+        Ok(landed) => landed.is_none(),
+        Err(
+            Error::OutcomeUnknown(_)
+            | Error::Aborted
+            | Error::Network { .. }
+            | Error::SigningFailed(_)
+            | Error::InvalidState {
+                reason: StateReason::UploadChanged,
+                ..
+            },
+        ) => false,
+        Err(_) => true,
+    }
+}
+
+/// Writes the proof to its upload when it has one, and lands the submission (spec 7.5, steps 3 and
+/// 4). `None` is a win of this wallet that this call did not land itself.
+fn submit_proof(
+    shared: &Shared,
+    call: &Call,
+    actor: &Actor,
+    bounty: &BountyAccount,
+    options: &ActionOptions,
+    proof: &[u8],
+    mut upload: Option<&mut Upload<'_>>,
+) -> Result<Option<Landed>> {
+    let mut refused: Option<Error> = None;
+    loop {
+        if let Some(upload) = upload.as_mut() {
+            match upload.write()? {
+                Written::AlreadyWon => return Ok(None),
+                Written::Ready { changed } => {
+                    // The verifier refused the bytes the upload holds, and they are the proof's.
+                    if let Some(error) = refused.take().filter(|_| !changed) {
+                        return Err(error);
+                    }
+                }
+            }
+        }
+        let source = match upload {
+            Some(_) => ProofSource::Upload,
+            None => ProofSource::Data(proof),
+        };
+        match land_submission(shared, call, actor, bounty, options, source) {
+            Err(Error::TransactionFailed(failed))
+                if upload.is_some()
+                    && (matches!(
+                        failed.program_error(),
+                        Some(ProgramError::InvalidProof | ProgramError::InvalidProofLength)
+                    ) || failed
+                        .failure
+                        .as_ref()
+                        .is_some_and(|failure| failure.is_wrong_owner())) =>
+            {
+                // A late write of an earlier call, or another client, may have changed or closed
+                // the upload after the last look.
+                if let Some(upload) = upload.as_mut() {
+                    upload.look_from(failed.slot);
+                }
+                refused = Some(Error::TransactionFailed(failed));
+            }
+            result => return result,
+        }
+    }
+}
+
+/// Lands one submission of the proof, signed again until the expiry.
+fn land_submission(
+    shared: &Shared,
+    call: &Call,
+    actor: &Actor,
+    bounty: &BountyAccount,
+    options: &ActionOptions,
+    source: ProofSource<'_>,
+) -> Result<Option<Landed>> {
+    let (winner_record, _) = derive_winner_record(&bounty.address, &actor.address);
     // Before each signature after the first: the Bounty and the winner record again (step 4).
     let earlier = Cell::new(false);
     let mut hooks = Hooks::new(|signing| {
@@ -1710,51 +1883,26 @@ fn run_solve(
                 None,
             )?;
             let snapshot = |i: usize| read.value.get(i).and_then(Option::as_ref);
-            let held = match decode_winner_record(&winner_record, snapshot(1)) {
-                Ok(held) => Some(held),
-                Err(refused) if is_absent(&refused) => None,
-                Err(refused) => return Err(refused.into()),
-            };
-            if held.is_some_and(|held| won_this_instance(bounty, &held)) {
+            let Some(current) = still_open(bounty, snapshot(0), &winner_record, snapshot(1))?
+            else {
                 earlier.set(true);
                 return Err(Error::Aborted);
-            }
-            let current = decode_bounty(&bounty.address, snapshot(0))?;
-            if current.created_slot != bounty.created_slot {
-                // The instance the proof was submitted to is gone.
-                return Err(InvalidAccount {
-                    address: bounty.address,
-                    reason: AccountReason::NotFound,
-                }
-                .into());
-            }
-            if current.winner_count >= current.max_winners {
-                return Err(invalid_state(
-                    StateReason::BountyFull,
-                    "The last winner slot went to another solver before this proof landed.",
-                ));
-            }
+            };
             return build_submit_proof(
                 call,
                 &current,
                 &actor.address,
                 &actor.payer_address,
-                &proof,
+                source,
             );
         }
-        build_submit_proof(call, bounty, &actor.address, &actor.payer_address, &proof)
+        build_submit_proof(call, bounty, &actor.address, &actor.payer_address, source)
     });
     hooks.can_sign_again = Some(Box::new(|| {
         Ok(call.clock(Commitment::Confirmed)?.now < bounty.reveal_deadline)
     }));
     hooks.deadline_error = Some(Box::new(|| {
-        wrong_phase(
-            ProgramError::BountyExpired,
-            "The bounty expired before any version of the proof landed.",
-            bounty.reveal_deadline,
-            None,
-            Some(bounty.reveal_deadline),
-        )
+        expired_before_landing(bounty, bounty.reveal_deadline)
     }));
     let spec = spec(
         shared,
@@ -1766,8 +1914,8 @@ fn run_solve(
         None,
     );
     match land(call, &spec, &mut hooks) {
-        Ok(landed) => Ok(won(ProofOutcome::Won, Some(landed))),
-        Err(_) if earlier.get() => Ok(won(ProofOutcome::WonEarlier, None)),
+        Ok(landed) => Ok(Some(landed)),
+        Err(_) if earlier.get() => Ok(None),
         Err(Error::TransactionFailed(failed))
             if matches!(
                 failed.program_error(),
@@ -1781,9 +1929,7 @@ fn run_solve(
             // program's own answer stands.
             let reread = call.with_fresh_budget();
             match read_winner_record(&reread, &bounty.address, &actor.address, failed.slot) {
-                Ok(Some(held)) if won_this_instance(bounty, &held) => {
-                    Ok(won(ProofOutcome::WonEarlier, None))
-                }
+                Ok(Some(held)) if won_this_instance(bounty, &held) => Ok(None),
                 _ => Err(Error::TransactionFailed(failed)),
             }
         }
@@ -1951,6 +2097,16 @@ pub(crate) fn built_recover(
     let actor = shared.actor()?;
     let call = shared.call(&crate::abort::AbortSignal::new());
     let closable = recover_checks(&call, bounty_address, &actor.address)?;
+    // As `recover_rent`: not while a `solve` of this client writes the upload. One that starts after
+    // this returns is not seen.
+    let key = (*bounty_address, actor.address);
+    let _guard = match closable {
+        Closable::Upload(_) => Some(shared.claim_upload(key).ok_or(Error::UploadInUse {
+            bounty: *bounty_address,
+            solver: actor.address,
+        })?),
+        _ => None,
+    };
     Ok(built(closable.build(&actor.address)))
 }
 
@@ -1964,6 +2120,13 @@ pub(crate) fn built_solve(
     let (bounty, now, record) = read_for_solve(&call, bounty_address, &actor.address)?;
     if bounty.mode == AdmissionMode::CommitReveal {
         return built_commit(shared, bounty_address, solution);
+    }
+    if is_uploaded(bounty.scheme.unwrap_or(0)) {
+        return Err(invalid_state(
+            StateReason::UploadRequired,
+            "The proof of this bounty's scheme does not fit one transaction. Use the client's \
+             `solve`, which uploads it first.",
+        ));
     }
     let prover = solve_checks(
         shared,
@@ -1989,6 +2152,6 @@ pub(crate) fn built_solve(
         &bounty,
         &actor.address,
         &actor.payer_address,
-        &proof,
+        ProofSource::Data(&proof),
     )?))
 }

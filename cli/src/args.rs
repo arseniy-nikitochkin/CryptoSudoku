@@ -39,8 +39,8 @@ pub enum Command {
     Claim(Claim),
     /// Refund the unwon prizes, and close the bounty once every winner is paid
     Close(Close),
-    /// Close a submission that will never be paid, or a winner record of a closed bounty, and get
-    /// its rent back
+    /// Close a proof upload that a solve left behind, a submission that will never be paid, or a
+    /// winner record of a closed bounty, and get its rent back
     RecoverRent(RecoverRent),
     /// Show a bounty, and a solver's side of it
     Status(Status),
@@ -102,8 +102,9 @@ pub struct Create {
     )]
     pub reveal_for: Option<String>,
     /// Make a proof-mode bounty that accepts proofs of this scheme: 1 is Groth16 over BLS12-381
-    /// (arkworks), 2 the same with gnark, 3 with Circom, 4 PLONK with gnark (4x4 and 9x9); only a
-    /// browser or the TypeScript SDK proves 2 to 4. All are for devnet only
+    /// (arkworks), 2 the same with gnark, 3 with Circom, 4 PLONK with gnark (4x4 and 9x9), 5 a
+    /// STARK with Plonky3 (4x4); only a browser or the TypeScript SDK proves 2 to 4. All are for
+    /// devnet only
     #[arg(long, value_name = "ID", requires = "expires_in")]
     pub scheme: Option<u16>,
     /// How long a proof-mode bounty takes proofs, at least 3630s (1h and 30s)
@@ -258,7 +259,8 @@ pub struct List {
     /// Only bounties of this creator
     #[arg(long, value_name = "ADDRESS")]
     pub creator: Option<String>,
-    /// Only bounties on which this address has a submission or a winner record
+    /// Only bounties on which this address has a submission or a winner record; its proof uploads
+    /// are listed after them
     #[arg(long, value_name = "ADDRESS")]
     pub solver: Option<String>,
 }
@@ -296,8 +298,8 @@ pub struct E2e {
     /// How long commits stay open, at least 90s
     #[arg(long, value_name = "DURATION", default_value = "90s")]
     pub commit_for: String,
-    /// Run the scenario of proof mode with a bounty of this scheme: 1, Groth16 over BLS12-381
-    /// (arkworks), the one this CLI proves
+    /// Run the scenario of proof mode with a bounty of this scheme, one that this CLI proves: 1,
+    /// Groth16 over BLS12-381 (arkworks), or 5, a STARK (Plonky3)
     #[arg(long, value_name = "ID", conflicts_with = "commit_for")]
     pub scheme: Option<u16>,
 }

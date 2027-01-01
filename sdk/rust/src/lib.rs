@@ -40,6 +40,7 @@ mod admission;
 #[cfg(feature = "arkworks")]
 mod arkworks;
 mod assets;
+mod batch;
 mod board;
 mod client;
 mod commitment;
@@ -50,6 +51,8 @@ mod landing;
 #[cfg(feature = "litesvm")]
 pub mod litesvm;
 mod mints;
+#[cfg(feature = "plonky3")]
+mod plonky3;
 mod prize;
 mod programs;
 mod progress;
@@ -61,6 +64,7 @@ mod schedule;
 mod stores;
 mod transport;
 mod types;
+mod uploads;
 
 pub use abort::{AbortSignal, Aborted, Request, Waited};
 #[cfg(feature = "arkworks")]
@@ -75,6 +79,8 @@ pub use error::{
     WrongPhase,
 };
 pub use landing::Finalization;
+#[cfg(feature = "plonky3")]
+pub use plonky3::Plonky3Stark;
 pub use prize::{split_prize, PrizeSplit};
 pub use progress::{Action, Outcome, Progress, ProgressCallback, TransactionLabel};
 pub use provers::{proof_scheme, ProofScheme, ProveInput, SolutionProver, PROOF_SCHEMES};

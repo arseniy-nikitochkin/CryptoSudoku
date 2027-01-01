@@ -26,9 +26,16 @@
 //!   one, and a proof-mode close what a commit-reveal close does (684 for SOL, one above the row
 //!   used here), so both use the commit-reveal rows.
 //!
+//! - Scheme 5 (STARK) costs what its proof makes it: the rows gave 508,802 to 520,183 units for SOL
+//!   over four proofs, and the verifier alone varied by 27,448 over 20. [`STARK_EXTRA`] puts the
+//!   SOL row at 530,000. The cost of a write, a close and a cut of a proof upload does not depend
+//!   on its length.
+//!
 //! Not measured: a mint whose extension data is large, and account extensions beyond
 //! `ImmutableOwner`. A transaction that runs out of compute is signed again once with twice the
 //! limit (spec 7.2), which covers them.
+
+use crate::provers::STARK_SCHEME;
 
 /// The cheapest compute unit price, in micro-lamports (spec 7.2).
 const MIN_PRICE: u64 = 1_000;
@@ -118,6 +125,11 @@ pub(crate) enum Part {
         token: TokenVariant,
     },
     CloseWinnerRecord,
+    /// What `submit_uploaded_proof_*` costs above `submit_proof_*`.
+    ReadUpload,
+    ResizeUpload,
+    WriteUpload,
+    CloseUpload,
 }
 
 /// What a transaction does, for sizing its compute limit.
@@ -175,7 +187,17 @@ const PLONK_CREATE_EXTRA: u64 = 4_700;
 /// proof: the table's difference, plus the 2,300 (4x4) and 1,900 (9x9) that the dearest proof
 /// measured is above it, rounded up. The scheme has no key for 16x16.
 const PLONK_EXTRA: [u64; 3] = [295_000, 311_000, 0];
+/// Units the verifier of scheme 5 costs above that of the Groth16 schemes, for its dearest proofs.
+/// The scheme is for 4x4 boards only.
+const STARK_EXTRA: u64 = 440_000;
 const CLOSE_WINNER_RECORD: u64 = 699;
+/// A submit that reads its proof from an upload (measured 276 to 277 more).
+const READ_UPLOAD: u64 = 300;
+/// The dearest growth (2,138), or a creation with lamports below the rent at the address, which
+/// costs 2,277 more than one without (1,911) for the program's other accounts.
+const RESIZE_UPLOAD: u64 = 4_200;
+const WRITE_UPLOAD: u64 = 373;
+const CLOSE_UPLOAD: u64 = 374;
 /// One idempotent creation of an associated token account, new, at bump 255.
 const TOKEN_ACCOUNT_CREATE: [u64; 3] = [13_525, 16_353, 19_436];
 
@@ -223,16 +245,20 @@ impl Part {
                     + PREFUNDED_RECORD_UNITS
             }
             Self::CloseWinnerRecord => CLOSE_WINNER_RECORD,
+            Self::ReadUpload => READ_UPLOAD,
+            Self::ResizeUpload => RESIZE_UPLOAD,
+            Self::WriteUpload => WRITE_UPLOAD,
+            Self::CloseUpload => CLOSE_UPLOAD,
         }
     }
 }
 
 /// What the bounty's scheme adds to the Groth16 rows.
 fn scheme_extra(scheme: Option<u16>, box_side: u8) -> u64 {
-    if scheme == Some(PLONK_SCHEME) {
-        PLONK_EXTRA[size(box_side)]
-    } else {
-        0
+    match scheme {
+        Some(PLONK_SCHEME) => PLONK_EXTRA[size(box_side)],
+        Some(STARK_SCHEME) => STARK_EXTRA,
+        _ => 0,
     }
 }
 

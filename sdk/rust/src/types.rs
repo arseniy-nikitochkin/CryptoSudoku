@@ -422,6 +422,8 @@ pub enum RentAccount {
     Submission,
     /// The solver's winner record.
     WinnerRecord,
+    /// The solver's proof upload.
+    ProofUpload,
 }
 
 /// The result of `recover_rent`.
@@ -648,6 +650,22 @@ pub struct WinnerRecordAccount {
     /// The bounty's `created_slot` when it was won.
     pub bounty_created_slot: u64,
     /// Its rent, returned to the winner when it closes.
+    pub lamports: u64,
+}
+
+/// A ProofUpload account: the proof a solver collects when it is too large for one transaction
+/// (`docs/spec.md` 15.10).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProofUploadAccount {
+    /// Its address.
+    pub address: Address,
+    /// The address of the bounty it was opened for, which may hold no account.
+    pub bounty: Address,
+    /// The solver, the only one who can write or close it.
+    pub solver: Address,
+    /// The bytes it has for the proof. They may not all be written.
+    pub proof_len: usize,
+    /// Its rent, returned to the solver when it closes.
     pub lamports: u64,
 }
 

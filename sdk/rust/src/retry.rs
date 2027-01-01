@@ -462,6 +462,26 @@ impl Call {
         })
     }
 
+    /// Statuses of several signatures, one entry each in the order asked. An answer that finds
+    /// nothing proves an expiry only at or after the slot of a finalized block past it: the caller
+    /// compares `context_slot`.
+    pub fn statuses_of(&self, signatures: &[Signature]) -> Result<SignatureStatuses> {
+        self.retrying("could not read the statuses of the transactions", || {
+            let asked = signatures.to_vec();
+            let count = asked.len();
+            let answer = self.once("get_signature_statuses", move |t| {
+                t.get_signature_statuses(&asked)
+            })?;
+            if answer.statuses.len() != count {
+                return Err(Fail::Read(failure(
+                    ReadFailure::Unavailable,
+                    "the node answered for a different number of signatures",
+                )));
+            }
+            Ok(answer)
+        })
+    }
+
     fn check_slot_only(&self, wanted: u64, answered: u64) -> std::result::Result<(), Fail> {
         if answered < wanted {
             return Err(Fail::Read(failure(

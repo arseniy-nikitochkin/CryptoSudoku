@@ -10,8 +10,9 @@ path = "src/main.rs"
 
 # Exact pins (spec 4.2). All but `clap` are versions the workspace already resolves to.
 [dependencies]
-# `arkworks`: `solve` and `e2e --scheme 1` prove with the native prover of scheme 1 (spec 7.5).
-sudoku-bounty-sdk = { path = "../sdk/rust", features = ["arkworks"] }
+# `arkworks` and `plonky3`: `solve` and `e2e --scheme` prove with the native provers of schemes 1
+# and 5 (spec 7.5).
+sudoku-bounty-sdk = { path = "../sdk/rust", features = ["arkworks", "plonky3"] }
 # The arguments and the help.
 clap = { version = "=4.6.10", features = ["derive"] }
 serde_json = "=1.0.157"
@@ -32,7 +33,7 @@ getrandom = "=0.4.4"
 ureq = { version = "=3.6.1", default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
-sudoku-bounty-sdk = { path = "../sdk/rust", features = ["arkworks", "litesvm"] }
+sudoku-bounty-sdk = { path = "../sdk/rust", features = ["arkworks", "litesvm", "plonky3"] }
 litesvm.workspace = true
 solana-account = "=4.7.0"
 solana-clock = "=3.2.1"
