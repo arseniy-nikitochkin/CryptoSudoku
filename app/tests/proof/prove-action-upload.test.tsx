@@ -173,7 +173,10 @@ describe("Prove and submit on a proof that is uploaded", () => {
     const note = document.querySelector("[data-upload-note]");
     expect(note?.textContent).toMatch(/too large for one transaction/);
     expect(note?.textContent).toMatch(/about 51 transactions/);
-    expect(note?.textContent).toMatch(/deposit for the upload, up to 0\.13 SOL/);
+    // The simulation has a rent rate of its own: the note gives no amount there, and no figure that
+    // the simulated upload does not hold.
+    expect(note?.textContent).toMatch(/deposit for the upload, and it comes back/);
+    expect(note?.textContent).not.toMatch(/SOL|\d\.\d/);
     expect(note?.textContent).toMatch(/comes back with the prize/);
     expect(document.querySelector("[data-proving]")).toBeNull();
     await waitFor(() => expect(button().getAttribute("aria-busy")).toBeNull(), { timeout: 5_000 });
@@ -181,6 +184,35 @@ describe("Prove and submit on a proof that is uploaded", () => {
       fireEvent.click(button());
     });
     await waitFor(() => expect(document.querySelector("[data-upload-note]")).toBeNull());
+  });
+
+  it("on devnet the note gives the deposit as up to 0.13 SOL, which covers what the largest proof's upload holds (15.17: 0.126 SOL)", async () => {
+    const { ProveAction } = await import("../../src/features/bounty/ProveAction.tsx");
+    render(
+      <ProveAction
+        bounty="BountyAddr"
+        scheme={5}
+        boxSide={2}
+        network="devnet"
+        state={{ status: "idle" }}
+        since={null}
+        onSubmit={() => {}}
+        onCancel={() => {}}
+      />,
+    );
+    const text = document.querySelector("[data-upload-note]")?.textContent ?? "";
+    expect(text).toMatch(/about 51 transactions/);
+    expect(text).toMatch(
+      /deposit for the upload, up to 0\.13 SOL, and it comes back with the prize/,
+    );
+    expect(0.13).toBeGreaterThanOrEqual(0.126);
+  });
+
+  it("the simulation's upload holds more than devnet's figure, which is why its note gives none", async () => {
+    const { solver } = await openBounty(true);
+    const [held] = await gw.listProofUploads(solver.address);
+    expect(held?.lamports).toBeGreaterThan(130_000_000n);
+    expect(document.querySelector("[data-upload-note]")?.textContent).not.toMatch(/SOL/);
   });
 
   it("follows the run on the simulation: the parts are counted up to all of them, and then the transaction that checks is sent", async () => {

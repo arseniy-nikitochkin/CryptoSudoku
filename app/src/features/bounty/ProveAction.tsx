@@ -77,7 +77,7 @@ export function ProveAction({
           onCancel={onCancel}
         />
       ) : null}
-      {provable && !running ? <UploadNote scheme={scheme} /> : null}
+      {provable && !running ? <UploadNote scheme={scheme} network={network} /> : null}
       {provable ? (
         <Button
           {...intentHandlers(LiveTheatre.preload)}
@@ -104,15 +104,18 @@ export function ProveAction({
   );
 }
 
-/** Before the start of a proof that is uploaded (spec 7.5): how many transactions, and the deposit. */
-function UploadNote({ scheme: id }: { scheme: number }) {
+/**
+ * Before the start of a proof that is uploaded (spec 7.5): how many transactions, and the deposit.
+ * Its size is devnet's (15.17); the simulation has a rent rate of its own.
+ */
+function UploadNote({ scheme: id, network }: { scheme: number; network: ProofNetwork }) {
   const scheme = schemeById(id);
   if (scheme?.delivery !== "chunked") return null;
   return (
     <p className="text-ink-muted text-sm" data-upload-note="">
       This proof is too large for one transaction, so it is sent in about{" "}
-      {proofTransactions(scheme)} transactions. Your wallet pays a deposit for the upload, up to
-      0.13 SOL, and it comes back with the prize.
+      {proofTransactions(scheme)} transactions. Your wallet pays a deposit for the upload
+      {network === "devnet" ? ", up to 0.13 SOL" : ""}, and it comes back with the prize.
     </p>
   );
 }
