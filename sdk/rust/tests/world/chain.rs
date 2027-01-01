@@ -2,9 +2,9 @@
 
 use std::collections::HashMap;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use litesvm::types::TransactionResult;
 use litesvm::LiteSVM;
@@ -157,7 +157,27 @@ pub struct ClockScheduler {
     inner: LiteSvmScheduler,
     moves_time: Mutex<bool>,
     sleeps: AtomicU64,
+    spawned: Mutex<Vec<Arc<Spawned>>>,
 }
+
+/// One request the SDK put on a thread of its own.
+struct Spawned {
+    at: Instant,
+    done: AtomicBool,
+}
+
+/// Marks a request as done when its thread ends, also when the request panics.
+struct Finish(Arc<Spawned>);
+
+impl Drop for Finish {
+    fn drop(&mut self) {
+        self.0.done.store(true, Ordering::SeqCst);
+    }
+}
+
+/// How long, in real time, a sleep waits for one request that has not answered. A request that
+/// is held on purpose does not make a test slower than this, once.
+const REQUEST_GRACE: Duration = Duration::from_millis(250);
 
 const MAX_SLEEPS: u64 = 50_000;
 
@@ -168,6 +188,25 @@ impl ClockScheduler {
             svm,
             moves_time: Mutex::new(false),
             sleeps: AtomicU64::new(0),
+            spawned: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// The pause of a real scheduler is long enough for the requests already sent to reach the
+    /// transport; here it takes no time, so a sleep waits for them instead (real time, at most
+    /// `REQUEST_GRACE` for each request, counted from the moment it was spawned). Without it, a
+    /// thread that starts late would be seen after the look that follows the sleep.
+    fn let_requests_reach_the_transport(&self) {
+        loop {
+            let waiting = {
+                let mut spawned = lock(&self.spawned);
+                spawned.retain(|s| !s.done.load(Ordering::SeqCst));
+                spawned.iter().any(|s| s.at.elapsed() < REQUEST_GRACE)
+            };
+            if !waiting {
+                return;
+            }
+            std::thread::sleep(Duration::from_micros(100));
         }
     }
 
@@ -185,6 +224,7 @@ impl Scheduler for ClockScheduler {
         if self.sleeps.fetch_add(1, Ordering::SeqCst) >= MAX_SLEEPS {
             return Err(Aborted);
         }
+        self.let_requests_reach_the_transport();
         self.inner.sleep(duration, abort)?;
         if *lock(&self.moves_time) {
             let mut svm = lock(&self.svm);
@@ -193,6 +233,24 @@ impl Scheduler for ClockScheduler {
             svm.set_sysvar(&clock);
         }
         Ok(())
+    }
+
+    fn spawn(&self, task: Box<dyn FnOnce() + Send>) {
+        let spawned = Arc::new(Spawned {
+            at: Instant::now(),
+            done: AtomicBool::new(false),
+        });
+        lock(&self.spawned).push(spawned.clone());
+        let finish = Finish(spawned.clone());
+        let started = std::thread::Builder::new()
+            .name("sudoku-bounty".into())
+            .spawn(move || {
+                let _finish = finish;
+                task();
+            });
+        if started.is_err() {
+            spawned.done.store(true, Ordering::SeqCst);
+        }
     }
 }
 

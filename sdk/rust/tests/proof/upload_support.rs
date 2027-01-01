@@ -6,7 +6,6 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use solana_address::Address;
 use solana_signature::Signature;
@@ -413,9 +412,6 @@ impl Transport for Tap {
         &self,
         signatures: &[Signature],
     ) -> Result<SignatureStatuses, ReadError> {
-        // The sends of the round before are on threads of their own: let them log first, so
-        // that a look is counted after the sends that came before it.
-        std::thread::sleep(Duration::from_millis(3));
         let n = self.statuses.fetch_add(1, Ordering::SeqCst);
         if let Some(hook) = lock(&self.on_status).as_ref() {
             if let Some(error) = hook(n) {
