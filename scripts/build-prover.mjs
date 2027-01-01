@@ -1,6 +1,7 @@
 // Builds the provers for browsers and Node (spec 7.5).
 //
 //   circuits/arkworks-wasm  ->  sdk/ts/provers/arkworks/generated/     (Rust)
+//   circuits/plonky3-wasm   ->  sdk/ts/provers/plonky3/generated/      (Rust)
 //   circuits/gnark          ->  sdk/ts/provers/gnark/generated/        (Go)
 //                               sdk/ts/provers/gnark-plonk/generated/  (Go)
 //
@@ -22,7 +23,7 @@ const goFolder = join(root, "circuits", "gnark");
 const read = (command, args, { cwd = root } = {}) =>
   execFileSync(command, args, { cwd, encoding: "utf8" }).trim();
 
-function arkworks(out) {
+function rustModule(out, crate) {
   const target = "wasm32-unknown-unknown";
   // The command-line tool must be the version of the library in Cargo.lock.
   const version = /name = "wasm-bindgen"\nversion = "([^"]+)"/.exec(
@@ -45,12 +46,12 @@ function arkworks(out) {
     [read("rustc", ["--print", "sysroot"]), "/rust"],
     [root, "/sudoku-bounty"],
   ].flatMap(([from, to]) => ["--remap-path-prefix", `${from}=${to}`]);
-  run("cargo", ["build", "-p", "sudoku-prover-arkworks-wasm", "--profile", "wasm", "--target", target], {
+  run("cargo", ["build", "-p", crate, "--profile", "wasm", "--target", target], {
     env: { CARGO_ENCODED_RUSTFLAGS: remap.join("\x1f") },
   });
 
   run(bindgen, [
-    join("target", target, "wasm", "sudoku_prover_arkworks_wasm.wasm"),
+    join("target", target, "wasm", `${crate.replaceAll("-", "_")}.wasm`),
     "--target", "web",
     "--out-name", "prover",
     "--remove-name-section",
@@ -82,7 +83,12 @@ function gnark(out) {
   copyFileSync(loader, join(out, "wasm_exec.js"));
 }
 
-const builders = { arkworks, gnark, "gnark-plonk": (out) => goModule(out, "./cmd/wasm-plonk") };
+const builders = {
+  arkworks: (out) => rustModule(out, "sudoku-prover-arkworks-wasm"),
+  plonky3: (out) => rustModule(out, "sudoku-prover-plonky3-wasm"),
+  gnark,
+  "gnark-plonk": (out) => goModule(out, "./cmd/wasm-plonk"),
+};
 const names = process.argv.length > 2 ? process.argv.slice(2) : Object.keys(builders);
 for (const name of names) {
   if (!Object.hasOwn(builders, name)) throw new Error(`There is no prover ${name}`);

@@ -56,15 +56,15 @@ jobs:
       - name: Clippy with the devnet-test-keys feature
         run: cargo clippy -p sudoku-bounty --features devnet-test-keys -- -D warnings
 
-      # The browser prover is committed as built (spec 7.5). Its crate must keep
+      # The Rust browser provers are committed as built (spec 7.5). Their crates must keep
       # compiling for browsers, which no other step checks. The module is not built
       # again and compared, as the gnark and Circom ones are: the paths that the build
       # replaces go into Rust's symbol hashes, so another machine gives other bytes.
-      # The TypeScript SDK's tests make proofs with the committed module.
+      # The TypeScript SDK's tests make proofs with the committed modules.
       - name: Clippy of the prover for browsers
         run: |
           rustup target add wasm32-unknown-unknown
-          cargo clippy -p sudoku-prover-arkworks-wasm --target wasm32-unknown-unknown -- -D warnings
+          cargo clippy -p sudoku-prover-arkworks-wasm -p sudoku-prover-plonky3-wasm --target wasm32-unknown-unknown -- -D warnings
 
       - name: Install Agave
         run: |

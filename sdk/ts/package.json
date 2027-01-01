@@ -36,6 +36,10 @@
       "types": "./provers/gnark-plonk/index.ts",
       "default": "./provers/gnark-plonk/index.ts"
     },
+    "./provers/plonky3": {
+      "types": "./provers/plonky3/index.ts",
+      "default": "./provers/plonky3/index.ts"
+    },
     "./provers/shared": {
       "types": "./provers/shared/index.ts",
       "default": "./provers/shared/index.ts"
