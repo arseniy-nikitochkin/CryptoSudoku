@@ -17,6 +17,7 @@ import { getCompiledTransactionMessageDecoder, type Transaction } from "@solana/
 import type { SolutionProver } from "@sudoku-bounty/sdk";
 import { plonky3Stark } from "@sudoku-bounty/sdk/provers/plonky3";
 import { describe, expect, it } from "vitest";
+import { findProofUploadAddress } from "../../src/chain/addresses.ts";
 import { ChainError } from "../../src/chain/errors.ts";
 import type { ChainEvent } from "../../src/chain/events.ts";
 import {
@@ -330,6 +331,158 @@ describe("a part without an answer", () => {
     expect(detail.upload).toBe("left");
     expect(detail.submitSent).toBe(true);
     w.dispose();
+  }, 180_000);
+});
+
+describe("a submission that landed as a refusal (spec 7.5)", () => {
+  /** Runs `change` just before the run's first submission is sent. */
+  function beforeFirstSubmit(
+    w: Awaited<ReturnType<typeof arrange>>["w"],
+    change: () => Promise<void> | void,
+  ) {
+    let done = false;
+    w.net.beforeSend(async (_signature, tx) => {
+      if (done || kindOf(tx) !== "submit") return;
+      done = true;
+      await change();
+    });
+  }
+
+  it("another client closed the upload: the error that ended the run stays (not an expiry), the upload is not written again, and the deposit is not claimed back", async () => {
+    const { w, gw, solver, bounty } = await arrange();
+    const { address } = await findProofUploadAddress(bounty, solver.address, PROGRAM_ID);
+    beforeFirstSubmit(w, () => w.base.remove(address));
+    const error = await rejection(
+      gw.proveAndSubmit({ bounty, solution: SOLUTION }, { signer: solver.signer }),
+    );
+    expect(error).toBeInstanceOf(ChainError);
+    const detail = (error as ChainError).detail;
+    expect(detail.kind).not.toBe("expired");
+    expect(detail.kind).not.toBe("outcome-unknown");
+    expect(detail.submitSent).toBe(true);
+    expect(w.net.sent.filter((s) => kindOf(s.transaction) === "submit")).toHaveLength(1);
+    expect(w.net.sent.filter((s) => kindOf(s.transaction) === "close")).toHaveLength(0);
+    w.dispose();
+  }, 180_000);
+
+  it("the last prize went to another wallet: the run ends saying the bounty is full, with its upload closed", async () => {
+    const w = await adapterWorld({ build: "devnet" });
+    const gw = w.gateway({ provers: [sameProof(plonky3Stark({ worker: false }))] });
+    const other = w.gateway({ provers: [plonky3Stark({ worker: false })] });
+    const creator = await w.actor("creator");
+    const solver = await w.actor("solver");
+    const rival = await w.actor("rival");
+    const created = await gw.createBounty(
+      createInput({
+        prize: { asset: "SOL", perWinner: 100_000_000n },
+        winners: 1,
+        schedule: { expiresIn: 7_200 },
+        mode: "proof",
+        scheme: 5,
+      }),
+      { signer: creator.signer },
+    );
+    let rivalWon = false;
+    w.net.beforeSend(async (_signature, tx) => {
+      if (rivalWon || kindOf(tx) !== "submit") return;
+      rivalWon = true;
+      w.net.beforeSend(null);
+      await other.proveAndSubmit(
+        { bounty: created.bounty, solution: SOLUTION },
+        { signer: rival.signer },
+      );
+    });
+    const error = await rejection(
+      gw.proveAndSubmit({ bounty: created.bounty, solution: SOLUTION }, { signer: solver.signer }),
+    );
+    expect(error).toBeInstanceOf(ChainError);
+    const detail = (error as ChainError).detail;
+    // The submission was refused by the node's simulation: the bounty is full, and the upload is closed.
+    expect(detail).toMatchObject({
+      kind: "expired",
+      bountyOver: "full",
+      upload: "closed",
+      submitSent: true,
+    });
+    w.dispose();
+  }, 240_000);
+
+  it("a part without an answer after the refusal is no unknown submission: the run ends by the network", async () => {
+    const { w, gw, solver, bounty } = await arrange();
+    const { address } = await findProofUploadAddress(bounty, solver.address, PROGRAM_ID);
+    let submitted = false;
+    let writesAfter = 0;
+    // The parts written again after the refusal reach the node and never the chain.
+    w.net.dropSendsWhen((_s, tx) => kindOf(tx) === "write" && submitted);
+    w.net.beforeSend(async (_signature, tx) => {
+      if (kindOf(tx) === "submit" && !submitted) {
+        submitted = true;
+        // Another client wrote other bytes into the upload after the last look: the program
+        // refuses the submission (InvalidProof), which lands, and the parts are written again.
+        const data = w.base.dataOf(address).slice();
+        for (let i = 100; i < 140; i++) data[i] = (data[i] ?? 0) ^ 0xff;
+        w.base.setRaw(address, PROGRAM_ID, data);
+      } else if (kindOf(tx) === "write" && submitted) {
+        writesAfter++;
+        w.net.fail(
+          ["getSignatureStatuses", "getClock", "getAccount", "getAccounts"],
+          () => new Error("503"),
+        );
+      }
+    });
+    const error = await rejection(
+      gw.proveAndSubmit({ bounty, solution: SOLUTION }, { signer: solver.signer }),
+    );
+    expect(writesAfter).toBeGreaterThan(0);
+    expect(error).toBeInstanceOf(ChainError);
+    const detail = (error as ChainError).detail;
+    expect(detail.kind).not.toBe("outcome-unknown");
+    expect(detail.upload).toBe("left");
+    expect(detail.submitSent).toBe(true);
+    w.dispose();
+  }, 180_000);
+});
+
+describe("an opening that never reached the chain (spec 7.5)", () => {
+  // The only transaction of the upload is the opening. It was refused by the node or lost, and no
+  // read of the upload was answered: nothing is known to be there, so the error says nothing of an
+  // upload left or of a deposit.
+  const nothingLeft = async (
+    setup: (w: Awaited<ReturnType<typeof arrange>>["w"]) => void,
+    how: string,
+  ) => {
+    const { w, gw, t, solver, bounty } = await arrange();
+    setup(w);
+    const error = await rejection(
+      gw.proveAndSubmit({ bounty, solution: SOLUTION }, { signer: solver.signer }),
+    );
+    expect(error, how).toBeInstanceOf(ChainError);
+    const detail = (error as ChainError).detail;
+    expect(detail.kind, how).not.toBe("outcome-unknown");
+    expect(detail.upload, how).toBeUndefined();
+    expect(detail.submitSent, how).toBeUndefined();
+    expect(describeError(error).summary, how).not.toMatch(/deposit|upload/i);
+    expect(w.net.sent.some((s) => kindOf(s.transaction) === "submit")).toBe(false);
+    t.stop();
+    w.dispose();
+  };
+
+  it("an opening the node refused says nothing of an upload left", async () => {
+    await nothingLeft((w) => {
+      w.net.beforeSend(async (_signature, tx) => {
+        if (kindOf(tx) === "resize") throw new Error("the node is down");
+      });
+    }, "refused");
+  }, 180_000);
+
+  it("an opening that expired, with no read of the upload answered, says nothing of an upload left", async () => {
+    await nothingLeft((w) => {
+      w.net.dropSendsWhen((_s, tx) => kindOf(tx) === "resize");
+      w.net.beforeSend(async (_signature, tx) => {
+        if (kindOf(tx) === "resize")
+          w.net.fail(["getAccount", "getAccounts"], () => new Error("503"));
+      });
+    }, "expired");
   }, 180_000);
 });
 

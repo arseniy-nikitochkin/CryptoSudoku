@@ -29,6 +29,14 @@ export type ChainErrorDetail = ChainErrorKind & {
   readonly submitSent?: boolean;
 };
 
+/** Whether a run of an uploaded proof ended while the transaction that submits it can still land. */
+export function submissionMayLand(detail: ChainErrorDetail): boolean {
+  return (
+    detail.submitSent === true &&
+    (detail.kind === "outcome-unknown" || (detail.kind === "network" && detail.mayHaveLanded))
+  );
+}
+
 /** What went wrong, by kind. */
 export type ChainErrorKind =
   /**

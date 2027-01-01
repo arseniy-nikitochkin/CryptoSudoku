@@ -10,6 +10,7 @@
  */
 
 import type { Address } from "@solana/kit";
+import { submissionMayLand } from "../../chain/errors.ts";
 import {
   type BalanceReason,
   type BoardCheckDetail,
@@ -508,8 +509,10 @@ export function boardFailureText(detail: BoardCheckDetail): string {
 }
 
 /** What a run that ended while its proof was uploaded left behind (spec 7.5). */
-function uploadLeftText(upload: "left" | "closed"): string {
-  return upload === "closed"
+function uploadLeftText(error: ChainErrorDetail): string {
+  if (error.upload === "left" && submissionMayLand(error))
+    return "The upload may still hold its deposit, and the proof can still arrive for about a minute. Until then, prove nothing again on this bounty and leave the upload open, or it fails.";
+  return error.upload === "closed"
     ? "The upload was closed and its deposit came back."
     : "The upload may still hold its deposit: a new run on the bounty goes on with it, or you close it on “My submissions”.";
 }
@@ -519,11 +522,11 @@ export function failureText(error: ChainErrorDetail): string {
   if (error.upload === undefined) return reasonText(error);
   // The sentences about fees and about nothing being sent are about the proof, not its parts.
   const reason = reasonText(error).replace(
-    / ?(Nothing was sent[^.]*\.|Nothing changed on-chain[^.]*\.|No fee was paid\.|The preflight simulation caught it[^.]*\.)/g,
+    /The app's own check stops it before sending: | ?(Nothing was sent[^.]*\.|Nothing changed on-chain[^.]*\.|No fee was paid\.|The preflight simulation caught it[^.]*\.)/g,
     "",
   );
   const submitted = error.submitSent ? "" : " The proof was not submitted.";
-  return `${reason}${submitted} ${uploadLeftText(error.upload)}`;
+  return `${reason}${submitted} ${uploadLeftText(error)}`;
 }
 
 function reasonText(error: ChainErrorDetail): string {

@@ -223,7 +223,9 @@ export class ProgressMapper {
     const sent = [...this.bySignature.keys()].filter(
       (s) => this.movesBytes(s) && this.context.instructionsOf(s) !== null,
     );
-    if (sent.length === 0 && this.upload === null) return null;
+    // Nothing is there when no upload was read and no transaction of it landed, or still can.
+    const made = sent.some((s) => !this.dead.has(s) && this.landed.get(s) !== "failed");
+    if (!made && this.upload === null) return null;
     const closed = sent.some(
       (s) => this.labelOf(s) === "close-proof-upload" && this.landed.get(s) === "ok",
     );

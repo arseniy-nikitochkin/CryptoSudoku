@@ -69,7 +69,14 @@ export function afterSend(detail: ChainErrorDetail, what: AfterSend): ChainError
     signatures: what.signatures,
     bounty: what.bounty,
   };
-  if (detail.kind === "outcome-unknown" && what.uploading && what.signatures.length === 0) {
+  // What is unknown is a part of the upload, also one that is written again after a submission failed.
+  const ofUpload =
+    detail.kind === "outcome-unknown" &&
+    what.uploading &&
+    (what.signatures.length === 0 ||
+      (detail.signatures.length > 0 &&
+        !detail.signatures.some((signature) => what.signatures.includes(signature))));
+  if (ofUpload) {
     return what.stopped
       ? { kind: "cancelled" }
       : {
@@ -83,6 +90,9 @@ export function afterSend(detail: ChainErrorDetail, what: AfterSend): ChainError
   if (detail.kind === "cancelled") return what.signatures.length > 0 ? unknown : detail;
   if (detail.kind === "expired" && what.fate.kind === "failed") return { ...detail, feePaid: true };
   if (!saysNothingSent(detail)) return detail;
+  // A submission of an uploaded proof can land as a refusal and be looked into again (spec 7.5):
+  // what ended the run then is the error itself, not an expiry.
+  if (what.uploading && what.fate.kind === "failed") return detail;
   switch (what.fate.kind) {
     case "open":
       return unknown;

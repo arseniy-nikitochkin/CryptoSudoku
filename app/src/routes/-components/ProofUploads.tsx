@@ -79,9 +79,11 @@ export function ProofUploads({ solver }: { solver: Address }) {
       {uploads.length > 0 ? (
         <>
           <p className="max-w-prose text-ink-muted text-sm">
-            These proofs were being sent in parts and are not submitted. Each upload still holds its
-            deposit. Proving again on the same bounty goes on with the upload. Closing it returns
-            the deposit. Do not close one that is still being sent from another tab or device.
+            These proofs were being sent in parts, and each upload still holds its deposit. Proving
+            again on the same bounty goes on with the upload. Closing it returns the deposit. If a
+            run ended without an answer, wait a minute first: the proof may still arrive, and
+            closing the upload would stop it. Do not close one that is still being sent from another
+            tab or device.
           </p>
           <Surface padding="none">
             <ul className="divide-y divide-line">

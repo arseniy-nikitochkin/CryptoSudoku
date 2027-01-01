@@ -372,6 +372,138 @@ describe("a proof the verifier refuses", () => {
   });
 });
 
+describe("two submissions, or a wallet that had won already (spec 7.5)", () => {
+  type Ev = ProofRun["events"][number];
+  const asRecord = (e: Ev) => e as unknown as Record<string, unknown>;
+
+  /** The run with a second transaction of the submission, refused, before or after the one that paid. */
+  function withRefusedSubmit(run: ProofRun, place: "after" | "before"): Ev[] {
+    const built = run.events.find((e) => e.type === "tx.built" && e.label === "submit-proof") as Ev;
+    const txId = asRecord(built).txId as string;
+    const second = `${txId}-again`;
+    const own = run.events.filter((e) => asRecord(e).txId === txId);
+    const sent = own.find((e) => e.type === "tx.sent") as Ev;
+    const refusal = withFailedSubmit(run).find((e) => e.type === "tx.failed") as Ev;
+    const at = (place === "after" ? (own[own.length - 1] as Ev) : built).at;
+    const extra = [built, sent, refusal].map(
+      (e) =>
+        ({
+          ...asRecord(e),
+          txId: second,
+          at,
+          ...("signature" in e ? { signature: "another-signature" } : {}),
+        }) as unknown as Ev,
+    );
+    const failed = extra[2] as unknown as Record<string, unknown>;
+    failed.error = { ...(failed.error as object), txId: second };
+    const firstOf = run.events.indexOf(built);
+    const finished = run.events.findIndex((e, i) => i > firstOf && e.type === "operation.finished");
+    const events = run.events.slice();
+    events.splice(place === "after" ? finished : firstOf, 0, ...extra);
+    // Every event has a number of its own, in order.
+    return events.map((e, i) => ({ ...e, seq: i + 1 }) as Ev);
+  }
+
+  it.each(["after", "before"] as const)(
+    "a refused submission %s the one that paid does not decide the verifier's stages: the one that paid does",
+    (place) => {
+      const events = withRefusedSubmit(good, place);
+      const op = lastProveOp(events);
+      expect(Object.values(op.txs).filter((t) => t.label === "submit-proof")).toHaveLength(2);
+      const r = liveFrames(starkTrack, op, good.scheme, op.lastAt + TOTAL + 60_000);
+      expect(statuses(r, VERIFIER)).toEqual(Array(4).fill("done"));
+      expect(status(r, "verdict")).toBe("done");
+      expect(r.outcome.failure).toBeNull();
+      expect(r.facts.result).toMatch(/^Accepted/);
+    },
+  );
+
+  /** A run that ended succeeded, its result saying the wallet had won before, cut where `kept` ends. */
+  function wonEarlier(kept: Ev[]): Ev[] {
+    const last = kept[kept.length - 1] as Ev;
+    return [
+      ...kept,
+      {
+        seq: last.seq + 1,
+        at: last.at + 50,
+        slot: last.slot,
+        unixTimestamp: last.unixTimestamp,
+        operationId: last.operationId,
+        simulated: true,
+        type: "operation.finished",
+        kind: "prove-and-submit",
+        outcome: "succeeded",
+        error: null,
+        result: { scheme: 5, alreadyWon: true, stub: true, transactions: 0 },
+      } as unknown as Ev,
+    ];
+  }
+
+  it.each([
+    [
+      "before the upload",
+      () => upTo(good, (e) => e.type === "step.finished" && e.step === "prove"),
+    ],
+    ["during the upload", () => throughChunks(good, 10)],
+  ] as const)(
+    "a wallet that had won already, found %s: no stage fails, the stages it did not need are not reached, and the result says so",
+    (_when, cutAt) => {
+      const op = lastProveOp(wonEarlier(cutAt()));
+      expect(op.status).toBe("succeeded");
+      const r = liveFrames(starkTrack, op, good.scheme, op.lastAt + TOTAL + 60_000);
+      expect(r.frames.map((f) => f.status)).not.toContain("failed");
+      expect(r.frames.map((f) => f.status)).not.toContain("active");
+      expect(status(r, "upload")).toBe("not-reached");
+      expect(statuses(r, VERIFIER)).toEqual(Array(4).fill("not-reached"));
+      expect(r.outcome.failure).toBeNull();
+      expect(r.facts.result).toBe(
+        "This wallet had already won this bounty and was paid then, so this proof was not needed.",
+      );
+    },
+  );
+
+  it("when no submission paid, the last one decides the verifier's stages", () => {
+    // Two refused submissions: the first by a check before the verifier, the last by the verifier.
+    const failed = withFailedSubmit(good);
+    const built = failed.find((e) => e.type === "tx.built" && e.label === "submit-proof") as Ev;
+    const txId = asRecord(built).txId as string;
+    const first = `${txId}-first`;
+    const own = failed.filter((e) => asRecord(e).txId === txId);
+    const refusal = own.find((e) => e.type === "tx.failed") as Ev;
+    const early = [
+      built,
+      own.find((e) => e.type === "tx.sent") as Ev,
+      {
+        ...asRecord(refusal),
+        error: { ...(asRecord(refusal).error as object), checkId: "open", error: "BountyExpired" },
+      } as unknown as Ev,
+    ].map(
+      (e) =>
+        ({
+          ...asRecord(e),
+          txId: first,
+          at: built.at,
+          ...("signature" in e ? { signature: "first-signature" } : {}),
+        }) as unknown as Ev,
+    );
+    const at = failed.indexOf(built);
+    const events = [...failed.slice(0, at), ...early, ...failed.slice(at)].map(
+      (e, i) => ({ ...e, seq: i + 1 }) as Ev,
+    );
+    const op = lastProveOp(events);
+    expect(Object.values(op.txs).filter((t) => t.label === "submit-proof")).toHaveLength(2);
+    const r = liveFrames(starkTrack, op, good.scheme, op.lastAt + TOTAL + 60_000);
+    expect(statuses(r, VERIFIER)).toContain("failed");
+    expect(status(r, "verdict")).toBe("failed");
+  });
+
+  it("a run that paid says it was accepted, whatever its result holds besides", () => {
+    const op = lastProveOp(good.events);
+    const r = liveFrames(starkTrack, op, good.scheme, op.lastAt + TOTAL + 60_000);
+    expect(r.facts.result).toMatch(/^Accepted/);
+  });
+});
+
 describe("a refusal by a check before the verifier", () => {
   it("an expired bounty: nothing is checked, the groups are not reached, the verdict fails", () => {
     expect(expired.error).not.toBeNull();

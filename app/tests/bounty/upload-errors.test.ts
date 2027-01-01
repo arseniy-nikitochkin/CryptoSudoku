@@ -50,6 +50,29 @@ const ENDINGS: ReadonlyArray<readonly [string, ChainErrorDetail]> = [
     },
   ],
   ["a stop", { kind: "cancelled" }],
+  [
+    "a refusal of the preflight simulation",
+    {
+      kind: "program",
+      error: "BountyFull",
+      code: null,
+      instruction: "submit_uploaded_proof_sol",
+      instructionIndex: 0,
+      checkId: "free-slot",
+      landed: false,
+      txId: "tx-1",
+      signature: null,
+      slot: null,
+    },
+  ],
+  [
+    "the app's own early check",
+    { kind: "precheck", error: "BountyExpired", instruction: null, checkId: "open" },
+  ],
+  [
+    "an early check of the client",
+    { kind: "client-check", check: "cpi-guard", raw: "CpiGuard is on", instruction: null },
+  ],
 ];
 
 const person = (detail: ChainErrorDetail) => describeError(new ChainError(detail)).summary;
@@ -112,7 +135,75 @@ describe.each(ENDINGS)("%s", (_name, detail) => {
       const text = say({ ...detail, upload: "left" });
       expect(text).not.toMatch(/Nothing was sent/);
       expect(text).not.toMatch(/Nothing changed on-chain/);
-      expect(text).not.toMatch(/No fee was paid/);
+      expect(text).not.toMatch(/No fee was paid/i);
+      expect(text).not.toMatch(/stopped before landing, so no fee was paid/i);
+      expect(text).not.toMatch(/app's own check stops it before sending/i);
+      expect(text).not.toMatch(/preflight simulation caught it/i);
+    }
+  });
+});
+
+describe("a submission that may still land (spec 8, 14.1)", () => {
+  const SENT = { upload: "left", submitSent: true } as const;
+  const MAY_LAND: ReadonlyArray<readonly [string, ChainErrorDetail]> = [
+    [
+      "an unknown outcome",
+      {
+        kind: "outcome-unknown",
+        action: "prove-and-submit",
+        signatures: ["sig"],
+        bounty: null,
+        ...SENT,
+      },
+    ],
+    [
+      "a network error that may have landed",
+      { kind: "network", reason: "timeout", raw: "x", txId: "t", mayHaveLanded: true, ...SENT },
+    ],
+  ];
+
+  it.each(MAY_LAND)(
+    "%s, left: waits about a minute and neither proves again nor closes the upload",
+    (_n, detail) => {
+      const p = person(detail);
+      expect(p).toMatch(/about a minute/i);
+      expect(p).toMatch(/do not press Prove and submit again/i);
+      expect(p).toMatch(/do not close the upload/i);
+      expect(p).not.toContain("The proof was not submitted.");
+      const n = narrator(detail);
+      expect(n).toMatch(/about a minute/i);
+      expect(n).toMatch(/prove nothing again/i);
+      expect(n).toMatch(/leave the upload open/i);
+      expect(n).not.toContain("The proof was not submitted.");
+    },
+  );
+
+  it.each(MAY_LAND)("%s, closed: the deposit came back, and no wait is asked", (_n, detail) => {
+    for (const say of [person, narrator]) {
+      const text = say({ ...detail, upload: "closed" });
+      expect(text).toMatch(/came back/);
+      expect(text).not.toMatch(/minute/i);
+    }
+  });
+
+  it.each([
+    [
+      "an unknown outcome whose submission was not sent",
+      MAY_LAND[0]?.[1],
+      { submitSent: undefined },
+    ],
+    ["a network error that cannot have landed", MAY_LAND[1]?.[1], { mayHaveLanded: false }],
+    ["an expiry", { kind: "expired", txId: "t", attempts: 3 } as ChainErrorDetail, {}],
+    ["a landed failure", ENDINGS[0]?.[1], {}],
+    ["a wallet that declined", { kind: "wallet-rejected", txId: "t" } as ChainErrorDetail, {}],
+    ["a stop", { kind: "cancelled" } as ChainErrorDetail, {}],
+  ] as const)("%s: the advice is as before, with no wait", (_n, base, over) => {
+    const detail = { ...(base as ChainErrorDetail), ...SENT, ...over } as ChainErrorDetail;
+    for (const say of [person, narrator]) {
+      const text = say(detail);
+      expect(text).toMatch(/may still hold its deposit/);
+      expect(text).not.toMatch(/minute/i);
+      expect(text).not.toMatch(/do not close|leave the upload open/i);
     }
   });
 });

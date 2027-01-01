@@ -1,4 +1,4 @@
-import { ChainError } from "../../chain/errors.ts";
+import { ChainError, submissionMayLand } from "../../chain/errors.ts";
 import type { OperationKind } from "../../chain/events.ts";
 import { type ErrorName, errorInfo } from "../../chain/program.ts";
 import { isModuleNotFetched } from "../../lib/moduleNotFetched.ts";
@@ -142,14 +142,17 @@ export function isProverNotLoaded(error: unknown): boolean {
 }
 
 /** What is left of a proof whose upload had begun when the run ended (spec 7.5). */
-const UPLOAD_LEFT: Record<"left" | "closed", string> = {
+const UPLOAD_LEFT: Record<"left" | "closed" | "may-land", string> = {
   closed: "What had been uploaded was closed again, and its deposit came back.",
   left: "What had been uploaded may still hold its deposit. If you have not won, close it on the “My submissions” page to get the deposit back. While the bounty is open you can also press Prove and submit again, which goes on with it.",
+  // Closing or rewriting the upload now would make the submission fail (spec 14.1).
+  "may-land":
+    "What had been uploaded may still hold its deposit, and the proof can still arrive for about a minute. Until then, do not press Prove and submit again, and do not close the upload: either would stop it. After that, if you have not won, close the upload on the “My submissions” page to get its deposit back.",
 };
 
 /** A sentence that says nothing was sent or changed: false once parts of a proof were. */
 const NOTHING_SENT =
-  / ?(Nothing was sent(, so no fee was paid| now)?\.|Nothing changed( on-chain)?[^.]*\.)( Try again\.)?/g;
+  / ?(Nothing was sent(, so no fee was paid| now)?\.|Nothing changed( on-chain)?[^.]*\.|It was stopped before landing, so no fee was paid\.)( Try again\.)?/g;
 
 /** {@link describeAny}, and for a proof that is uploaded what the run left behind. */
 export function describeError(
@@ -157,12 +160,12 @@ export function describeError(
   options: { readonly memoryOnly?: boolean; readonly reading?: boolean } = {},
 ): PlainError {
   const plain = describeAny(error, options);
-  const upload = error instanceof ChainError ? error.detail.upload : undefined;
-  if (upload === undefined) return plain;
+  const detail = error instanceof ChainError ? error.detail : null;
+  if (detail?.upload === undefined) return plain;
+  const left = detail.upload === "left" && submissionMayLand(detail) ? "may-land" : detail.upload;
   const reason = plain.summary.replace(NOTHING_SENT, "").trim();
-  const submitted =
-    error instanceof ChainError && error.detail.submitSent ? "" : " The proof was not submitted.";
-  return { ...plain, quiet: false, summary: `${reason}${submitted} ${UPLOAD_LEFT[upload]}` };
+  const submitted = detail.submitSent ? "" : " The proof was not submitted.";
+  return { ...plain, quiet: false, summary: `${reason}${submitted} ${UPLOAD_LEFT[left]}` };
 }
 
 /**

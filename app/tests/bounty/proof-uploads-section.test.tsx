@@ -164,9 +164,13 @@ describe("the list of unfinished proof uploads", () => {
     expect(row?.textContent).toContain(bounty.slice(0, 5));
     const button = screen.getByRole("button", { name: "Close and get the deposit back" });
     expect(button.getAttribute("aria-disabled")).not.toBe("true");
-    expect(document.body.textContent).toContain(
-      "These proofs were being sent in parts and are not submitted",
-    );
+    const text = document.body.textContent ?? "";
+    expect(text).toMatch(/being sent in parts/i);
+    expect(text).toMatch(/still holds its deposit/i);
+    // A run that ended without an answer may still land: the list says to wait first (spec 8, 14.1).
+    expect(text).toMatch(/wait a minute/i);
+    expect(text).toMatch(/closing the upload would stop it/i);
+    expect(text).not.toMatch(/are not submitted/i);
   });
 
   it("says so when the list cannot be read, with a way to try again, and shows the list once it can", async () => {

@@ -360,9 +360,16 @@ export function liveFrames<D>(
 
   const chunked = track.delivery === "chunked" ? track.chunked : undefined;
   /** The transaction that carries the proof, or checks the uploaded one; it also records the winner and pays. */
-  const submit =
-    txs.find((t) => t.label === "submit-proof") ??
-    (!chunked && generated ? (txs[txs.length - 1] ?? null) : null);
+  const submits = txs.filter((t) => t.label === "submit-proof");
+  const paid = submits.find((t) => t.status === "succeeded");
+  /** The wallet had won before: the run succeeded, and no transaction of it paid. */
+  const wonEarlier = op.status === "succeeded" && op.finished?.result?.alreadyWon === true && !paid;
+  // A proof that is uploaded can be submitted again after a refusal: the last one counts.
+  const submit = wonEarlier
+    ? null
+    : (paid ??
+      submits[submits.length - 1] ??
+      (!chunked && generated ? (txs[txs.length - 1] ?? null) : null));
   facts.txBytes = submit?.sizeBytes ?? null;
   facts.txMaxBytes = submit?.maxSizeBytes ?? null;
   facts.computeUnits = submit?.computeUnits ?? submit?.failure?.computeUnits ?? null;
@@ -394,10 +401,11 @@ export function liveFrames<D>(
       if ((counts?.failed ?? 0) > 0 || open?.status === "failed")
         fail(upload, programRefused(open, op) ? "refused" : "other", p);
       else if (chunkTotal > 0 && (counts?.confirmed ?? 0) >= chunkTotal) set(upload, "done", 1);
+      else if (wonEarlier) set(upload, "not-reached", 0);
       else if (running || op.status === "unknown") set(upload, "active", p);
       else fail(upload, "other", p);
     }
-  } else if (generated !== null || submit !== null) {
+  } else if (!wonEarlier && (generated !== null || submit !== null)) {
     for (const i of deliveryIdx) {
       if (unsent) fail(i, "other");
       else if (submit && (submit.stages.sent || submit.status !== "pending")) set(i, "done", 1);
@@ -467,7 +475,7 @@ export function liveFrames<D>(
   }
 
   // Stages the run can no longer reach.
-  if (!running && fails) {
+  if (!running && (fails || wonEarlier)) {
     frames.forEach((f, i) => {
       if (i !== verdict && !paced.has(i) && f.status === "upcoming") set(i, "not-reached", 0);
     });
@@ -510,9 +518,11 @@ export function liveFrames<D>(
             : "The run stopped before it finished.";
   facts.result = running
     ? null
-    : failure === null
-      ? "Accepted: the winner record is created and one prize is paid."
-      : reason;
+    : wonEarlier
+      ? "This wallet had already won this bounty and was paid then, so this proof was not needed."
+      : failure === null
+        ? "Accepted: the winner record is created and one prize is paid."
+        : reason;
 
   return {
     frames,
