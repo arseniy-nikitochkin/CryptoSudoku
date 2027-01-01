@@ -5,6 +5,7 @@ import type { Asset, SolverNextAction, SolverStatus } from "../../chain/types.ts
 import { Button } from "../../ui/Button.tsx";
 import { Countdown } from "../../ui/Countdown.tsx";
 import { Skeleton } from "../../ui/Skeleton.tsx";
+import { ActionTransaction } from "../devnet/explorer.tsx";
 import { msText } from "../proof/figures.ts";
 import type { useSolverActions } from "./actions.ts";
 import { ErrorNotice } from "./ErrorNotice.tsx";
@@ -286,9 +287,14 @@ export function SolverResult({ status, asset }: { status: SolverStatus; asset: A
     }
   })();
   return (
-    <p className="text-ink-muted text-sm" data-outcome={status.outcome}>
-      {text}
-    </p>
+    <div className="flex flex-col gap-1">
+      <p className="text-ink-muted text-sm" data-outcome={status.outcome}>
+        {text}
+      </p>
+      {status.paid?.signature ? (
+        <ActionTransaction signatures={[status.paid.signature]} simulated={status.simulated} />
+      ) : null}
+    </div>
   );
 }
 
@@ -398,15 +404,30 @@ export function SolverNotices({
           </p>
         )
       ) : null}
+      {shownCommit ? (
+        <ActionTransaction signatures={shownCommit.signatures} simulated={shownCommit.simulated} />
+      ) : null}
       {reveal.state.status === "done" ? (
         <p className="text-ink-muted text-sm" data-reveal-result="">
           {revealSentence(reveal.state.result, asset)}
         </p>
       ) : null}
+      {reveal.state.status === "done" ? (
+        <ActionTransaction
+          signatures={reveal.state.result.signatures}
+          simulated={reveal.state.result.simulated}
+        />
+      ) : null}
       {claim.state.status === "done" ? (
         <p className="text-ink-muted text-sm">
           Paid {amountText(claim.state.result.prize, asset)}.
         </p>
+      ) : null}
+      {claim.state.status === "done" ? (
+        <ActionTransaction
+          signatures={claim.state.result.signatures}
+          simulated={claim.state.result.simulated}
+        />
       ) : null}
       {prove.state.status === "done" ? (
         <ProveResult result={prove.state.result} asset={asset} />
@@ -417,6 +438,12 @@ export function SolverNotices({
             ? "The winner record is closed and its rent returned."
             : "The submission is closed and its rent returned."}
         </p>
+      ) : null}
+      {closeSubmission.state.status === "done" ? (
+        <ActionTransaction
+          signatures={closeSubmission.state.result.signatures}
+          simulated={closeSubmission.state.result.simulated}
+        />
       ) : null}
     </div>
   );
@@ -456,6 +483,7 @@ function ProveResult({ result, asset }: { result: ProveAndSubmitResult; asset: A
           : `Proving took ${msText(result.provingMs)} in this browser. The proof is ${result.proofBytes.toLocaleString("en-US")} bytes.`}{" "}
         {compute}
       </p>
+      <ActionTransaction signatures={result.signatures} simulated={result.simulated} />
     </div>
   );
 }

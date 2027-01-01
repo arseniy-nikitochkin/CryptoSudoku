@@ -2,6 +2,7 @@ import type { BountyView } from "../../chain/types.ts";
 import { shortenAddress } from "../../lib/format.ts";
 import { Button } from "../../ui/Button.tsx";
 import { Countdown } from "../../ui/Countdown.tsx";
+import { ActionTransaction } from "../devnet/explorer.tsx";
 import { type PayWinnersResult, useCreatorActions } from "./actions.ts";
 import { useActionsUnavailable } from "./availability.ts";
 import { ErrorNotice } from "./ErrorNotice.tsx";
@@ -46,6 +47,12 @@ export function CreatorAction({
             {close.state.result.closed ? "The bounty is closed." : "Unpaid winners remain."}
           </p>
         ) : null}
+        {close.state.status === "done" ? (
+          <ActionTransaction
+            signatures={close.state.result.signatures}
+            simulated={close.state.result.simulated}
+          />
+        ) : null}
         {pay.state.status === "done" ? <PayResult result={pay.state.result} /> : null}
       </div>
     </div>
@@ -65,6 +72,13 @@ function PayResult({ result }: { result: PayWinnersResult }) {
           : `Paid ${result.paid.length} winner${result.paid.length === 1 ? "" : "s"}: ${result.paid.map((s) => shortenAddress(s, 4)).join(", ")}.`}{" "}
         {result.closed ? "The bounty is closed." : ""}
       </p>
+      {result.landed.map((sent) => (
+        <ActionTransaction
+          key={sent.operationId}
+          signatures={sent.signatures}
+          simulated={sent.simulated}
+        />
+      ))}
       {result.unknown.map((u) => (
         <div key={u.solver} className="flex flex-col gap-0.5" data-pay-unknown={u.solver}>
           <p className="text-ink-muted text-xs">
