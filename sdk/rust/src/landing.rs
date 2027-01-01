@@ -51,13 +51,13 @@ use crate::transport::{Commitment, SendError, SendOptions, SignatureStatus};
 use crate::types::Landed;
 
 /// How long the first send, which is simulated, is waited for before it counts as sent.
-const FIRST_SEND_WAIT: Duration = Duration::from_secs(5);
+pub(crate) const FIRST_SEND_WAIT: Duration = Duration::from_secs(5);
 /// How long the price is looked for before it starts at its floor.
 const FEE_READ_TIME: Duration = Duration::from_secs(15);
 /// The least time a block takes. A transaction cannot have expired before `blocks left` times
 /// this has passed since the finalized height was read.
-const MIN_BLOCK_TIME: Duration = Duration::from_millis(300);
-const MAX_QUIET: Duration = Duration::from_secs(60);
+pub(crate) const MIN_BLOCK_TIME: Duration = Duration::from_millis(300);
+pub(crate) const MAX_QUIET: Duration = Duration::from_secs(60);
 /// Rounds a finalization handle polls before it gives up.
 const FINALIZATION_ROUNDS: u32 = 120;
 
@@ -101,7 +101,8 @@ pub(crate) struct Spec<'a> {
     /// The instruction the action is about, by program and first data byte. A failure at a later
     /// position is in what follows it (a claim that follows a reveal).
     pub anchor: Option<(Address, u8)>,
-    /// Accounts whose recent prioritization fees set the starting price.
+    /// Accounts whose recent prioritization fees set the starting price. None: nobody else writes
+    /// to what the transaction touches, and the price starts at its floor.
     pub fee_accounts: Vec<Address>,
     /// The cap on the priority fee in lamports.
     pub fee_cap: u64,
@@ -149,7 +150,7 @@ impl<'a> Hooks<'a> {
 
 /// The levels a transaction has been reported at, shared with its [`Finalization`].
 #[derive(Default)]
-struct Seen {
+pub(crate) struct Seen {
     levels: [bool; 3],
 }
 
@@ -168,7 +169,7 @@ const LEVELS: [Commitment; 3] = [
 ];
 
 /// Reports each level up to the one `status` shows that was not reported yet.
-fn report_levels(
+pub(crate) fn report_levels(
     seen: &Mutex<Seen>,
     progress: &Option<ProgressCallback>,
     transaction: u64,
@@ -269,7 +270,7 @@ impl fmt::Debug for Finalization {
 
 // ------------------------------------------------------------------- landing
 
-fn transaction_failed(
+pub(crate) fn transaction_failed(
     signature: Signature,
     stage: FailureStage,
     failure: Option<TransactionFailure>,
@@ -426,6 +427,11 @@ impl Lander<'_, '_> {
 
         let start = match self.start {
             Some(start) => start,
+            None if spec.fee_accounts.is_empty() => {
+                let start = starting_price(0);
+                self.start = Some(start);
+                start
+            }
             None => {
                 // The price is an input, not evidence about a transaction: the read is repeated for
                 // a short time, and when it still fails the price starts at its floor, so a lasting
@@ -743,7 +749,7 @@ impl Lander<'_, '_> {
 /// fee payer. Each signature is checked against the bytes that were built before the next signer
 /// is asked, so a signature that does not fit is never sent and never trusted. One signer that is
 /// both signs once.
-fn sign(actor: &Actor, message: Message) -> std::result::Result<Transaction, String> {
+pub(crate) fn sign(actor: &Actor, message: Message) -> std::result::Result<Transaction, String> {
     let bytes = message.serialize();
     let mut transaction = Transaction::new_unsigned(message);
     let required = usize::from(transaction.message.header.num_required_signatures);

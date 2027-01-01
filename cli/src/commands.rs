@@ -1,6 +1,7 @@
 //! The subcommands, except `e2e` (spec 7.4, 7.5). Each reads its arguments, makes sure the
 //! endpoint is not mainnet-beta before it signs, calls the SDK and prints the result.
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -17,11 +18,11 @@ use sudoku_bounty_sdk::{
     proof_scheme, split_prize, AbortSignal, Aborted, ActionOptions, AdmissionMode, ArkworksGroth16,
     AssetDescription, AssetKind, Board, BountyFilter, BountyPhase, BountyStatus,
     Claim as ClaimInput, ClaimSkipped, Commit as CommitInput, CommitResult, Commitment,
-    CreateBounty, CreatorAction, Error, FileSolutionStore, Landed, Prize, Progress,
+    CreateBounty, CreatorAction, Error, FileSolutionStore, Landed, Plonky3Stark, Prize, Progress,
     ProgressCallback, ProofOutcome, ProofResult, RentAccount, Replace, Request,
     Reveal as RevealInput, RevealOutcome, Schedule, Scheduler, SolutionFilter, SolutionProver,
     Solve as SolveInput, SolveResult, SolverAction, SolverOutcome, StatusOptions, StoreKind,
-    SudokuBountyClient, Waited,
+    SudokuBountyClient, TransactionLabel, Waited,
 };
 
 use crate::args::{self, Cli, Command, ModeArg, PhaseArg, Signing, Store};
@@ -239,8 +240,9 @@ pub fn store_path(base: &Path, genesis: &str) -> Result<PathBuf, Fail> {
     Ok(base.join(genesis).join("solutions"))
 }
 
-/// How long `commit` waits for the mint's authorities (spec 7.4, "Creating").
-const AUTHORITY_READ_TIME: Duration = Duration::from_secs(10);
+/// How long `commit` waits for the mint's authorities (spec 7.4, "Creating"), and a `solve` for what
+/// is left of its upload.
+const PROBE_TIME: Duration = Duration::from_secs(10);
 
 /// A scheduler that lets the waiting of one client add up to a total and no more: what it waits
 /// for a request and what it sleeps is taken from the time left, and with none left a wait only
@@ -314,6 +316,21 @@ fn say_authorities(out: &Out, mint: &AssetDescription) {
     }
 }
 
+/// The provers this CLI carries: those of schemes 1 and 5 (spec 15.2, "Rust SDK").
+pub fn provers() -> Vec<Arc<dyn SolutionProver>> {
+    vec![
+        Arc::new(ArkworksGroth16::new()),
+        Arc::new(Plonky3Stark::new()),
+    ]
+}
+
+/// Whether this CLI proves the scheme for boards of this box side.
+pub fn can_prove(scheme: u16, box_side: u8) -> bool {
+    provers()
+        .iter()
+        .any(|prover| prover.scheme() == scheme && prover.supports(box_side))
+}
+
 /// A client on the endpoint, over the host's network and clock.
 pub fn client(
     run: &Run<'_>,
@@ -323,8 +340,10 @@ pub fn client(
 ) -> Result<SudokuBountyClient, Fail> {
     let mut builder = SudokuBountyClient::builder()
         .transport(run.host.transport(&endpoint.url))
-        .scheduler(run.host.scheduler())
-        .prover(Arc::new(ArkworksGroth16::new()));
+        .scheduler(run.host.scheduler());
+    for prover in provers() {
+        builder = builder.prover(prover);
+    }
     if let Some(wallet) = wallet {
         builder = builder.wallet(Arc::new(wallet));
     }
@@ -334,12 +353,36 @@ pub fn client(
     builder.build().map_err(|error| from_sdk(&error, endpoint))
 }
 
-/// The progress of a transaction, on the standard error, each report in one piece.
+/// The progress of a transaction, on the standard error, each report in one piece. The parts of a
+/// proof that is uploaded are about 50 transactions: of each, its signature and a failure are
+/// shown, and how many parts are written.
 pub fn progress(out: &Out, endpoint: &Endpoint, prefix: &str) -> ProgressCallback {
     let (out, endpoint, prefix) = (out.clone(), endpoint.clone(), prefix.to_owned());
+    let parts: Mutex<HashSet<u64>> = Mutex::new(HashSet::new());
     Arc::new(move |report: &Progress| {
-        if matches!(report, Progress::Signed { .. }) {
-            out.note_signed();
+        match report {
+            Progress::Signed {
+                transaction, label, ..
+            } => {
+                out.note_signed();
+                if *label == TransactionLabel::WriteProofUpload {
+                    parts
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(*transaction);
+                }
+            }
+            Progress::Sent { transaction, .. }
+            | Progress::Resent { transaction, .. }
+            | Progress::Reached { transaction, .. }
+                if parts
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .contains(transaction) =>
+            {
+                return
+            }
+            _ => {}
         }
         let text = match report {
             Progress::Signed {
@@ -385,6 +428,9 @@ pub fn progress(out: &Out, endpoint: &Endpoint, prefix: &str) -> ProgressCallbac
                 "proved in {}; the proof is {proof_len} bytes",
                 seconds(*duration)
             ),
+            Progress::Uploaded { written, parts } => {
+                format!("the upload holds {written} of the proof's {parts} parts")
+            }
             _ => return,
         };
         out.say(format!("{prefix}{}", endpoint.scrub(&text)));
@@ -521,6 +567,7 @@ fn create(run: &Run<'_>, a: args::Create) -> Result<(), Fail> {
     let board = Board::parse(&a.board).map_err(|_| {
         usage("--board: not a board: it needs 16, 81 or 256 cells, `.` or `0` for an empty one")
     })?;
+    let board_side = board.box_side();
     let schedule = match (&a.scheme, &a.expires_in, &a.commit_for, &a.reveal_for) {
         (Some(scheme), Some(expires_in), _, _) => {
             let expires_in = parse_duration(expires_in)
@@ -612,7 +659,7 @@ fn create(run: &Run<'_>, a: args::Create) -> Result<(), Fail> {
                 human_duration(expires_in.as_secs())
             ));
             out.say(format!("Proofs of scheme {}.", scheme_text(scheme)));
-            if ArkworksGroth16::new().scheme() != scheme {
+            if !can_prove(scheme, board_side) {
                 out.say(format!(
                     "This CLI has no prover for scheme {scheme}: solvers prove it in a browser or \
                      with the TypeScript SDK."
@@ -842,15 +889,7 @@ fn submit(run: &Run<'_>, input: &mut dyn Read, a: &Submit<'_>, solving: bool) ->
     // read takes at most ten seconds, taken from the time left to commit, also when the node does
     // not answer: the probe's scheduler lets all its waiting add up to no more than that. When the
     // read fails, that is said and the commit goes on.
-    let read = SudokuBountyClient::builder()
-        .transport(run.host.transport(&endpoint.url))
-        .scheduler(Arc::new(Bounded::new(
-            run.host.scheduler(),
-            AUTHORITY_READ_TIME,
-        )))
-        .read_timeout(AUTHORITY_READ_TIME)
-        .build()
-        .ok()
+    let read = probe(run, &endpoint)
         .and_then(|probe| probe.status_with(&bounty, &StatusOptions::default()).ok());
     match &read {
         Some(read) => {
@@ -888,6 +927,10 @@ fn submit(run: &Run<'_>, input: &mut dyn Read, a: &Submit<'_>, solving: bool) ->
         print_commit(run.out, &solver, &result);
         return Ok(());
     }
+    // A commit-reveal bounty has no proof upload. One that could not be read may have one.
+    let commits = read
+        .as_ref()
+        .is_some_and(|read| read.account.mode == AdmissionMode::CommitReveal);
     let result = client
         .solve_with(
             SolveInput {
@@ -898,7 +941,12 @@ fn submit(run: &Run<'_>, input: &mut dyn Read, a: &Submit<'_>, solving: bool) ->
             },
             &options,
         )
-        .map_err(|error| from_sdk(&error, &endpoint))?;
+        .map_err(|error| {
+            if !commits {
+                say_upload_left(run, &endpoint, &bounty, &solver);
+            }
+            from_sdk(&error, &endpoint)
+        })?;
     match result {
         SolveResult::Committed(result) => print_commit(run.out, &solver, &result),
         SolveResult::Proved(result) => {
@@ -912,9 +960,41 @@ fn submit(run: &Run<'_>, input: &mut dyn Read, a: &Submit<'_>, solving: bool) ->
                 known => known,
             };
             print_proof(run.out, &solver, &result, units);
+            // A win from elsewhere: this call closed its upload if it could.
+            if result.transaction.is_none() {
+                say_upload_left(run, &endpoint, &bounty, &solver);
+            }
         }
     }
     Ok(())
+}
+
+/// A client without a wallet whose reads take at most ten seconds in all.
+fn probe(run: &Run<'_>, endpoint: &Endpoint) -> Option<SudokuBountyClient> {
+    SudokuBountyClient::builder()
+        .transport(run.host.transport(&endpoint.url))
+        .scheduler(Arc::new(Bounded::new(run.host.scheduler(), PROBE_TIME)))
+        .read_timeout(PROBE_TIME)
+        .build()
+        .ok()
+}
+
+/// After a `solve` that did not win by itself: the proof upload it left open, if there is one, whose
+/// rent is the wallet's (spec 7.5). Nothing is said when it cannot be read.
+fn say_upload_left(run: &Run<'_>, endpoint: &Endpoint, bounty: &Address, solver: &Address) {
+    let Some(Ok(uploads)) = probe(run, endpoint).map(|probe| probe.list_proof_uploads(solver))
+    else {
+        return;
+    };
+    for upload in uploads.iter().filter(|upload| upload.bounty == *bounty) {
+        run.out.say(format!(
+            "the proof upload {} is still open and holds {} of this wallet. Once no signature \
+             above can land any more, `solve` again uses it, and `recover-rent` closes it and \
+             returns the rent. Before that, either can make a submission that is on its way fail",
+            upload.address,
+            sol(upload.lamports),
+        ));
+    }
 }
 
 /// The result of a commit.
@@ -1122,8 +1202,10 @@ fn recover_rent(run: &Run<'_>, a: args::RecoverRent) -> Result<(), Fail> {
         .map_err(|error| from_sdk(&error, &endpoint))?;
     signature_line(run.out, &result.transaction);
     // A Submission's close prints what it printed before proof mode existed.
-    if result.account == RentAccount::WinnerRecord {
-        run.out.field("closed", "winner record");
+    match result.account {
+        RentAccount::WinnerRecord => run.out.field("closed", "winner record"),
+        RentAccount::ProofUpload => run.out.field("closed", "proof upload"),
+        RentAccount::Submission => {}
     }
     run.out.field("rent_returned", sol(result.rent_returned));
     Ok(())
@@ -1439,6 +1521,22 @@ fn list(run: &Run<'_>, a: args::List) -> Result<(), Fail> {
             utc(account.commit_deadline),
             utc(account.reveal_deadline),
         ));
+    }
+    // A solver's uploads, each with the address `recover-rent` takes: that of its bounty, which may
+    // be closed and so not among the lines above.
+    if let Some(solver) = solver {
+        let uploads = client
+            .list_proof_uploads(&solver)
+            .map_err(|error| from_sdk(&error, &endpoint))?;
+        for upload in uploads {
+            run.out.line(format!(
+                "{}\tproof_upload={}\tsize={} bytes\trent={}",
+                upload.bounty,
+                upload.address,
+                upload.proof_len,
+                sol(upload.lamports),
+            ));
+        }
     }
     Ok(())
 }

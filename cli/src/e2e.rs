@@ -6,8 +6,10 @@
 //!
 //! With `--scheme` the bounty is a proof-mode one: the two wallets solve at the same time and are
 //! paid as their proofs land, the creator closes the bounty, and each wallet recovers the rent of
-//! its winner record before its SOL goes back.
+//! its winner record before its SOL goes back. For a scheme whose proof is uploaded, each wallet also
+//! holds the rent of its upload, which comes back with the prize.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -20,10 +22,10 @@ use solana_signature::Signature;
 use solana_signer::Signer;
 use solana_system_interface::instruction as system;
 use sudoku_bounty_sdk::{
-    ActionOptions, ArkworksGroth16, Board, ClaimSkipped, Commit, Commitment, CreateBounty,
+    proof_scheme, ActionOptions, Board, ClaimSkipped, Commit, Commitment, CreateBounty,
     CreatedBounty, Error, FailureStage, FileSolutionStore, Prize, Progress, ProgressCallback,
-    ReadOptions, RentAccount, Reveal, Schedule, SolutionProver, Solve, SolveResult,
-    SudokuBountyClient, Transport,
+    ReadOptions, RentAccount, Reveal, Schedule, Solve, SolveResult, SudokuBountyClient,
+    TransactionLabel, Transport,
 };
 
 use crate::args::{self, AssetArg};
@@ -67,6 +69,11 @@ const BOUNTY_LEN: usize = 536;
 const SUBMISSION_LEN: usize = 112;
 /// A WinnerRecord (spec 15.10).
 const WINNER_RECORD_LEN: usize = 75;
+/// The largest proof upload: 48,660 bytes of proof and the header (spec 15.10, 15.17).
+const PROOF_UPLOAD_LEN: usize = 48_728;
+/// The most transactions of a solver whose proof is uploaded: the opening, 51 parts of 967 bytes,
+/// the submission, the close of an upload that won nothing, and the close of the winner record.
+const UPLOAD_TRANSACTIONS: u64 = 55;
 const SPL_ACCOUNT_LEN: usize = 165;
 const TOKEN_2022_ACCOUNT_LEN: usize = 170;
 /// The transactions of the run that are not the SDK's: funding (one signature), the mint (two)
@@ -111,6 +118,7 @@ struct Rents {
     bounty: u64,
     submission: u64,
     winner_record: u64,
+    proof_upload: u64,
     mint: u64,
     token_account: u64,
 }
@@ -176,8 +184,7 @@ pub fn run(run: &Run<'_>, a: args::E2e) -> Result<(), Fail> {
         Some(scheme) => {
             commands::check_scheme(scheme, board_box_side())?;
             // Only the schemes this binary proves natively (spec 15.2, "Rust SDK").
-            let prover = ArkworksGroth16::new();
-            if prover.scheme() != scheme || !prover.supports(board_box_side()) {
+            if !commands::can_prove(scheme, board_box_side()) {
                 return Err(usage(format!(
                     "--scheme: this CLI has no native prover for scheme {scheme}; a browser-only \
                      scheme is tested through the TypeScript SDK"
@@ -244,6 +251,41 @@ struct Layout {
     store: PathBuf,
     solution: PathBuf,
     solvers: Vec<Solver>,
+}
+
+/// The transactions of one solver's proof upload.
+#[derive(Default)]
+struct Uploading {
+    signed: HashMap<Signature, &'static str>,
+    landed: Vec<(&'static str, Signature)>,
+}
+
+impl Uploading {
+    fn note(&mut self, report: &Progress) {
+        match report {
+            Progress::Signed {
+                label, signature, ..
+            } => {
+                let what = match label {
+                    TransactionLabel::OpenProofUpload => "open the proof upload",
+                    TransactionLabel::WriteProofUpload => "write a part of the proof",
+                    TransactionLabel::CloseProofUpload => "close the proof upload",
+                    _ => return,
+                };
+                self.signed.insert(*signature, what);
+            }
+            Progress::Reached {
+                signature,
+                commitment: Commitment::Confirmed | Commitment::Finalized,
+                ..
+            } => {
+                if let Some(what) = self.signed.remove(signature) {
+                    self.landed.push((what, *signature));
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// What a solver's thread found after its reveal.
@@ -332,8 +374,10 @@ impl Ctx<'_> {
         let mut builder = SudokuBountyClient::builder()
             .transport(Arc::clone(&self.transport))
             .scheduler(self.run.host.scheduler())
-            .wallet(Arc::new(key.insecure_clone()))
-            .prover(Arc::new(ArkworksGroth16::new()));
+            .wallet(Arc::new(key.insecure_clone()));
+        for prover in commands::provers() {
+            builder = builder.prover(prover);
+        }
         if let Some(dir) = store {
             builder = builder.store(Arc::new(FileSolutionStore::new(dir)));
         }
@@ -366,6 +410,32 @@ impl Ctx<'_> {
         }
     }
 
+    /// Whether the run's scheme uploads its proofs.
+    fn uploads(&self) -> bool {
+        self.scheme
+            .and_then(proof_scheme)
+            .is_some_and(|scheme| scheme.uploaded)
+    }
+
+    /// The options of a solver's action in proof mode: as `options_counting`, and the transactions
+    /// of its proof upload, which the result of `solve` does not name, are recorded as they land.
+    fn solver_options(
+        &self,
+        name: &str,
+        fees: Option<Arc<AtomicU64>>,
+        steps: &Arc<Mutex<Uploading>>,
+    ) -> ActionOptions {
+        let mut options = self.options_counting(&format!("[{name}] "), fees);
+        let (show, steps) = (options.on_progress.take(), Arc::clone(steps));
+        options.on_progress = Some(Arc::new(move |report: &Progress| {
+            locked(&steps).note(report);
+            if let Some(show) = &show {
+                show(report);
+            }
+        }));
+        options
+    }
+
     fn token_program(&self) -> Option<Address> {
         match self.asset {
             AssetArg::Sol => None,
@@ -395,6 +465,7 @@ impl Ctx<'_> {
             bounty: rent(BOUNTY_LEN)?,
             submission: rent(SUBMISSION_LEN)?,
             winner_record: rent(WINNER_RECORD_LEN)?,
+            proof_upload: rent(PROOF_UPLOAD_LEN)?,
             mint: rent(token::MINT_LEN)?,
             token_account: rent(account_len)?,
         })
@@ -404,10 +475,15 @@ impl Ctx<'_> {
     /// and the fees of three transactions (a commit, a reveal and a claim), each of which may
     /// land in up to `VERSIONS` versions. In proof mode: the rent of a winner record, of a token
     /// account for a token, and the fees of two transactions, a proof and the close of the
-    /// record.
+    /// record; for a proof that is uploaded also the rent of the largest upload and the fees of
+    /// writing it.
     fn solver_amount(&self, rents: &Rents) -> u64 {
         let (own, transactions) = match self.scheme {
             None => (rents.submission, 3),
+            Some(_) if self.uploads() => (
+                rents.winner_record.saturating_add(rents.proof_upload),
+                UPLOAD_TRANSACTIONS,
+            ),
             Some(_) => (rents.winner_record, 2),
         };
         let rent = if self.token_program().is_some() {
@@ -715,9 +791,13 @@ impl Ctx<'_> {
                 .ok_or_else(|| failed("no such solver"))?;
             let step = format!("solve ({})", solver.name);
             let client = self.client(&solver.key, Some(&layout.store))?;
-            let done = client
-                .solve_with(Solve::new(bounty, &SOLUTION), &counting(i, solver.name))
-                .map_err(|error| self.sdk(&step, &error))?;
+            let uploading = Arc::new(Mutex::new(Uploading::default()));
+            let options = self.solver_options(solver.name, fees.get(i).map(Arc::clone), &uploading);
+            let done = client.solve_with(Solve::new(bounty, &SOLUTION), &options);
+            for (what, signature) in std::mem::take(&mut locked(&uploading).landed) {
+                self.record(&format!("{what} ({})", solver.name), signature);
+            }
+            let done = done.map_err(|error| self.sdk(&step, &error))?;
             let SolveResult::Proved(proved) = done else {
                 return Err(failed(format!(
                     "{step}: the bounty is not in proof mode, so the SDK committed"
@@ -754,7 +834,7 @@ impl Ctx<'_> {
             self.lag.landed(done.transaction.slot);
             if done.account != RentAccount::WinnerRecord {
                 return Err(failed(format!(
-                    "{step}: the SDK closed a Submission, not the winner record"
+                    "{step}: the SDK closed another account, not the winner record"
                 )));
             }
             locked(&self.state).recovered[i] = true;
@@ -1108,6 +1188,9 @@ impl Ctx<'_> {
         } else {
             lines.push("# No bounty was created.".to_owned());
         }
+        if self.uploads() {
+            self.upload_hints(state, layout, &mut lines);
+        }
         lines.push(
             "# The SOL left in the solver wallets goes back with the Solana CLI, which reads nothing from its configuration here:"
                 .to_owned(),
@@ -1217,6 +1300,29 @@ impl Ctx<'_> {
                     ));
                 }
             }
+        }
+    }
+
+    /// For a solver whose proof was not accepted: the close of an upload that its `solve` left.
+    fn upload_hints(&self, state: &State, layout: &Layout, lines: &mut Vec<String>) {
+        let Some(bounty) = state.bounty else {
+            return;
+        };
+        let url = self.endpoint.option();
+        let cap = format!(" --max-priority-fee {FEE_CAP}");
+        let store = quote(&layout.store_base.display().to_string());
+        for (i, solver) in layout.solvers.iter().enumerate() {
+            if state.solved[i] {
+                continue;
+            }
+            let key = quote(&solver.key_path.display().to_string());
+            lines.push(format!(
+                "# If {} does not solve, this returns the rent of a proof upload that it left, and fails when there is none. Run it only once no signature above can land any more: before that it can make a submission that is on its way fail.",
+                solver.name
+            ));
+            lines.push(format!(
+                "sudoku-bounty recover-rent {bounty} --keypair {key} --store {store}{cap}{url}"
+            ));
         }
     }
 

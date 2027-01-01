@@ -500,9 +500,14 @@ account creation.
 | submit_uploaded_proof_token, Token-2022 | 94,034 | 512,345 |
 | submit_uploaded_proof_token, Token-2022 with all extensions | 96,575 | 514,886 |
 
-The STARK rows depend on the proof, which is made with fresh randomness at each bench run: the same build gave 508,802 (above), 515,920 and 520,183 for SOL 4x4 in three runs, and every token row moved by the same amount. A limit for it needs that margin. A submit through an upload costs about 280 units more than the same submit with the proof in
+The scheme 5 rows are of one proof. The bench makes a new one each time, and the cost depends on it: four
+runs gave 508,802 to 520,183 for SOL, and up to 526,267 for Token-2022 with all extensions. So two
+runs cannot be compared to see what a change of the program costs for this scheme, and a compute limit
+needs that margin.
+
+A submit through an upload costs about 280 units more than the same submit with the proof in
 the instruction data (90,215 against 90,491 for SOL 4x4): the upload's address is derived and
-checked, and the proof is read from the account. A STARK submit leaves about 880,000 of the
+checked, and the proof is read from the account. A STARK submit leaves about 870,000 of the
 1,400,000 units of a transaction. The SDK sets the limit for it (spec 15.17).
 
 The STARK verifier alone, in the test program of spec 15.13 (`program/tests/stark_harness.rs`), takes

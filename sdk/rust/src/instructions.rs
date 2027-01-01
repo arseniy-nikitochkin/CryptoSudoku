@@ -6,14 +6,17 @@ use solana_address::Address;
 use solana_instruction::Instruction;
 use sudoku_bounty_client::instructions::CommitInstructionArgs;
 use sudoku_bounty_client::instructions::{
-    ClaimSol, ClaimToken, CloseBountySol, CloseBountyToken, CloseSubmission, CloseWinnerRecord,
-    Commit, CreateBountySol, CreateBountySolInstructionArgs, CreateBountyToken,
-    CreateBountyTokenInstructionArgs, Reveal, RevealInstructionArgs, SubmitProofSol,
-    SubmitProofSolInstructionArgs, SubmitProofToken, SubmitProofTokenInstructionArgs,
+    ClaimSol, ClaimToken, CloseBountySol, CloseBountyToken, CloseProofUpload, CloseSubmission,
+    CloseWinnerRecord, Commit, CreateBountySol, CreateBountySolInstructionArgs, CreateBountyToken,
+    CreateBountyTokenInstructionArgs, ResizeProofUpload, ResizeProofUploadInstructionArgs, Reveal,
+    RevealInstructionArgs, SubmitProofSol, SubmitProofSolInstructionArgs, SubmitProofToken,
+    SubmitProofTokenInstructionArgs, SubmitUploadedProofSol, SubmitUploadedProofToken,
+    WriteProofUpload, WriteProofUploadInstructionArgs,
 };
 
 use crate::accounts::{
-    derive_bounty, derive_submission, derive_winner_record, mode_byte, token_program_of,
+    derive_bounty, derive_proof_upload, derive_submission, derive_winner_record, mode_byte,
+    token_program_of, PROOF_UPLOAD_HEADER,
 };
 use crate::admission::{refundable, unpaid_winners};
 use crate::assets::{
@@ -428,34 +431,67 @@ pub(crate) fn check_payout(
     token_payout(call, bounty, solver, payer).map(|_| ())
 }
 
-/// Builds `submit_proof_sol` or `submit_proof_token`: for a token bounty with the creation of the
-/// solver's associated token account by `payer` when it is missing, after the checks of a claim.
+/// Where a submit takes its proof from.
+#[derive(Clone, Copy)]
+pub(crate) enum ProofSource<'a> {
+    /// The instruction's data.
+    Data(&'a [u8]),
+    /// The solver's proof upload on the bounty, which the same transaction closes.
+    Upload,
+}
+
+/// Builds `submit_proof_*`, or `submit_uploaded_proof_*` and `close_proof_upload`: for a token
+/// bounty with the creation of the solver's associated token account by `payer` when it is
+/// missing, after the checks of a claim.
 pub(crate) fn build_submit_proof(
     call: &Call,
     bounty: &BountyAccount,
     solver: &Address,
     payer: &Address,
-    proof: &[u8],
+    proof: ProofSource<'_>,
 ) -> Result<Prepared> {
+    let (proof_upload, _) = derive_proof_upload(&bounty.address, solver);
+    let uploaded = |instructions: &mut Vec<Instruction>, work: &mut Work| {
+        instructions.push(close_upload(solver, &proof_upload));
+        work.parts.extend([Part::ReadUpload, Part::CloseUpload]);
+    };
     let (winner_record, record_bump) = derive_winner_record(&bounty.address, solver);
     let box_side = bounty.board.box_side();
     let Some(payout) = token_payout(call, bounty, solver, payer)? else {
-        let instruction = SubmitProofSol {
-            solver: *solver,
-            bounty: bounty.address,
-            winner_record,
-            system_program: SYSTEM,
-        }
-        .instruction(SubmitProofSolInstructionArgs {
-            proof: proof.to_vec(),
-        });
         let mut work = work(vec![Part::SubmitProofSol {
             box_side,
             scheme: bounty.scheme,
         }]);
         work.search_bumps = vec![record_bump];
+        let mut instructions = Vec::new();
+        match proof {
+            ProofSource::Data(proof) => instructions.push(
+                SubmitProofSol {
+                    solver: *solver,
+                    bounty: bounty.address,
+                    winner_record,
+                    system_program: SYSTEM,
+                }
+                .instruction(SubmitProofSolInstructionArgs {
+                    proof: proof.to_vec(),
+                }),
+            ),
+            ProofSource::Upload => {
+                instructions.push(
+                    SubmitUploadedProofSol {
+                        solver: *solver,
+                        bounty: bounty.address,
+                        winner_record,
+                        proof_upload,
+                        system_program: SYSTEM,
+                    }
+                    .instruction(),
+                );
+                uploaded(&mut instructions, &mut work);
+            }
+        }
         return Ok(Prepared {
-            instructions: vec![instruction],
+            instructions,
             compute_units: compute_unit_limit(&work),
         });
     };
@@ -474,25 +510,115 @@ pub(crate) fn build_submit_proof(
         work.associated_bumps = vec![payout.bump];
         work.created = vec![payout.variant];
     }
-    instructions.push(
-        SubmitProofToken {
-            solver: *solver,
-            bounty: bounty.address,
-            winner_record,
-            mint: payout.mint,
-            vault: payout.vault,
-            solver_token_account: payout.destination,
-            token_program: payout.token_program,
-            system_program: SYSTEM,
+    match proof {
+        ProofSource::Data(proof) => instructions.push(
+            SubmitProofToken {
+                solver: *solver,
+                bounty: bounty.address,
+                winner_record,
+                mint: payout.mint,
+                vault: payout.vault,
+                solver_token_account: payout.destination,
+                token_program: payout.token_program,
+                system_program: SYSTEM,
+            }
+            .instruction(SubmitProofTokenInstructionArgs {
+                proof: proof.to_vec(),
+            }),
+        ),
+        ProofSource::Upload => {
+            instructions.push(
+                SubmitUploadedProofToken {
+                    solver: *solver,
+                    bounty: bounty.address,
+                    winner_record,
+                    proof_upload,
+                    mint: payout.mint,
+                    vault: payout.vault,
+                    solver_token_account: payout.destination,
+                    token_program: payout.token_program,
+                    system_program: SYSTEM,
+                }
+                .instruction(),
+            );
+            uploaded(&mut instructions, &mut work);
         }
-        .instruction(SubmitProofTokenInstructionArgs {
-            proof: proof.to_vec(),
-        }),
-    );
+    }
     Ok(Prepared {
         instructions,
         compute_units: compute_unit_limit(&work),
     })
+}
+
+/// The most an upload can be created with and grow by in one instruction (spec 15.10).
+const MAX_RESIZE: usize = 10_240;
+
+/// Builds the `resize_proof_upload` instructions that bring an upload to `proof_len` bytes of
+/// proof, from the `held` it has now, or from nothing. Each one goes as far as an instruction can.
+pub(crate) fn build_resize_upload(
+    bounty: &Address,
+    solver: &Address,
+    held: Option<usize>,
+    proof_len: usize,
+) -> Result<Prepared> {
+    let (proof_upload, bump) = derive_proof_upload(bounty, solver);
+    let length = u32::try_from(proof_len)
+        .map_err(|_| invalid_input("proof", "The proof is too large for an upload."))?;
+    let target = PROOF_UPLOAD_HEADER.saturating_add(proof_len);
+    let count = match held {
+        None => target.div_ceil(MAX_RESIZE),
+        Some(held) => proof_len.saturating_sub(held).div_ceil(MAX_RESIZE).max(1),
+    };
+    let instruction = ResizeProofUpload {
+        solver: *solver,
+        bounty: *bounty,
+        proof_upload,
+        system_program: SYSTEM,
+    }
+    .instruction(ResizeProofUploadInstructionArgs { length });
+    let mut work = work(vec![Part::ResizeUpload; count]);
+    work.search_bumps = vec![bump; count];
+    Ok(Prepared {
+        instructions: vec![instruction; count],
+        compute_units: compute_unit_limit(&work),
+    })
+}
+
+/// Builds one `write_proof_upload`.
+pub(crate) fn build_write_upload(
+    upload: &Address,
+    solver: &Address,
+    offset: u32,
+    chunk: &[u8],
+) -> Prepared {
+    let instruction = WriteProofUpload {
+        solver: *solver,
+        proof_upload: *upload,
+    }
+    .instruction(WriteProofUploadInstructionArgs {
+        offset,
+        chunk: chunk.to_vec(),
+    });
+    Prepared {
+        instructions: vec![instruction],
+        compute_units: compute_unit_limit(&work(vec![Part::WriteUpload])),
+    }
+}
+
+fn close_upload(solver: &Address, upload: &Address) -> Instruction {
+    CloseProofUpload {
+        solver: *solver,
+        proof_upload: *upload,
+    }
+    .instruction()
+}
+
+/// Builds `close_proof_upload`.
+pub(crate) fn build_close_upload(solver: &Address, upload: &Address) -> Prepared {
+    Prepared {
+        instructions: vec![close_upload(solver, upload)],
+        compute_units: compute_unit_limit(&work(vec![Part::CloseUpload])),
+    }
 }
 
 /// Builds `reveal`, with the claim of the same solver when one is given.

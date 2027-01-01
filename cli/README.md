@@ -51,6 +51,9 @@ sudoku-bounty list --phase commit [--mode commit-reveal|proof] [--creator ADDRES
 sudoku-bounty prune
 ```
 
+`list --solver` also prints a line for each proof upload of the address, with the bounty's address
+first, which is what `recover-rent` takes. The other filters do not apply to these lines.
+
 `--max-priority-fee LAMPORTS` caps the priority fee of a transaction. `commit --replace HEX`
 names the commitment (as `status` prints it) to replace. `reveal --no-claim` and `--no-wait` stop
 the claim and the wait. `create` picks the bounty's `id` and prints it to standard error before it
@@ -65,10 +68,21 @@ signs.
 - Scheme 1 is Groth16 over BLS12-381 with arkworks; the CLI proves it, with the proving keys
   compiled in. Schemes 2 and 3 are the same with gnark and with Circom, and scheme 4 is PLONK over
   BLS12-381 with gnark, for 4x4 and 9x9 boards. Only a browser or the TypeScript SDK proves these
-  three: `create` says so, and `solve` on such a bounty fails (exit 1).
-- All four are for devnet only. The keys of schemes 1 to 3 come from a one-party test setup, so
+  three: `create` says so, and `solve` on such a bounty fails (exit 1). Scheme 5 is a STARK with
+  Plonky3, for 4x4 boards; the CLI proves it.
+- All five are for devnet only. The keys of schemes 1 to 3 come from a one-party test setup, so
   whoever ran it could forge proofs and take the prizes. Those of scheme 4 come from Ethereum's
-  public ceremony, but its verifier is unaudited.
+  public ceremony, but its verifier is unaudited. Scheme 5 needs no setup at all; its security is 81
+  proven bits and its verifier is unaudited too.
+- A proof of scheme 5 is about 47,000 bytes, too large for one transaction. `solve` opens an upload account,
+  writes the proof to it in about 50 transactions, then submits it and closes the upload in one. The
+  wallet needs about 0.126 SOL for the upload's rent, which comes back with the prize, and pays about
+  0.00025 SOL in fees. Standard error shows the signature of each part and how many are written.
+- When such a `solve` is stopped, or its outcome is unknown, the upload can stay open, and standard
+  error says so. First wait until every signature the command printed has landed or can no longer
+  land: closing or rewriting the upload before that makes a submission that is on its way fail, and
+  a prize can be lost. Then run `solve` again, which uses the same account, or `recover-rent` to
+  close it.
 - `solve` reads the bounty's mode. In proof mode it proves, submits and is paid in one command, and
   prints `outcome`, `signature`, `prize`, `scheme`, `proving_time`, `proof_size` and
   `winner_record`. It refuses before proving a bounty that has expired or is full, a wallet that
@@ -80,9 +94,11 @@ signs.
   the solver's `winner_record`. `list` shows both modes, `--mode` keeps one, `--phase open` the
   proof-mode bounties that take proofs, and `--solver` finds the bounties on which the address has
   a submission or a winner record.
-- `recover-rent` closes the wallet's Submission on the bounty or, once the bounty is closed, its
-  winner record; for a record it prints `closed: winner record`. When the address holds one of
-  each, the first run closes the Submission and the next one the record.
+- `recover-rent` closes one account of the wallet on the bounty: its proof upload, at any time; else
+  its Submission; else, once the bounty is closed, its winner record. It prints
+  `closed: proof upload` or `closed: winner record`, and nothing of the kind for a Submission. When
+  the wallet holds more than one, run it once for each. Closing an upload that a `solve` on another
+  device is still writing ends that `solve` without a win.
 
 ## After exit code 3
 
@@ -100,7 +116,8 @@ when the first one landed.
 `e2e --asset sol|spl-token|token-2022` runs create, two commits at once, two reveals at once, close,
 and the return of the solvers' SOL. With `--scheme 1` it runs proof mode instead: create (expiry in
 an hour and 30 seconds), two solves at once, close, the recovery of both winner records' rent, and
-the return of the solvers' SOL. It runs only on devnet or on this computer.
+the return of the solvers' SOL. `--scheme 5` does the same with proofs that are uploaded; the creator
+then lends each solver wallet about 0.13 SOL more, and gets it back at the end. It runs only on devnet or on this computer.
 
 1. Make a key file for the creator, outside the repository:
    `solana-keygen new -o ~/keys/e2e-creator.json`, and note its address
@@ -117,13 +134,13 @@ the return of the solvers' SOL. It runs only on devnet or on this computer.
 
    `--commit-for` (at least 90s, the default) lengthens the commit window; `--dir DIR` sets the
    parent of the run's new directory (default `~/.sudoku-bounty/e2e`). Reveals stay open one hour.
-   Add `--scheme 1` to each for proof mode.
+   Add `--scheme 1` or `--scheme 5` to each for proof mode.
 
 It prints the run's directory (solver key files, `solution.txt` and the stored solutions, all
 private), the bounty's `id` and address, and each transaction as a `step`, its `signature` and an
 explorer `link`, then `result: passed`. A run takes a few minutes: commits close after the commit
 window, and reveals open a minute later. A proof-mode run takes seconds and also prints each
-solver's `proving_time`.
+solver's `proving_time`. With `--scheme 5` it sends about 50 more transactions for each solver.
 
 The id and the bounty's address are printed before the create is signed. When a step fails, it
 prints the signatures so far and the `sudoku-bounty` commands that finish the run (real paths and
@@ -132,7 +149,8 @@ printed, only named), and a `solana transfer --url ... ALL` for the SOL in each 
 the outcome of the create is unknown, `status` comes first. If someone else's
 commit took a place before a solver's, the run stops after the reveals and says from when the
 claims and the close are open. In proof mode the commands are `solve`, `close` and `recover-rent`,
-with the expiry until which the bounty takes proofs.
+with the expiry until which the bounty takes proofs. With `--scheme 5` there is also a `recover-rent`
+for each solver that has not won, in case its proof upload is still open.
 
 On chain, a SOL run leaves only its transactions: the bounty is closed and the solver wallets are
 emptied. A token run also leaves the test mint, the creator's token account and the solvers' token
@@ -155,6 +173,15 @@ the program:
 | `sol` | 0.000050254 SOL |
 | `spl-token` | 0.007639839 SOL |
 | `token-2022` | 0.007744388 SOL |
+
+With `--scheme 5`, measured on LiteSVM with the devnet build of the program. The fees of a run vary a
+little with the size of its two proofs:
+
+| Asset | Spent by the creator |
+| --- | --- |
+| `sol` | 0.000546336 SOL |
+| `spl-token` | 0.003360583 SOL |
+| `token-2022` | 0.003394226 SOL |
 
 A token run's figure includes the rent of the test mint and of the creator's and the solvers'
 token accounts, which stay open.

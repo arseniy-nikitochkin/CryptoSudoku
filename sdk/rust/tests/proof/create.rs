@@ -209,7 +209,7 @@ fn an_absolute_expiry_is_stored_as_given_within_an_hour_and_a_year() {
 fn an_unknown_scheme_is_refused_before_anything_is_sent() {
     let s = Scene::devnet(Asset::Sol);
     let before = s.sent();
-    for scheme in [0u16, 5, 6, 255, 65_002, 65_003, 65_535] {
+    for scheme in [0u16, 6, 7, 255, 65_002, 65_003, 65_535] {
         match err_of(s.client.create_bounty(s.proof_input(scheme, 1, 1))) {
             Error::UnsupportedScheme {
                 scheme: got,
@@ -265,19 +265,22 @@ fn the_instruction_form_refuses_an_unknown_scheme_too() {
 }
 
 #[test]
-fn the_table_holds_the_four_schemes_of_the_spec() {
+fn the_table_holds_the_five_schemes_of_the_spec() {
     let ids: Vec<u16> = PROOF_SCHEMES.iter().map(|p| p.id).collect();
-    assert_eq!(ids, vec![1, 2, 3, 4]);
+    assert_eq!(ids, vec![1, 2, 3, 4, 5]);
     for scheme in PROOF_SCHEMES {
         // Schemes 1 to 3 have every board size and a one-party setup (15.2); scheme 4 has 4x4 and
-        // 9x9 and its keys come from a public ceremony (15.16).
-        let (sides, one_party): (&[u8], bool) = if scheme.id == 4 {
-            (&[2, 3], false)
-        } else {
-            (&[2, 3, 4], true)
+        // 9x9 and its keys come from a public ceremony (15.16); scheme 5 has 4x4 only and no setup
+        // at all (15.17).
+        let (sides, one_party): (&[u8], bool) = match scheme.id {
+            4 => (&[2, 3], false),
+            5 => (&[2], false),
+            _ => (&[2, 3, 4], true),
         };
         assert_eq!(scheme.box_sides, sides, "scheme {}", scheme.id);
         assert_eq!(scheme.one_party_setup, one_party, "scheme {}", scheme.id);
+        // Only the STARK's proof is too large for one transaction and is uploaded (15.17).
+        assert_eq!(scheme.uploaded, scheme.id == 5, "scheme {}", scheme.id);
         for side in sides {
             assert!(scheme.supports(*side));
         }
@@ -291,7 +294,10 @@ fn the_table_holds_the_four_schemes_of_the_spec() {
     assert!(PROOF_SCHEMES[1].name.contains("gnark"));
     assert!(PROOF_SCHEMES[2].name.contains("Circom"));
     assert_eq!(PROOF_SCHEMES[3].name, "PLONK over BLS12-381, gnark");
-    for id in [0u16, 5, 100, 65_002, 65_003, u16::MAX] {
+    assert!(PROOF_SCHEMES[4].name.contains("STARK"));
+    assert!(!PROOF_SCHEMES[4].supports(3), "no 9x9 for the STARK");
+    assert!(!PROOF_SCHEMES[4].supports(4), "no 16x16 for the STARK");
+    for id in [0u16, 6, 100, 65_002, 65_003, u16::MAX] {
         assert_eq!(proof_scheme(id), None);
     }
 }

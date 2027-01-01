@@ -7,7 +7,7 @@
 //! leave the account out.
 
 use solana_address::Address;
-use sudoku_bounty_client::accounts::{Bounty, Submission, WinnerRecord};
+use sudoku_bounty_client::accounts::{Bounty, ProofUpload, Submission, WinnerRecord};
 use sudoku_bounty_client::SUDOKU_BOUNTY_ID;
 
 use crate::board::Board;
@@ -15,8 +15,8 @@ use crate::error::{AccountReason, Error, InvalidAccount};
 use crate::programs::{SPL_TOKEN, TOKEN_2022};
 use crate::transport::AccountSnapshot;
 use crate::types::{
-    AdmissionMode, AssetKind, BountyAccount, SubmissionAccount, SubmissionState,
-    WinnerRecordAccount,
+    AdmissionMode, AssetKind, BountyAccount, ProofUploadAccount, SubmissionAccount,
+    SubmissionState, WinnerRecordAccount,
 };
 
 /// Layout version this SDK reads.
@@ -27,6 +27,7 @@ pub(crate) const MODE_PROOF: u8 = 1;
 const BOUNTY_DISCRIMINATOR: u8 = 1;
 const SUBMISSION_DISCRIMINATOR: u8 = 2;
 const WINNER_RECORD_DISCRIMINATOR: u8 = 3;
+const PROOF_UPLOAD_DISCRIMINATOR: u8 = 4;
 const STATE_COMMITTED: u8 = 1;
 const STATE_VERIFIED: u8 = 2;
 
@@ -37,6 +38,12 @@ pub(crate) const SUBMISSION_BOUNTY_OFFSET: usize = 4;
 pub(crate) const SUBMISSION_SOLVER_OFFSET: usize = 36;
 pub(crate) const WINNER_RECORD_BOUNTY_OFFSET: usize = 3;
 pub(crate) const WINNER_RECORD_SOLVER_OFFSET: usize = 35;
+
+pub(crate) const PROOF_UPLOAD_SOLVER_OFFSET: usize = 36;
+
+/// The header of a proof upload; the proof is the rest (spec 15.10).
+pub(crate) const PROOF_UPLOAD_HEADER: usize = 68;
+pub(crate) const PROOF_UPLOAD_TAG: u8 = PROOF_UPLOAD_DISCRIMINATOR;
 
 pub(crate) const BOUNTY_SIZE: usize = Bounty::LEN;
 pub(crate) const SUBMISSION_SIZE: usize = Submission::LEN;
@@ -80,7 +87,7 @@ fn checked<'a>(
     address: &Address,
     snapshot: Option<&'a AccountSnapshot>,
     tag: u8,
-    size: usize,
+    fits: impl Fn(usize) -> bool,
 ) -> Decoded<&'a [u8]> {
     // Existence (spec 5.3): an account not owned by the program is absent, however many lamports
     // it holds. Owned by the program but malformed is an error, never absent.
@@ -91,7 +98,7 @@ fn checked<'a>(
     if data.first() != Some(&tag) {
         return refuse(address, AccountReason::WrongDiscriminator);
     }
-    if data.len() != size {
+    if !fits(data.len()) {
         return refuse(address, AccountReason::WrongSize);
     }
     match data.get(1) {
@@ -106,7 +113,9 @@ pub(crate) fn decode_bounty(
     address: &Address,
     snapshot: Option<&AccountSnapshot>,
 ) -> Decoded<BountyAccount> {
-    let data = checked(address, snapshot, BOUNTY_DISCRIMINATOR, BOUNTY_SIZE)?;
+    let data = checked(address, snapshot, BOUNTY_DISCRIMINATOR, |len| {
+        len == BOUNTY_SIZE
+    })?;
     let Ok(raw) = Bounty::from_bytes(data) else {
         return refuse(address, AccountReason::WrongSize);
     };
@@ -177,7 +186,9 @@ pub(crate) fn decode_submission(
     address: &Address,
     snapshot: Option<&AccountSnapshot>,
 ) -> Decoded<SubmissionAccount> {
-    let data = checked(address, snapshot, SUBMISSION_DISCRIMINATOR, SUBMISSION_SIZE)?;
+    let data = checked(address, snapshot, SUBMISSION_DISCRIMINATOR, |len| {
+        len == SUBMISSION_SIZE
+    })?;
     let Ok(raw) = Submission::from_bytes(data) else {
         return refuse(address, AccountReason::WrongSize);
     };
@@ -203,12 +214,9 @@ pub(crate) fn decode_winner_record(
     address: &Address,
     snapshot: Option<&AccountSnapshot>,
 ) -> Decoded<WinnerRecordAccount> {
-    let data = checked(
-        address,
-        snapshot,
-        WINNER_RECORD_DISCRIMINATOR,
-        WINNER_RECORD_SIZE,
-    )?;
+    let data = checked(address, snapshot, WINNER_RECORD_DISCRIMINATOR, |len| {
+        len == WINNER_RECORD_SIZE
+    })?;
     let Ok(raw) = WinnerRecord::from_bytes(data) else {
         return refuse(address, AccountReason::WrongSize);
     };
@@ -219,6 +227,30 @@ pub(crate) fn decode_winner_record(
         bounty_created_slot: raw.bounty_created_slot,
         lamports: snapshot.map_or(0, |s| s.lamports),
     })
+}
+
+/// Decodes a ProofUpload: what its header says, and the bytes of the proof.
+pub(crate) fn decode_proof_upload<'a>(
+    address: &Address,
+    snapshot: Option<&'a AccountSnapshot>,
+) -> Decoded<(ProofUploadAccount, &'a [u8])> {
+    let data = checked(address, snapshot, PROOF_UPLOAD_DISCRIMINATOR, |len| {
+        len >= PROOF_UPLOAD_HEADER
+    })?;
+    let (Ok(raw), Some(proof)) = (
+        ProofUpload::from_bytes(data),
+        data.get(PROOF_UPLOAD_HEADER..),
+    ) else {
+        return refuse(address, AccountReason::WrongSize);
+    };
+    let account = ProofUploadAccount {
+        address: *address,
+        bounty: raw.bounty,
+        solver: raw.solver,
+        proof_len: proof.len(),
+        lamports: snapshot.map_or(0, |s| s.lamports),
+    };
+    Ok((account, proof))
 }
 
 /// The Bounty address for `(creator, id)`, and its bump.
@@ -234,6 +266,11 @@ pub(crate) fn derive_submission(bounty: &Address, solver: &Address) -> (Address,
 /// The WinnerRecord address for `(bounty, solver)`, and its bump.
 pub(crate) fn derive_winner_record(bounty: &Address, solver: &Address) -> (Address, u8) {
     WinnerRecord::find_pda(bounty, solver)
+}
+
+/// The ProofUpload address for `(bounty, solver)`, and its bump.
+pub(crate) fn derive_proof_upload(bounty: &Address, solver: &Address) -> (Address, u8) {
+    ProofUpload::find_pda(bounty, solver)
 }
 
 /// Whether the record was made by this instance of the bounty (`bounty_created_slot`).
