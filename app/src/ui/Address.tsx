@@ -19,7 +19,10 @@ export type AddressProps = {
   className?: string;
 };
 
-/** A shortened address or hash in monospace, with the full value on hover and a copy button. */
+/**
+ * A shortened address or hash in monospace, with the full value on hover and a copy button.
+ * When the clipboard is refused it shows the full value, to select and copy by hand.
+ */
 export function Address({
   value,
   chars = 4,
@@ -29,28 +32,34 @@ export function Address({
   className,
 }: AddressProps) {
   const [copied, setCopied] = useState(false);
+  const [refused, setRefused] = useState(false);
   const timer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(timer.current), []);
 
   const onCopy = async () => {
     try {
       await navigator.clipboard.writeText(value);
+      setRefused(false);
       setCopied(true);
       window.clearTimeout(timer.current);
       timer.current = window.setTimeout(() => setCopied(false), 1600);
     } catch {
-      // Clipboard access can be refused; the value stays selectable.
+      setRefused(true);
     }
   };
 
   return (
     <span className={cn("inline-flex items-center gap-1", className)}>
+      <span className="sr-only">{kind} </span>
       <span
         title={value}
-        className={cn("tabular select-all font-mono text-ink", size === "sm" && "text-sm")}
+        className={cn(
+          "tabular select-all font-mono text-ink",
+          size === "sm" && "text-sm",
+          refused && "break-all",
+        )}
       >
-        <span className="sr-only">{kind} </span>
-        {shortenAddress(value, chars)}
+        {refused ? value : shortenAddress(value, chars)}
       </span>
       {copy ? (
         <IconButton
@@ -61,7 +70,7 @@ export function Address({
         />
       ) : null}
       <span className="sr-only" aria-live="polite">
-        {copied ? "Copied" : ""}
+        {copied ? "Copied" : refused ? "Not copied. The full text is shown, to copy by hand." : ""}
       </span>
     </span>
   );

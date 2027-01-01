@@ -25,6 +25,7 @@ import {
   useBoardEditor,
 } from "../board/index.ts";
 import { useSelectedNetwork } from "../devnet/endpoint.ts";
+import { ExplorerLink } from "../devnet/explorer.tsx";
 import type { LiveBoard } from "../hood/model.ts";
 import { canSolveHere } from "../proof/offered.ts";
 import { useChainNow } from "../wallet/chainClock.ts";
@@ -366,17 +367,20 @@ export function BountyScreen({ view }: { view: BountyView }) {
       main={
         <div className="flex flex-col gap-6">
           <header className={cn("flex flex-wrap items-end justify-between gap-4", BOARD_FIT)}>
-            <h1 className="flex items-baseline gap-3 font-normal text-2xl text-ink tracking-tight">
+            <h1 className="flex flex-wrap items-baseline gap-x-3 font-normal text-2xl text-ink tracking-tight">
               <span className="text-ink-muted">Bounty</span>
               <Address
                 value={account.address}
                 kind="Bounty"
                 chars={6}
-                copy={false}
+                copy={network === "devnet"}
                 size="inherit"
               />
             </h1>
             <span className="mb-1 flex items-center gap-2">
+              {network === "devnet" ? (
+                <ExplorerLink kind="address" value={account.address} />
+              ) : null}
               <PreviewMark view={view} />
               <PhaseBadge phase={status.phase} proof={status.schedule.kind === "proof"} />
             </span>

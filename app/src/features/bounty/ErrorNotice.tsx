@@ -1,10 +1,13 @@
 import { Link } from "@tanstack/react-router";
 import { cn } from "../../lib/cn.ts";
 import { IconAlert } from "../../ui/icons.tsx";
+import { useSelectedNetwork } from "../devnet/endpoint.ts";
+import { ExplorerLink } from "../devnet/explorer.tsx";
 import { describeError, type PlainError } from "./errors.ts";
 
 /** What follows an error's sentence: its name, the signatures it carries, a link to the bounty. */
 export function ErrorDetails({ plain }: { plain: PlainError }) {
+  const devnet = useSelectedNetwork() === "devnet";
   return (
     <>
       {plain.name ? (
@@ -16,9 +19,15 @@ export function ErrorDetails({ plain }: { plain: PlainError }) {
       {plain.signatures && plain.signatures.length > 0 ? (
         <span className="mt-1.5 flex flex-col gap-1" data-signatures="">
           {plain.signatures.map((signature) => (
-            <code key={signature} className="break-all font-mono text-xs">
-              {signature}
-            </code>
+            <span key={signature}>
+              <code className="select-all break-all font-mono text-xs">{signature}</code>
+              {devnet ? (
+                <>
+                  {" "}
+                  <ExplorerLink kind="tx" value={signature} />
+                </>
+              ) : null}
+            </span>
           ))}
         </span>
       ) : null}

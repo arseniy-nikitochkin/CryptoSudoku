@@ -167,6 +167,7 @@ export function OperationBody({
             key={item.tx.id}
             tx={item.tx}
             userAddress={userAddress}
+            simulated={op.simulated}
             explainChecks={explainChecks}
             boardCells={board?.cells ?? null}
             boardGivens={board?.givens ?? null}
@@ -180,7 +181,7 @@ export function OperationBody({
         ),
       )}
       {troubled.map((tx) => (
-        <TxCard key={`full-${tx.id}`} tx={tx} userAddress={userAddress} />
+        <TxCard key={`full-${tx.id}`} tx={tx} userAddress={userAddress} simulated={op.simulated} />
       ))}
       {error && !explained ? (
         <p

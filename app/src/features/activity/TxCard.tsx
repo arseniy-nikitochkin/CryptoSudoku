@@ -1,9 +1,11 @@
 import type { Address } from "@solana/kit";
 import { cn } from "../../lib/cn.ts";
 import { formatInteger, shortenAddress } from "../../lib/format.ts";
+import { Address as AddressView } from "../../ui/Address.tsx";
 import { Badge } from "../../ui/Badge.tsx";
 import { IconFlowArrow } from "../../ui/icons-extra.tsx";
 import { Meter } from "../../ui/Meter.tsx";
+import { ExplorerLink } from "../devnet/explorer.tsx";
 import { InstructionChecks } from "./CheckList.tsx";
 import { useActivityView } from "./context.ts";
 import { instructionRows, type TxView } from "./model.ts";
@@ -36,6 +38,8 @@ export type TxCardProps = {
   tx: TxView;
   /** The address of the person at this browser, to say "you" in money movements. */
   userAddress: Address | null;
+  /** The transaction is one of the simulation: it is in no explorer. */
+  simulated: boolean;
   /** Show what each check protects against from the start. */
   explainChecks?: boolean;
   /** Board values behind a failing board check, when the caller has them. */
@@ -54,12 +58,16 @@ export type TxCardProps = {
 export function TxCard({
   tx,
   userAddress,
+  simulated,
   explainChecks = false,
   boardCells = null,
   boardGivens = null,
   className,
 }: TxCardProps) {
   const preview = isPreviewTx(tx);
+  const sent =
+    tx.landedSlot !== null ||
+    tx.attempts.some((a) => a.signature === tx.signature && a.sent !== null);
   const rows = instructionRows(tx);
   const program = rows.filter((r) => r.program === "sudoku-bounty");
   return (
@@ -84,11 +92,17 @@ export function TxCard({
             </Badge>
           ) : null}
         </h3>
-        {tx.signature ? (
+        {!tx.signature ? null : simulated ? (
           <span className="tabular truncate font-mono text-2xs text-ink-faint" title={tx.signature}>
             {shortenAddress(tx.signature, 6)}
           </span>
-        ) : null}
+        ) : (
+          <span className="flex flex-wrap items-center gap-x-2">
+            <AddressView value={tx.signature} kind="Signature" chars={6} />
+            {/* Before it is sent, no explorer can know it. */}
+            {sent ? <ExplorerLink kind="tx" value={tx.signature} /> : null}
+          </span>
+        )}
       </header>
 
       <StageTrack tx={tx} />

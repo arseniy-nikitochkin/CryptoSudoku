@@ -6,9 +6,11 @@ import { useBounty } from "../features/bounty/hooks.ts";
 import { StaleNotice } from "../features/bounty/StaleNotice.tsx";
 import { EndpointState } from "../features/devnet/EndpointState.tsx";
 import { useEndpointProblem } from "../features/devnet/endpoint.ts";
+import { ExplorerLink } from "../features/devnet/explorer.tsx";
 import { useNetwork } from "../features/wallet/gateway.ts";
 import { Page } from "../layout/Page.tsx";
 import { pageHead } from "../lib/head.ts";
+import { Address } from "../ui/Address.tsx";
 import { ButtonLink } from "../ui/Button.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { IconChevronLeft } from "../ui/icons.tsx";
@@ -90,6 +92,13 @@ function BountyPage() {
                   ? "It may have been closed. If it was created a moment ago, it can take some seconds to appear: this page keeps reading, and shows the bounty as soon as it is there."
                   : "The simulation keeps its world in this browser. If it was reset, or the link came from another browser, the bounty is not here."}
             </p>
+            {/* Its past transactions stay on the chain, and the explorer lists them by this address. */}
+            {network === "devnet" ? (
+              <p className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1">
+                <Address value={bountyId} kind="Bounty" chars={6} />
+                <ExplorerLink kind="address" value={bountyId} />
+              </p>
+            ) : null}
           </EmptyState>
         </>
       ) : (

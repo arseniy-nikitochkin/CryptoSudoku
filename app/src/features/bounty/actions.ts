@@ -1,5 +1,5 @@
 import { ChainError } from "../../chain/errors.ts";
-import type { CommitOptions } from "../../chain/gateway.ts";
+import type { ActionResult, CommitOptions } from "../../chain/gateway.ts";
 import type { Address, BountyView } from "../../chain/types.ts";
 import { useChainAction } from "./useChainAction.ts";
 
@@ -42,6 +42,8 @@ export type PayWinnersResult = {
   /** Claims signed whose outcome is not known: neither paid nor failed. */
   readonly unknown: readonly { readonly solver: Address; readonly error: unknown }[];
   readonly closed: boolean;
+  /** Each claim that landed, then the close if there was one: their transactions. */
+  readonly landed: readonly ActionResult[];
   /** Why the closing step failed, when it did. */
   readonly closeError: unknown;
 };
@@ -57,11 +59,12 @@ export function useCreatorActions(view: Pick<BountyView, "account">) {
     const paid: Address[] = [];
     const failed: { solver: Address; error: unknown }[] = [];
     const unknown: { solver: Address; error: unknown }[] = [];
+    const landed: ActionResult[] = [];
     let cancelled = false;
     for (const winner of current?.winners ?? []) {
       if (winner.paid || !winner.solver || !winner.claimableNow) continue;
       try {
-        await gateway.claim({ bounty, solver: winner.solver }, options);
+        landed.push(await gateway.claim({ bounty, solver: winner.solver }, options));
         paid.push(winner.solver);
       } catch (error) {
         const kind = error instanceof ChainError ? error.detail.kind : null;
@@ -78,12 +81,15 @@ export function useCreatorActions(view: Pick<BountyView, "account">) {
     let closeError: unknown = null;
     try {
       const after = cancelled ? null : await gateway.getBounty(bounty);
-      if (after?.status.accountOpen === true && after.status.unpaidWinners === 0)
-        closed = (await gateway.closeBounty({ bounty }, options)).closed;
+      if (after?.status.accountOpen === true && after.status.unpaidWinners === 0) {
+        const close = await gateway.closeBounty({ bounty }, options);
+        landed.push(close);
+        closed = close.closed;
+      }
     } catch (error) {
       closeError = error;
     }
-    return { paid, failed, unknown, closed, closeError };
+    return { paid, failed, unknown, closed, landed, closeError };
   });
   return { close, pay };
 }
