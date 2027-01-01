@@ -7,7 +7,8 @@ edition.workspace = true
 crate-type = ["cdylib", "lib"]
 
 [dependencies]
-pinocchio = { workspace = true, features = ["cpi"] }
+# `account-resize` grows and cuts a proof upload (spec 15.10).
+pinocchio = { workspace = true, features = ["cpi", "account-resize"] }
 pinocchio-associated-token-account.workspace = true
 pinocchio-system.workspace = true
 pinocchio-token.workspace = true
@@ -38,6 +39,14 @@ devnet-test-keys = []
 [dev-dependencies]
 # Makes the proofs the tests send (spec 15.12).
 sudoku-circuit-arkworks = { path = "../circuits/arkworks" }
+# The same for the STARK scheme (spec 15.17), with the recording of what Plonky3
+# hashes.
+sudoku-circuit-plonky3 = { path = "../circuits/plonky3", features = ["recording"] }
+# The forger of `stark_forgery` builds proofs without Plonky3's prover, so it needs
+# the field, its extension and its two-adic generators from the crates that
+# Plonky3 itself uses; the versions already in Cargo.lock.
+p3-field = "=0.8.0"
+p3-koala-bear = "=0.8.0"
 mollusk-svm.workspace = true
 litesvm.workspace = true
 # Test-only types, pinned to the versions Mollusk 0.16.4 and LiteSVM 0.18.4

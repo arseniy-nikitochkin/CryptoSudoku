@@ -401,3 +401,113 @@ fn a_plonk_proof_twelve_bytes_longer_than_the_spec_allows_no_longer_fits_with_a_
     assert!(build(635) <= LIMIT);
     assert!(build(636) > LIMIT, "12 bytes more no longer fit");
 }
+
+// ---------------------------------------------------------------------------
+// The proof upload (spec 15.17): the largest chunk of one write, the
+// transaction that opens the largest upload, and the submit
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_largest_upload_write_fits_in_1232_bytes_and_one_byte_more_does_not() {
+    use common::upload as up;
+    for separate in [false, true] {
+        for with_budget_ixs in [false, true] {
+            let chunk = up::max_chunk(separate, with_budget_ixs);
+            let solver = unique();
+            let upload = unique();
+            let payer = if separate { unique() } else { solver };
+            let build = |len: usize| {
+                let mut ixs = vec![];
+                if with_budget_ixs {
+                    ixs.push(up::compute_limit_ix(200_000));
+                    ixs.push(up::compute_price_ix(1_000));
+                }
+                ixs.push(up::write_ix(&solver, &upload, 0, &vec![7u8; len]));
+                ixs
+            };
+            let (fits, _) = size_of(&build(chunk), &payer);
+            let (over, _) = size_of(&build(chunk + 1), &payer);
+            eprintln!(
+                "TXSIZE | write_proof_upload chunk {chunk}, separate payer {separate}, budget {with_budget_ixs} | {fits} | over by one: {over}"
+            );
+            assert!(fits <= LIMIT, "the chunk of {chunk} bytes gives {fits}");
+            assert!(
+                over > LIMIT,
+                "a chunk of {} bytes still fits: {over}",
+                chunk + 1
+            );
+            // The two sizes agree with the helper the tests share.
+            assert_eq!(fits, up::tx_size(&build(chunk), &payer));
+        }
+    }
+    // A fee payer and the budget pair cost bytes: the chunk shrinks with each.
+    assert!(up::max_chunk(true, true) < up::max_chunk(false, true));
+    assert!(up::max_chunk(false, true) < up::max_chunk(false, false));
+}
+
+#[test]
+fn the_upload_opening_and_submit_transactions_fit_in_1232_bytes() {
+    use common::proof::*;
+    use common::upload as up;
+    let fx = ProofFx::new(32);
+    let upload = fx.upload_address();
+    // Five resizes in one transaction open the largest upload (a proof of 48,660 bytes, an account of 48,728).
+    let resizes: Vec<Instruction> = [10_240u32, 20_480, 30_720, 40_960, 48_660]
+        .into_iter()
+        .map(|n| up::resize_ix(&fx.solver, &fx.bounty.address(), &upload, n))
+        .collect();
+    report("resize_proof_upload x5", &with_budget(resizes), &fx.solver);
+    report(
+        "resize_proof_upload x5, separate fee payer",
+        &with_budget(
+            [10_240u32, 20_480, 30_720, 40_960, 48_660]
+                .into_iter()
+                .map(|n| up::resize_ix(&fx.solver, &fx.bounty.address(), &upload, n))
+                .collect(),
+        ),
+        &unique(),
+    );
+    report(
+        "close_proof_upload",
+        &with_budget(vec![up::close_upload_ix(&fx.solver, &upload)]),
+        &fx.solver,
+    );
+    report(
+        "submit_uploaded_proof_sol",
+        &with_budget(vec![up::submit_uploaded_sol_ix(
+            &fx.solver,
+            &fx.bounty.address(),
+            &fx.record_address(),
+            &upload,
+        )]),
+        &fx.solver,
+    );
+    for kind in ACCEPTED {
+        let t = ProofTokFx::new(kind, 32);
+        let tok = &t.tok;
+        let dest = ata(&tok.solver, &tok.token_program, &tok.mint);
+        let ixs = with_budget(vec![
+            ata_create_ix(&tok.solver, &tok.solver, &tok.mint, &tok.token_program),
+            up::submit_uploaded_token_ix(
+                &tok.solver,
+                &tok.bounty.address(),
+                &t.record_address(),
+                &t.upload_address(),
+                &tok.mint,
+                &tok.vault,
+                &dest,
+                &tok.token_program,
+            ),
+        ]);
+        report(
+            &format!("submit_uploaded_proof_token + create ATA, {kind:?}"),
+            &ixs,
+            &tok.solver,
+        );
+        report(
+            &format!("submit_uploaded_proof_token + create ATA, {kind:?}, separate fee payer"),
+            &ixs,
+            &unique(),
+        );
+    }
+}

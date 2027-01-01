@@ -20,5 +20,7 @@ disallowed-methods = [
     { path = "solana_account_view::AccountView::assign", reason = "the program never reassigns an account directly" },
     { path = "solana_account_view::AccountView::close", reason = "close an account of the program through the close_*_account routines of settlement" },
     { path = "solana_account_view::AccountView::close_unchecked", reason = "unchecked close; close through the close_*_account routines of settlement" },
+    { path = "pinocchio::Resize::resize", reason = "only a proof upload changes its size, through its handle (state/account.rs)" },
+    { path = "pinocchio::Resize::resize_unchecked", reason = "unchecked resize; a proof upload changes its size through its handle (state/account.rs)" },
     { path = "solana_account_view::AccountView::new_unchecked", reason = "builds a view from a raw pointer; only Pinocchio's entrypoint creates account views" },
 ]

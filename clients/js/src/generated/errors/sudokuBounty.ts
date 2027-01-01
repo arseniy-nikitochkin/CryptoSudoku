@@ -95,6 +95,8 @@ export const SUDOKU_BOUNTY_ERROR__INVALID_PROOF_POINT = 0x1795; // 6037
 export const SUDOKU_BOUNTY_ERROR__INVALID_PROOF = 0x1796; // 6038
 /** InvalidVerifyingKey: A verifying key in this build does not fit its scheme and board size */
 export const SUDOKU_BOUNTY_ERROR__INVALID_VERIFYING_KEY = 0x1797; // 6039
+/** UploadOutOfBounds: The chunk would go past the end of the proof upload */
+export const SUDOKU_BOUNTY_ERROR__UPLOAD_OUT_OF_BOUNDS = 0x1798; // 6040
 
 export type SudokuBountyError =
   | typeof SUDOKU_BOUNTY_ERROR__ACCOUNT_NOT_WRITABLE
@@ -135,6 +137,7 @@ export type SudokuBountyError =
   | typeof SUDOKU_BOUNTY_ERROR__UNSUPPORTED_SCHEME
   | typeof SUDOKU_BOUNTY_ERROR__UNSUPPORTED_TOKEN_PROGRAM
   | typeof SUDOKU_BOUNTY_ERROR__UNSUPPORTED_VERSION
+  | typeof SUDOKU_BOUNTY_ERROR__UPLOAD_OUT_OF_BOUNDS
   | typeof SUDOKU_BOUNTY_ERROR__VAULT_MISMATCH
   | typeof SUDOKU_BOUNTY_ERROR__WRONG_ASSET;
 
@@ -179,6 +182,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [SUDOKU_BOUNTY_ERROR__UNSUPPORTED_SCHEME]: `This build cannot verify the bounty's proof scheme for its board size`,
     [SUDOKU_BOUNTY_ERROR__UNSUPPORTED_TOKEN_PROGRAM]: `The token program is neither SPL Token nor Token-2022`,
     [SUDOKU_BOUNTY_ERROR__UNSUPPORTED_VERSION]: `An existing account has a layout version this program does not handle`,
+    [SUDOKU_BOUNTY_ERROR__UPLOAD_OUT_OF_BOUNDS]: `The chunk would go past the end of the proof upload`,
     [SUDOKU_BOUNTY_ERROR__VAULT_MISMATCH]: `The vault is not the bounty's vault`,
     [SUDOKU_BOUNTY_ERROR__WRONG_ASSET]: `The instruction's asset does not match the bounty's asset`,
   };

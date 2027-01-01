@@ -37,8 +37,8 @@ use crate::{
     accounts::SignerAccount,
     error::SudokuBountyError,
     state::{
-        Asset, Bounty, BountyAccount, SubmissionAccount, WinnerRecordAccount, BOUNTY_DISCRIMINATOR,
-        BOUNTY_SEED,
+        Asset, Bounty, BountyAccount, ProofUploadAccount, SubmissionAccount, WinnerRecordAccount,
+        BOUNTY_DISCRIMINATOR, BOUNTY_SEED,
     },
     token::TokenMint,
 };
@@ -73,21 +73,38 @@ pub fn create_program_account(
         .invoke_signed(signers);
     }
 
-    let shortfall = rent.saturating_sub(balance);
-    if shortfall > 0 {
-        Transfer {
-            from: payer.view(),
-            to: account,
-            lamports: shortfall,
-        }
-        .invoke()?;
-    }
+    top_up(payer, account, rent)?;
     Allocate { account, space }.invoke_signed(signers)?;
     Assign {
         account,
         owner: program_id,
     }
     .invoke_signed(signers)
+}
+
+/// Brings an account of this program to the rent deposit for `space` bytes,
+/// before it grows to them. `payer` funds what is missing.
+pub fn top_up_rent(
+    payer: &SignerAccount<'_>,
+    account: &AccountView,
+    space: usize,
+) -> ProgramResult {
+    top_up(payer, account, Rent::get()?.try_minimum_balance(space)?)
+}
+
+/// Transfers what `account` lacks to hold `target` lamports. Nothing if it holds
+/// them.
+fn top_up(payer: &SignerAccount<'_>, account: &AccountView, target: u64) -> ProgramResult {
+    let shortfall = target.saturating_sub(account.lamports());
+    if shortfall == 0 {
+        return Ok(());
+    }
+    Transfer {
+        from: payer.view(),
+        to: account,
+        lamports: shortfall,
+    }
+    .invoke()
 }
 
 /// Deposits a SOL pool: `amount` lamports from the creator into the Bounty
@@ -176,6 +193,16 @@ pub fn close_winner_record_account(
     close_program_account(record, recipient, program_id)
 }
 
+/// Closes a ProofUpload account as [`close_submission_account`] closes a
+/// Submission.
+pub fn close_proof_upload_account(
+    upload: ProofUploadAccount<'_>,
+    recipient: &mut AccountView,
+    program_id: &Address,
+) -> ProgramResult {
+    close_program_account(upload, recipient, program_id)
+}
+
 /// A handle of one of the program's accounts, whose lamports the routines in this module
 /// move, and which they close.
 trait ProgramAccount: Sized {
@@ -217,6 +244,18 @@ impl ProgramAccount for WinnerRecordAccount<'_> {
     }
     fn close(self) -> ProgramResult {
         WinnerRecordAccount::close(self)
+    }
+}
+
+impl ProgramAccount for ProofUploadAccount<'_> {
+    fn view(&self) -> &AccountView {
+        ProofUploadAccount::view(self)
+    }
+    fn set_lamports(&mut self, lamports: u64) {
+        ProofUploadAccount::set_lamports(self, lamports);
+    }
+    fn close(self) -> ProgramResult {
+        ProofUploadAccount::close(self)
     }
 }
 

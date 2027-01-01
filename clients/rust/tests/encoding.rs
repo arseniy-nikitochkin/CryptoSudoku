@@ -1,4 +1,4 @@
-//! Instruction bytes and account lists of the twelve instructions, built by hand
+//! Instruction bytes and account lists of the seventeen instructions, built by hand
 //! from spec 5.3: discriminator, field order and width, little-endian integers,
 //! the `u32` length prefix of byte arguments, and the signer and writable flags
 //! of the account tables. No chain is involved.
@@ -360,6 +360,194 @@ fn proof_builders_default_the_system_program_and_agree_with_the_structs() {
         .bounty(distinct(3))
         .instruction();
     assert_eq!(close.data, [11]);
+}
+
+// ---------------------------------------------------------------------------
+// Proof upload (spec 15.10)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn resize_proof_upload_bytes_and_accounts() {
+    let ix = ResizeProofUpload {
+        solver: distinct(1),
+        bounty: distinct(2),
+        proof_upload: distinct(3),
+        system_program: system_program(),
+    }
+    .instruction(ResizeProofUploadInstructionArgs {
+        length: 0x0102_0304,
+    });
+    // Discriminator 12, then `length` as a u32, little-endian.
+    assert_eq!(ix.data, [12, 0x04, 0x03, 0x02, 0x01]);
+    assert_eq!(ix.program_id, program_id());
+    assert_eq!(
+        ix.accounts,
+        vec![
+            flags(&distinct(1), true, true),
+            flags(&distinct(2), false, false),
+            flags(&distinct(3), false, true),
+            flags(&system_program(), false, false),
+        ]
+    );
+    let built = ResizeProofUploadBuilder::new()
+        .solver(distinct(1))
+        .bounty(distinct(2))
+        .proof_upload(distinct(3))
+        .length(0x0102_0304)
+        .instruction();
+    assert_eq!(built.data, ix.data);
+    assert_eq!(
+        built.accounts, ix.accounts,
+        "the System Program is defaulted"
+    );
+    for length in [0u32, 1, 10_240, u32::MAX] {
+        let ix = ResizeProofUploadBuilder::new()
+            .solver(distinct(1))
+            .bounty(distinct(2))
+            .proof_upload(distinct(3))
+            .length(length)
+            .instruction();
+        assert_eq!(ix.data[0], 12);
+        assert_eq!(ix.data[1..], length.to_le_bytes());
+    }
+}
+
+#[test]
+fn write_proof_upload_bytes_and_accounts() {
+    let chunk: Vec<u8> = (0..300u32).map(|i| (i * 11 % 253 + 1) as u8).collect();
+    let ix = WriteProofUpload {
+        solver: distinct(1),
+        proof_upload: distinct(2),
+    }
+    .instruction(WriteProofUploadInstructionArgs {
+        offset: 0x0A0B_0C0D,
+        chunk: chunk.clone(),
+    });
+    // Discriminator 13, `offset` as a u32, then `chunk` with a u32 length prefix.
+    let mut expected = vec![13u8];
+    expected.extend_from_slice(&0x0A0B_0C0Du32.to_le_bytes());
+    expected.extend_from_slice(&300u32.to_le_bytes());
+    expected.extend_from_slice(&chunk);
+    assert_eq!(ix.data, expected);
+    // The solver only signs; the upload is the one writable account.
+    assert_eq!(
+        ix.accounts,
+        vec![
+            flags(&distinct(1), true, false),
+            flags(&distinct(2), false, true),
+        ]
+    );
+    for len in [0usize, 1, 965] {
+        let ix = WriteProofUploadBuilder::new()
+            .solver(distinct(1))
+            .proof_upload(distinct(2))
+            .offset(7)
+            .chunk(vec![9; len])
+            .instruction();
+        assert_eq!(ix.data[0], 13);
+        assert_eq!(ix.data[1..5], 7u32.to_le_bytes());
+        assert_eq!(ix.data[5..9], (len as u32).to_le_bytes());
+        assert_eq!(ix.data.len(), 9 + len);
+    }
+}
+
+#[test]
+fn close_proof_upload_bytes_and_accounts() {
+    let ix = CloseProofUpload {
+        solver: distinct(1),
+        proof_upload: distinct(2),
+    }
+    .instruction();
+    assert_eq!(ix.data, [14]);
+    assert_eq!(
+        ix.accounts,
+        vec![
+            flags(&distinct(1), true, true),
+            flags(&distinct(2), false, true),
+        ]
+    );
+    let built = CloseProofUploadBuilder::new()
+        .solver(distinct(1))
+        .proof_upload(distinct(2))
+        .instruction();
+    assert_eq!(built.data, ix.data);
+    assert_eq!(built.accounts, ix.accounts);
+}
+
+#[test]
+fn submit_uploaded_proof_sol_bytes_and_accounts() {
+    let ix = SubmitUploadedProofSol {
+        solver: distinct(1),
+        bounty: distinct(2),
+        winner_record: distinct(3),
+        proof_upload: distinct(4),
+        system_program: system_program(),
+    }
+    .instruction();
+    // No arguments: the proof is in the upload.
+    assert_eq!(ix.data, [15]);
+    // The accounts of submit_proof_sol, with the upload, read-only, after the record.
+    assert_eq!(
+        ix.accounts,
+        vec![
+            flags(&distinct(1), true, true),
+            flags(&distinct(2), false, true),
+            flags(&distinct(3), false, true),
+            flags(&distinct(4), false, false),
+            flags(&system_program(), false, false),
+        ]
+    );
+    let built = SubmitUploadedProofSolBuilder::new()
+        .solver(distinct(1))
+        .bounty(distinct(2))
+        .winner_record(distinct(3))
+        .proof_upload(distinct(4))
+        .instruction();
+    assert_eq!(built.data, ix.data);
+    assert_eq!(built.accounts, ix.accounts);
+}
+
+#[test]
+fn submit_uploaded_proof_token_bytes_and_accounts() {
+    let ix = SubmitUploadedProofToken {
+        solver: distinct(1),
+        bounty: distinct(2),
+        winner_record: distinct(3),
+        proof_upload: distinct(4),
+        mint: distinct(5),
+        vault: distinct(6),
+        solver_token_account: distinct(7),
+        token_program: token_2022_program(),
+        system_program: system_program(),
+    }
+    .instruction();
+    assert_eq!(ix.data, [16]);
+    assert_eq!(
+        ix.accounts,
+        vec![
+            flags(&distinct(1), true, true),
+            flags(&distinct(2), false, true),
+            flags(&distinct(3), false, true),
+            flags(&distinct(4), false, false),
+            flags(&distinct(5), false, false),
+            flags(&distinct(6), false, true),
+            flags(&distinct(7), false, true),
+            flags(&token_2022_program(), false, false),
+            flags(&system_program(), false, false),
+        ]
+    );
+    let built = SubmitUploadedProofTokenBuilder::new()
+        .solver(distinct(1))
+        .bounty(distinct(2))
+        .winner_record(distinct(3))
+        .proof_upload(distinct(4))
+        .mint(distinct(5))
+        .vault(distinct(6))
+        .solver_token_account(distinct(7))
+        .token_program(token_2022_program())
+        .instruction();
+    assert_eq!(built.data, ix.data);
+    assert_eq!(built.accounts, ix.accounts);
 }
 
 // ---------------------------------------------------------------------------

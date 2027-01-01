@@ -31,7 +31,7 @@ Each item needs a test that makes it fail, asserting the specific error (9, "Cov
 - **Re-initialization.** Creation fails when the account already exists. Creation still succeeds when someone has sent lamports to the address first (threat row 16).
 - **Duplicate accounts.** Two accounts of the same kind must differ. A destination is never the vault.
 - **Program ids.** The System, token and Associated Token Account program ids are checked before every cross-program call.
-- **Arithmetic.** All arithmetic is checked.
+- **Arithmetic.** All arithmetic is checked, except the field arithmetic that spec 5.3 names.
 - **Closing.** A closed account cannot be reused or claimed against again, and its lamports go to the right party.
 - **Mode.** Creation rejects an unknown `mode`, and a non-zero `scheme` with `mode` 0. `commit`, `reveal`, `claim_*` and the last case of `close_submission` require `mode == 0`. `submit_proof_*` and `submit_uploaded_proof_*` require `mode == 1`.
 - **Asset.** The `*_sol` instructions require `asset == 0`. The `*_token` instructions require the token program to match `asset`.

@@ -26,6 +26,9 @@ mod common;
 
 use common::proof::*;
 use common::token::*;
+use common::upload::{
+    self as up, stark_proof, upload_pda, UploadFx, UploadState, HEADER as UPLOAD_HEADER,
+};
 use common::*;
 use mollusk_svm::Mollusk;
 use mollusk_svm_bencher::MolluskComputeUnitBencher;
@@ -958,6 +961,226 @@ fn proof_rows(rows: &mut Vec<Row>) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// The proof upload (spec 15.17)
+// ---------------------------------------------------------------------------
+
+/// The longest proof: 48,660 bytes of a 4x4 STARK proof (spec 15.17); its upload
+/// account is 48,728 bytes with the header.
+const LARGEST_PROOF: usize = 48_660;
+
+/// An upload fixture whose address, searched by `resize_proof_upload`, has bump 255.
+fn upload_fx_at_255() -> UploadFx {
+    loop {
+        let fx = UploadFx::new();
+        if upload_pda(&fx.bounty, &fx.solver).1 == 255 {
+            return fx;
+        }
+    }
+}
+
+fn upload_of(fx: &UploadFx, len: usize) -> UploadState {
+    fx.state(up::pattern(len, 3))
+}
+
+/// The bounty of a `submit_uploaded_*` row: the winner record at bump 255.
+fn upload_sol_fx(scheme: u16, size: u8) -> (ProofFx, Vec<u8>) {
+    let (solver, proof) = match scheme {
+        1 => {
+            let fx = ProofFx::new(2).with_box(size);
+            (fx.solver, valid_proof(size, &fx.solver).to_vec())
+        }
+        5 => {
+            let solver = ProofFx::new(2).solver;
+            (solver, stark_proof(&solver))
+        }
+        _ => scheme_vector(scheme, size),
+    };
+    let fx = loop {
+        let creator = unique();
+        let mut b = BountyState::proof(&creator, 1, 2).with_box(size);
+        b.scheme = scheme;
+        b.reveal_deadline = RD;
+        if winner_pda(&b.address(), &solver).1 == 255 {
+            break ProofFx {
+                creator,
+                solver,
+                bounty: b,
+            };
+        }
+    };
+    (fx, proof)
+}
+
+fn submit_uploaded_sol_row(scheme: u16, size: u8) -> Case {
+    let (fx, proof) = upload_sol_fx(scheme, size);
+    let mut case = fx.submit_uploaded_case(fx.upload(&proof).account());
+    case.account_mut(&fx.bounty.address()).lamports = rent(BOUNTY_LEN) + 2 * PRIZE;
+    case
+}
+
+fn submit_uploaded_token_row(kind: MintKind, scheme: u16, size: u8) -> Case {
+    let solver = ProofTokFx::new(kind, 2).tok.solver;
+    let (solver, proof) = match scheme {
+        1 => (solver, valid_proof(size, &solver).to_vec()),
+        5 => (solver, stark_proof(&solver)),
+        _ => scheme_vector(scheme, size),
+    };
+    let mut fx = loop {
+        let fx = ProofTokFx::new(kind, 2);
+        if winner_pda(&fx.tok.bounty.address(), &solver).1 == 255 {
+            break fx;
+        }
+    };
+    fx.tok.solver = solver;
+    fx.tok.bounty = fx.tok.bounty.clone().with_box(size);
+    fx.tok.bounty.scheme = scheme;
+    fx.tok.bounty.reveal_deadline = RD;
+    real(fx.submit_uploaded_case(2 * TOKEN_PRIZE, fx.upload(&proof).account()))
+}
+
+fn upload_rows(rows: &mut Vec<Row>) {
+    let body = LARGEST_PROOF;
+    let first = 10_240 - UPLOAD_HEADER;
+    // resize_proof_upload, the upload's address at bump 255.
+    let fx = upload_fx_at_255();
+    add_proof(
+        rows,
+        "resize_proof_upload",
+        "resize_proof_upload: create, 0 bytes of proof".into(),
+        fx.create_case(0),
+    );
+    let fx = upload_fx_at_255();
+    add_proof(
+        rows,
+        "resize_proof_upload",
+        "resize_proof_upload: create, 10,240 bytes in all".into(),
+        fx.create_case(first as u32),
+    );
+    let fx = upload_fx_at_255();
+    add_proof(
+        rows,
+        "resize_proof_upload",
+        "resize_proof_upload: grow by 10,240 bytes".into(),
+        fx.resize_case((first + 10_240) as u32, upload_of(&fx, first).account()),
+    );
+    let fx = upload_fx_at_255();
+    add_proof(
+        rows,
+        "resize_proof_upload",
+        "resize_proof_upload: last growth, to 48,660 bytes of proof".into(),
+        fx.resize_case(body as u32, upload_of(&fx, body - 10_240).account()),
+    );
+    let fx = upload_fx_at_255();
+    add_proof(
+        rows,
+        "resize_proof_upload",
+        "resize_proof_upload: cut from 48,660 to 100 bytes".into(),
+        fx.resize_case(100, upload_of(&fx, body).account()),
+    );
+    let fx = upload_fx_at_255();
+    add_proof(
+        rows,
+        "resize_proof_upload",
+        "resize_proof_upload: same length".into(),
+        fx.resize_case(5_000, upload_of(&fx, 5_000).account()),
+    );
+    // write_proof_upload: the largest chunk of a transaction (with the budget pair).
+    let chunk = up::pattern(up::max_chunk(false, true), 9);
+    let fx = UploadFx::new();
+    add_proof(
+        rows,
+        "write_proof_upload",
+        "write_proof_upload: 100 bytes into 10,240".into(),
+        fx.write_case(0, &up::pattern(100, 9), upload_of(&fx, first).account()),
+    );
+    let fx = UploadFx::new();
+    add_proof(
+        rows,
+        "write_proof_upload",
+        format!("write_proof_upload: {} bytes into 10,240", chunk.len()),
+        fx.write_case(0, &chunk, upload_of(&fx, first).account()),
+    );
+    let fx = UploadFx::new();
+    add_proof(
+        rows,
+        "write_proof_upload",
+        format!(
+            "write_proof_upload: {} bytes at the end of 48,660",
+            chunk.len()
+        ),
+        fx.write_case(
+            (body - chunk.len()) as u32,
+            &chunk,
+            upload_of(&fx, body).account(),
+        ),
+    );
+    // close_proof_upload
+    for (label, len) in [("empty", 0usize), ("48,660 bytes of proof", body)] {
+        let fx = UploadFx::new();
+        add_proof(
+            rows,
+            "close_proof_upload",
+            format!("close_proof_upload: {label}"),
+            fx.close_case(upload_of(&fx, len).account()),
+        );
+    }
+    // submit_uploaded_proof_sol
+    for size in [2u8, 3, 4] {
+        add_proof(
+            rows,
+            "submit_uploaded_proof_sol",
+            format!("submit_uploaded_proof_sol {}", size_label(size)),
+            submit_uploaded_sol_row(1, size),
+        );
+    }
+    for scheme in [2u16, 3] {
+        for size in [2u8, 3, 4] {
+            add_proof(
+                rows,
+                "submit_uploaded_proof_sol",
+                format!(
+                    "submit_uploaded_proof_sol {}, scheme {scheme}",
+                    size_label(size)
+                ),
+                submit_uploaded_sol_row(scheme, size),
+            );
+        }
+    }
+    for size in [2u8, 3] {
+        add_proof(
+            rows,
+            "submit_uploaded_proof_sol",
+            format!("submit_uploaded_proof_sol {}, scheme 4", size_label(size)),
+            submit_uploaded_sol_row(4, size),
+        );
+    }
+    add_proof(
+        rows,
+        "submit_uploaded_proof_sol",
+        "submit_uploaded_proof_sol 4x4, scheme 5".into(),
+        submit_uploaded_sol_row(5, 2),
+    );
+    // submit_uploaded_proof_token
+    for kind in ACCEPTED {
+        add_proof(
+            rows,
+            "submit_uploaded_proof_token",
+            format!("submit_uploaded_proof_token {} 4x4", kind_name(kind)),
+            submit_uploaded_token_row(kind, 1, 2),
+        );
+        add_proof(
+            rows,
+            "submit_uploaded_proof_token",
+            format!(
+                "submit_uploaded_proof_token {} 4x4, scheme 5",
+                kind_name(kind)
+            ),
+            submit_uploaded_token_row(kind, 5, 2),
+        );
+    }
+}
+
 fn add(rows: &mut Vec<Row>, group: &'static str, name: String, case: Case) {
     rows.push(Row {
         group,
@@ -1574,6 +1797,7 @@ fn main() {
     legacy_rows(&mut rows);
     new_rows(&mut rows);
     proof_rows(&mut rows);
+    upload_rows(&mut rows);
 
     // Group by instruction in the order of the spec; legacy rows first.
     let order = [
@@ -1590,6 +1814,11 @@ fn main() {
         "submit_proof_sol",
         "submit_proof_token",
         "close_winner_record",
+        "resize_proof_upload",
+        "write_proof_upload",
+        "close_proof_upload",
+        "submit_uploaded_proof_sol",
+        "submit_uploaded_proof_token",
     ];
     let mut keyed: Vec<(usize, Row)> = rows.into_iter().enumerate().collect();
     keyed.sort_by_key(|(i, r)| {

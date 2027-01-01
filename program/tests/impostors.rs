@@ -1,4 +1,4 @@
-//! Impostor tests: for every instruction (spec 5.3 and 15.10, discriminators 0 to 11),
+//! Impostor tests: for every instruction (spec 5.3 and 15.10, discriminators 0 to 16),
 //! each account is replaced in turn by an impostor and the instruction must
 //! refuse it.
 //!
@@ -43,6 +43,7 @@ use common::code::*;
 use common::proof::*;
 use common::token::codes::*;
 use common::token::*;
+use common::upload::*;
 use common::*;
 use solana_account::Account;
 use solana_address::Address;
@@ -676,6 +677,146 @@ fn build_close_winner_record(_: Option<MintKind>) -> Baseline {
     }
 }
 
+// Proof upload (spec 15.10) ---------------------------------------------------
+
+fn seeds_error() -> Expect {
+    Expect::Is(InstructionError::InvalidSeeds)
+}
+
+/// The upload of a solver, at its PDA, for an instruction that reads it.
+fn upload_slot(writable: bool) -> Slot {
+    Slot::new("proof upload", false, writable)
+        .owner(
+            Owner::Program,
+            Expect::Refused("this program: the account must exist and be owned by it"),
+        )
+        .address(seeds_error())
+}
+
+fn build_resize_proof_upload(_: Option<MintKind>) -> Baseline {
+    let fx = UploadFx::new();
+    let case = with_programs(fx.create_case(100));
+    Baseline {
+        case,
+        time: T_PROOF,
+        slots: vec![
+            // The solver pays the deposit through the System Program. The
+            // upload's address is made from the signer: another wallet in its
+            // place is another address.
+            Slot::new("solver", true, true)
+                .owner(
+                    Owner::System,
+                    Expect::Refused("System Program: refuses to debit an account it does not own"),
+                )
+                .substitute(seeds_error()),
+            // The bounty is used for its address only (15.10): another account
+            // in its place is another upload address.
+            Slot::new("bounty", false, false).substitute(seeds_error()),
+            Slot::new("proof upload", false, true)
+                .owner(
+                    Owner::Absent,
+                    Expect::Refused(
+                        "this program: an address in use by something that is not an upload",
+                    ),
+                )
+                .address(seeds_error()),
+            system_slot(),
+        ],
+    }
+}
+
+fn build_write_proof_upload(_: Option<MintKind>) -> Baseline {
+    let fx = UploadFx::new();
+    let case = with_programs(fx.write_case(10, &[1, 2, 3], fx.state(vec![0; 100]).account()));
+    Baseline {
+        case,
+        time: T_PROOF,
+        slots: vec![
+            // The solver only signs; the address comes from it.
+            Slot::new("solver", true, false).substitute(seeds_error()),
+            upload_slot(true),
+        ],
+    }
+}
+
+fn build_close_proof_upload(_: Option<MintKind>) -> Baseline {
+    let fx = UploadFx::new();
+    let case = with_programs(fx.close_case(fx.state(vec![0; 100]).account()));
+    Baseline {
+        case,
+        time: T_PROOF,
+        slots: vec![
+            // The deposit comes back by direct debit of the upload: the
+            // solver's owner is not constrained.
+            Slot::new("solver", true, true).substitute(seeds_error()),
+            upload_slot(true),
+        ],
+    }
+}
+
+fn build_submit_uploaded_proof_sol(_: Option<MintKind>) -> Baseline {
+    let fx = ProofFx::new(2);
+    let case = with_programs(fx.submit_uploaded_case(fx.upload(&fx.proof()).account()));
+    Baseline {
+        case,
+        time: T_PROOF,
+        slots: vec![
+            wallet_slot("solver", true, true).owner(
+                Owner::System,
+                Expect::Refused("System Program: refuses to debit an account it does not own"),
+            ),
+            bounty_slot(),
+            record_slot(),
+            // Read-only in 15.10: no not-writable impostor.
+            upload_slot(false),
+            system_slot(),
+        ],
+    }
+}
+
+fn build_submit_uploaded_proof_token(kind: Option<MintKind>) -> Baseline {
+    let kind = kind.expect("token row");
+    let fx = ProofTokFx::new(kind, 2);
+    let case = fx.submit_uploaded_case(2 * TOKEN_PRIZE, fx.upload(&fx.proof()).account());
+    Baseline {
+        case,
+        time: T_PROOF,
+        slots: vec![
+            wallet_slot("solver", true, true).owner(
+                Owner::System,
+                Expect::Refused("System Program: refuses to debit an account it does not own"),
+            ),
+            bounty_slot(),
+            record_slot(),
+            upload_slot(false),
+            Slot::new("mint", false, false)
+                .owner(
+                    Owner::Token,
+                    Expect::Refused(
+                        "this program or the token program: the mint is read for its decimals",
+                    ),
+                )
+                .address(is_custom(MINT_MISMATCH)),
+            Slot::new("vault", false, true)
+                .owner(
+                    Owner::Token,
+                    Expect::Refused("this program or the token program: not the vault's owner"),
+                )
+                .address(is_custom(VAULT_MISMATCH)),
+            Slot::new("solver token account", false, true)
+                .owner(
+                    Owner::Token,
+                    Expect::Refused("this program or the token program: not a token account"),
+                )
+                .authority(is_custom(DESTINATION_NOT_OWNED))
+                .mint(is_custom(TOKEN_MINT_MISMATCH))
+                .duplicate_of(5, is_custom(DUPLICATE_ACCOUNTS)),
+            token_program_slot(kind, false),
+            system_slot(),
+        ],
+    }
+}
+
 fn rows() -> Vec<Row> {
     vec![
         Row {
@@ -762,11 +903,46 @@ fn rows() -> Vec<Row> {
             build: build_close_winner_record,
             devnet: true,
         },
+        Row {
+            discriminator: 12,
+            name: "resize_proof_upload",
+            spec_accounts: 4,
+            build: build_resize_proof_upload,
+            devnet: true,
+        },
+        Row {
+            discriminator: 13,
+            name: "write_proof_upload",
+            spec_accounts: 2,
+            build: build_write_proof_upload,
+            devnet: true,
+        },
+        Row {
+            discriminator: 14,
+            name: "close_proof_upload",
+            spec_accounts: 2,
+            build: build_close_proof_upload,
+            devnet: true,
+        },
+        Row {
+            discriminator: 15,
+            name: "submit_uploaded_proof_sol",
+            spec_accounts: 5,
+            build: build_submit_uploaded_proof_sol,
+            devnet: true,
+        },
+        Row {
+            discriminator: 16,
+            name: "submit_uploaded_proof_token",
+            spec_accounts: 9,
+            build: build_submit_uploaded_proof_token,
+            devnet: true,
+        },
     ]
 }
 
 fn is_token_row(discriminator: u8) -> bool {
-    matches!(discriminator, 1 | 5 | 7 | 10)
+    matches!(discriminator, 1 | 5 | 7 | 10 | 16)
 }
 
 // ---------------------------------------------------------------------------
@@ -1056,6 +1232,31 @@ fn impostors_close_winner_record() {
     run_row(11);
 }
 
+#[test]
+fn impostors_resize_proof_upload() {
+    run_row(12);
+}
+
+#[test]
+fn impostors_write_proof_upload() {
+    run_row(13);
+}
+
+#[test]
+fn impostors_close_proof_upload() {
+    run_row(14);
+}
+
+#[test]
+fn impostors_submit_uploaded_proof_sol() {
+    run_row(15);
+}
+
+#[test]
+fn impostors_submit_uploaded_proof_token() {
+    run_row(16);
+}
+
 // ---------------------------------------------------------------------------
 // Guards: the table cannot fall behind the program or the spec
 // ---------------------------------------------------------------------------
@@ -1128,7 +1329,7 @@ fn every_row_matches_the_spec_account_list() {
 /// per account as "s", "w", "sw" or "").
 #[test]
 fn row_flags_are_the_specs() {
-    let spec: [(u8, &[&str]); 12] = [
+    let spec: [(u8, &[&str]); 17] = [
         (0, &["sw", "w", ""]),
         (1, &["sw", "w", "", "w", "w", "", "", ""]),
         (2, &["sw", "w", "w", ""]),
@@ -1141,6 +1342,11 @@ fn row_flags_are_the_specs() {
         (9, &["sw", "w", "w", ""]),
         (10, &["sw", "w", "w", "", "w", "w", "", ""]),
         (11, &["sw", "w", ""]),
+        (12, &["sw", "", "w", ""]),
+        (13, &["s", "w"]),
+        (14, &["sw", "w"]),
+        (15, &["sw", "w", "w", "", ""]),
+        (16, &["sw", "w", "w", "", "", "w", "w", "", ""]),
     ];
     for (discriminator, flags) in spec {
         let row = rows()

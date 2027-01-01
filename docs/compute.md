@@ -456,6 +456,99 @@ claim_token (SPL Token, first, solver signs) 2,489, close_bounty_sol 684, close_
 Token, refund, sweep and close) 5,006, close_submission 449. The worst case of every phase 1
 instruction is unchanged within 3 units.
 
+## The proof upload (spec 15.17)
+
+Measured 2027-01-01 with the same Mollusk bencher, on the build with `devnet-test-keys`
+(`target/deploy-devnet/sudoku_bounty.so`, 199,064 bytes, sha256 `29a06a93...`) that carries the STARK
+scheme and the five upload instructions. The default build (`target/deploy/sudoku_bounty.so`) is
+174,608 bytes (sha256 `498c629c...`). The compute limit of the runs is 1,400,000. The
+upload's address, searched by `resize_proof_upload`, and the winner record's address, searched by
+`submit_uploaded_*`, are at bump 255 in every row; `write_proof_upload` and `close_proof_upload`
+read the bump the account stores and search nothing. Rows are named as in
+`target/benches/proof/compute_units.md`. The proofs of schemes 1 to 4 are those of the earlier
+sections, and the STARK proof is a real 4x4 proof of about 47 KB, made by `sudoku-circuit-plonky3`.
+
+| Instruction | Case | Units |
+| --- | --- | ---: |
+| resize_proof_upload | create, 0 bytes of proof | 1,910 |
+| resize_proof_upload | create, 10,240 bytes in all | 1,911 |
+| resize_proof_upload | grow by 10,240 bytes | 2,025 |
+| resize_proof_upload | last growth, to 48,660 bytes of proof | 2,138 |
+| resize_proof_upload | cut from 48,660 to 100 bytes | 625 |
+| resize_proof_upload | same length | 613 |
+| write_proof_upload | 100 bytes into 10,240 | 373 |
+| write_proof_upload | 967 bytes into 10,240 | 373 |
+| write_proof_upload | 967 bytes at the end of 48,660 | 373 |
+| close_proof_upload | no proof | 374 |
+| close_proof_upload | 48,660 bytes of proof | 374 |
+
+The cost of a write and a close does not depend on the length. A creation costs about 1,300
+units more than a cut or a repeat of the same length: the address search at bump 255 and the
+account creation.
+
+| Instruction | 4x4 | 9x9 | 16x16 |
+| --- | ---: | ---: | ---: |
+| submit_uploaded_proof_sol, scheme 1 | 90,491 | 100,737 | 131,349 |
+| submit_uploaded_proof_sol, scheme 2 | 90,491 | 100,737 | 131,351 |
+| submit_uploaded_proof_sol, scheme 3 | 90,491 | 100,737 | 131,350 |
+| submit_uploaded_proof_sol, scheme 4 (PLONK) | 382,788 | 409,439 | none |
+| submit_uploaded_proof_sol, scheme 5 (STARK) | 508,802 | none | none |
+
+| Instruction | Scheme 1, 4x4 | Scheme 5, 4x4 |
+| --- | ---: | ---: |
+| submit_uploaded_proof_token, SPL Token | 92,100 | 510,411 |
+| submit_uploaded_proof_token, Token-2022 | 94,034 | 512,345 |
+| submit_uploaded_proof_token, Token-2022 with all extensions | 96,575 | 514,886 |
+
+The STARK rows depend on the proof, which is made with fresh randomness at each bench run: the same build gave 508,802 (above), 515,920 and 520,183 for SOL 4x4 in three runs, and every token row moved by the same amount. A limit for it needs that margin. A submit through an upload costs about 280 units more than the same submit with the proof in
+the instruction data (90,215 against 90,491 for SOL 4x4): the upload's address is derived and
+checked, and the proof is read from the account. A STARK submit leaves about 880,000 of the
+1,400,000 units of a transaction. The SDK sets the limit for it (spec 15.17).
+
+The STARK verifier alone, in the test program of spec 15.13 (`program/tests/stark_harness.rs`), takes
+491,995 to 519,443 units over 20 proofs. Its field multiplications are not checked for overflow (spec
+15.17). With the check, `submit_uploaded_proof_sol` ran out of the 1,400,000 units; in an
+experimental build without any overflow check it took 359,120.
+
+Every row of the earlier sections was measured again on the same build. Each is a few units
+above the figure of its section, because the program grew: on the default build 3 to 15 units
+(create_bounty_sol 4x4 5,005, reveal 16x16 41,898, claim_sol last of 32 1,190, claim_token
+last of 32 7,662 at the worst case, close_bounty_sol 687, close_submission 1,033), and on the
+devnet build 3 to 13 units for the creates and closes, 24 units for `submit_proof_sol` (4x4
+90,215, 9x9 100,461, 16x16 131,073; scheme 4, 4x4 382,512) and 57 for `submit_proof_token` (SPL
+Token 4x4 91,823; scheme 4 4x4 384,120). The worst cases of the summary table move by the
+same amounts (create_bounty_sol 27,485, create_bounty_token 53,564, commit 4,631, reveal 43,029,
+claim_token 7,662, close_bounty_sol 687, close_bounty_token 15,438). The tables above keep the
+figures of their dates. No test asserts a compute figure (the tests print them), so no pinned
+figure in a test changed.
+
+### The largest upload transactions
+
+Legacy transactions, as in "Serialized transaction size". Limit 1,232 bytes
+(`cargo test -p sudoku-bounty --test tx_size -- --nocapture`, lines `TXSIZE`).
+
+| Transaction | Accounts | Bytes | Margin |
+| --- | ---: | ---: | ---: |
+| resize_proof_upload, five in one transaction (to 48,660 bytes of proof), with the budget pair | 6 | 374 | 858 |
+| the same with a separate fee payer | 7 | 470 | 762 |
+| close_proof_upload | 4 | 256 | 976 |
+| submit_uploaded_proof_sol | 7 | 355 | 877 |
+| submit_uploaded_proof_token + create solver ATA (all three accepted kinds) | 12 | 529 | 703 |
+| the same with a separate fee payer | 13 | 625 | 607 |
+
+The longest chunk of one `write_proof_upload`, found by search against the serialized size:
+
+| Write transaction | Longest chunk |
+| --- | ---: |
+| the solver pays, no budget pair | 1,019 |
+| the solver pays, with the budget pair | 967 |
+| a separate fee payer, no budget pair | 923 |
+| a separate fee payer, with the budget pair | 871 |
+
+A chunk one byte longer does not fit, in each of the four. The largest proof, 48,660 bytes (an account of 48,728 with the header), takes
+51 writes of 967 bytes (or 56 of 871) and five resizes, which can share transactions with the
+writes.
+
 ## Not measured
 
 - Mints whose extension data is not zero: the rows use zero-filled values of the right

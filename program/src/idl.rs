@@ -304,6 +304,112 @@ pub enum SudokuBountyInstruction {
         desc = "The bounty stored in the record; must be closed or re-created"
     )]
     CloseWinnerRecord,
+
+    /// Opens the signer's proof upload for a bounty, or brings it nearer to the
+    /// length of the proof: one instruction adds at most 10,240 bytes, and cuts at
+    /// once. Repeat it until the account holds `68 + length` bytes.
+    #[account(
+        0,
+        writable,
+        signer,
+        name = "solver",
+        desc = "Owner of the upload; pays its rent"
+    )]
+    #[account(1, name = "bounty", desc = "The bounty the proof is for")]
+    #[account(
+        2,
+        writable,
+        name = "proof_upload",
+        desc = "Proof upload PDA for (bounty, solver)"
+    )]
+    #[account(3, name = "system_program", desc = "System Program")]
+    ResizeProofUpload { length: u32 },
+
+    /// Writes a part of a proof into the signer's upload.
+    #[account(0, signer, name = "solver", desc = "Owner of the upload")]
+    #[account(
+        1,
+        writable,
+        name = "proof_upload",
+        desc = "Proof upload PDA for (bounty, solver)"
+    )]
+    WriteProofUpload { offset: u32, chunk: Vec<u8> },
+
+    /// Closes the signer's proof upload and returns its rent, at any time.
+    #[account(
+        0,
+        writable,
+        signer,
+        name = "solver",
+        desc = "Owner of the upload; gets the rent back"
+    )]
+    #[account(
+        1,
+        writable,
+        name = "proof_upload",
+        desc = "Proof upload PDA for (bounty, solver); closed"
+    )]
+    CloseProofUpload,
+
+    /// `submit_proof_sol` with the proof in the signer's upload.
+    #[account(
+        0,
+        writable,
+        signer,
+        name = "solver",
+        desc = "The wallet the proof was made for; gets the prize and pays the record's rent"
+    )]
+    #[account(1, writable, name = "bounty", desc = "Bounty being solved")]
+    #[account(
+        2,
+        writable,
+        name = "winner_record",
+        desc = "Winner record PDA for (bounty, solver)"
+    )]
+    #[account(
+        3,
+        name = "proof_upload",
+        desc = "Proof upload PDA for (bounty, solver); holds the whole proof"
+    )]
+    #[account(4, name = "system_program", desc = "System Program")]
+    SubmitUploadedProofSol,
+
+    /// `submit_proof_token` with the proof in the signer's upload.
+    #[account(
+        0,
+        writable,
+        signer,
+        name = "solver",
+        desc = "The wallet the proof was made for; pays the record's rent"
+    )]
+    #[account(1, writable, name = "bounty", desc = "Bounty being solved")]
+    #[account(
+        2,
+        writable,
+        name = "winner_record",
+        desc = "Winner record PDA for (bounty, solver)"
+    )]
+    #[account(
+        3,
+        name = "proof_upload",
+        desc = "Proof upload PDA for (bounty, solver); holds the whole proof"
+    )]
+    #[account(4, name = "mint", desc = "Token mint of the prize")]
+    #[account(
+        5,
+        writable,
+        name = "vault",
+        desc = "Token account that holds the pool"
+    )]
+    #[account(
+        6,
+        writable,
+        name = "solver_token_account",
+        desc = "Destination owned by the solver"
+    )]
+    #[account(7, name = "token_program", desc = "SPL Token or Token-2022")]
+    #[account(8, name = "system_program", desc = "System Program")]
+    SubmitUploadedProofToken,
 }
 
 /// Account layout of spec 5.1: 536 bytes. `asset` is 0 SOL, 1 SPL Token,
@@ -367,6 +473,20 @@ pub struct WinnerRecord {
     #[idl_type("Pubkey")]
     pub solver: Address,
     pub bounty_created_slot: u64,
+}
+
+/// The header of a proof upload, spec 15.10: 68 bytes. The proof is the rest of the
+/// account.
+#[derive(ShankAccount)]
+pub struct ProofUpload {
+    pub discriminator: u8,
+    pub version: u8,
+    pub bump: u8,
+    pub reserved: u8,
+    #[idl_type("Pubkey")]
+    pub bounty: Address,
+    #[idl_type("Pubkey")]
+    pub solver: Address,
 }
 
 // Shank finds errors by the `Error` derive and the `#[error]` attribute of
@@ -456,4 +576,6 @@ pub enum SudokuBountyError {
     InvalidProof = 6038,
     #[error("A verifying key in this build does not fit its scheme and board size")]
     InvalidVerifyingKey = 6039,
+    #[error("The chunk would go past the end of the proof upload")]
+    UploadOutOfBounds = 6040,
 }

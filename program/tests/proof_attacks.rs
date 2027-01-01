@@ -403,8 +403,8 @@ fn attack_row_40_create_a_bounty_with_a_scheme_that_accepts_anything() {
     let creator = env.wallet(10 * SOL);
     let bounty = bounty_pda(&pk(&creator), 1).0;
     // Scheme 0 names none, and no other id is in the table.
-    // Ids 1 to 4 are the schemes of the devnet build; 5 is the next free one.
-    for scheme in [0u16, 5, 6, 0x0100, u16::MAX] {
+    // Ids 1 to 5 are the schemes of the devnet build; 6 is the next free one.
+    for scheme in [0u16, 6, 7, 0x0100, u16::MAX] {
         let args = CreateArgs {
             scheme,
             ..CreateArgs::proof(1)
@@ -645,10 +645,10 @@ fn shared_a_proof_for_a_bounty_that_is_not_in_proof_mode_fails() {
 fn shared_a_proof_for_a_bounty_whose_scheme_this_build_lacks_fails() {
     let mut w = ProofWorld::new(2, 1, 1);
     let bounty = w.bounty;
-    // The Bounty names a scheme the table does not have (ids 1 to 4 are the
+    // The Bounty names a scheme the table does not have (ids 1 to 5 are the
     // schemes of the devnet build).
     w.env.patch(&bounty, |a| {
-        a.data[10..12].copy_from_slice(&5u16.to_le_bytes())
+        a.data[10..12].copy_from_slice(&6u16.to_le_bytes())
     });
     w.env.send_err(
         &[w.submit_ix(0)],

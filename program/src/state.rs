@@ -5,26 +5,27 @@
 //! valid value. Multi-byte integers are stored little-endian as byte arrays.
 //! Account data is read in place: its length is checked, then it is cast.
 //!
-//! What enforces access to a Bounty, a Submission or a WinnerRecord account:
+//! What enforces access to a Bounty, a Submission, a WinnerRecord or a ProofUpload account:
 //!
 //! - The compiler. The typed views (`&Bounty`, `&mut Bounty`, and the same for
-//!   the other two) of an account come only from [`BountyAccount`],
-//!   [`SubmissionAccount`] and [`WinnerRecordAccount`], whose fields are private and whose constructors run
+//!   the others) of an account come only from [`BountyAccount`],
+//!   [`SubmissionAccount`], [`WinnerRecordAccount`] and [`ProofUploadAccount`], whose fields are private and whose constructors run
 //!   the account checks. `cast` and `cast_mut` are private to this module and
 //!   its handles. The `from_bytes` of each layout views plain
 //!   bytes, exists only for the host layout test, and is not compiled for the
 //!   SBF target. A Bounty is created only through a `NewBountyAddress`
 //!   and a WinnerRecord only through a `NewWinnerRecord`.
-//!   `Bounty::initialize`, `Submission::record_commit` and
-//!   `WinnerRecord::initialize` are private to this module and its handles;
+//!   `Bounty::initialize`, `Submission::record_commit`,
+//!   `WinnerRecord::initialize` and `ProofUpload::initialize` are private to this module and its handles;
 //!   their callers are `BountyAccount::create`,
-//!   `SubmissionAccount::create_or_overwrite` and
-//!   `WinnerRecordAccount::create_or_overwrite`.
+//!   `SubmissionAccount::create_or_overwrite`,
+//!   `WinnerRecordAccount::create_or_overwrite` and
+//!   `ProofUploadAccount::create_or_resize`.
 //! - Clippy (`program/clippy.toml`, run with `-D warnings`). The raw data
 //!   borrows of `AccountView` (`try_borrow`, `try_borrow_mut`, and the
 //!   unchecked and raw-pointer accessors) are refused except in the handles'
 //!   module and in `token::borrow_owned`. Its methods that change an account
-//!   (`set_lamports`, `assign`, `close`, `close_unchecked`) are refused except
+//!   (`set_lamports`, `assign`, `close`, `close_unchecked`, `resize`) are refused except
 //!   in the handles' module and in the statement of `settlement::move_lamports`
 //!   that credits a wallet. `AccountView::new_unchecked`, which builds a view
 //!   from a raw pointer, is refused everywhere.
@@ -53,7 +54,7 @@ use sudoku_core::board_side;
 
 use crate::{constants::MAX_WINNERS, error::SudokuBountyError};
 
-pub use account::{BountyAccount, SubmissionAccount, WinnerRecordAccount};
+pub use account::{BountyAccount, ProofUploadAccount, SubmissionAccount, WinnerRecordAccount};
 pub(crate) use account::{NewBountyAddress, NewWinnerRecord};
 
 /// `discriminator` of a Bounty.
@@ -62,6 +63,8 @@ pub const BOUNTY_DISCRIMINATOR: u8 = 1;
 pub const SUBMISSION_DISCRIMINATOR: u8 = 2;
 /// `discriminator` of a WinnerRecord.
 pub const WINNER_RECORD_DISCRIMINATOR: u8 = 3;
+/// `discriminator` of a ProofUpload.
+pub const PROOF_UPLOAD_DISCRIMINATOR: u8 = 4;
 /// `version` of every layout.
 pub const LAYOUT_VERSION: u8 = 1;
 /// First seed of a Bounty address: `["bounty", creator, id]`.
@@ -70,6 +73,8 @@ pub const BOUNTY_SEED: &[u8] = b"bounty";
 pub const SUBMISSION_SEED: &[u8] = b"submission";
 /// First seed of a WinnerRecord address: `["winner", bounty, solver]`.
 pub const WINNER_RECORD_SEED: &[u8] = b"winner";
+/// First seed of a ProofUpload address: `["proof", bounty, solver]`.
+pub const PROOF_UPLOAD_SEED: &[u8] = b"proof";
 /// Bytes reserved for the givens: a 16x16 board.
 pub const MAX_CELLS: usize = 256;
 
@@ -543,5 +548,76 @@ impl WinnerRecord {
         self.bounty = *bounty;
         self.solver = *solver;
         self.bounty_created_slot = bounty_created_slot.to_le_bytes();
+    }
+}
+
+/// The header of an account in which a solver collects a proof. The proof is
+/// every byte after it.
+#[repr(C)]
+pub struct ProofUpload {
+    discriminator: u8,
+    version: u8,
+    bump: u8,
+    /// Zero. Keeps the proof at a multiple of four bytes.
+    reserved: u8,
+    bounty: Address,
+    solver: Address,
+}
+
+// SAFETY: `ProofUpload` is `#[repr(C)]` and its fields are `u8` and `Address`
+// only. The assertions below confirm alignment 1 and the 68 bytes of spec 15.10,
+// the sum of the field sizes, so there is no padding.
+unsafe impl InPlace for ProofUpload {}
+
+const _: () = assert!(size_of::<ProofUpload>() == ProofUpload::LEN);
+const _: () = assert!(align_of::<ProofUpload>() == 1);
+
+impl ProofUpload {
+    /// Size of the header (spec 15.10). The account is as long as the header and
+    /// the proof.
+    pub const LEN: usize = 68;
+
+    /// Views the first bytes of an account as the header. Fails with
+    /// `InvalidAccountSize` unless they are exactly [`ProofUpload::LEN`] bytes. The
+    /// account type and version are not checked here. It exists only so that host
+    /// tests can check the layout, and is not compiled for the SBF target: program
+    /// code must go through [`ProofUploadAccount`].
+    #[cfg(not(target_os = "solana"))]
+    pub fn from_bytes(data: &[u8]) -> Result<&Self, ProgramError> {
+        cast(data)
+    }
+
+    pub fn discriminator(&self) -> u8 {
+        self.discriminator
+    }
+
+    pub fn version(&self) -> u8 {
+        self.version
+    }
+
+    pub fn bump(&self) -> u8 {
+        self.bump
+    }
+
+    pub fn reserved(&self) -> u8 {
+        self.reserved
+    }
+
+    pub fn bounty(&self) -> &Address {
+        &self.bounty
+    }
+
+    pub fn solver(&self) -> &Address {
+        &self.solver
+    }
+
+    /// Writes every field of a new upload's header.
+    fn initialize(&mut self, bump: u8, bounty: &Address, solver: &Address) {
+        self.discriminator = PROOF_UPLOAD_DISCRIMINATOR;
+        self.version = LAYOUT_VERSION;
+        self.bump = bump;
+        self.reserved = 0;
+        self.bounty = *bounty;
+        self.solver = *solver;
     }
 }

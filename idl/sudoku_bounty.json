@@ -654,6 +654,246 @@
         "type": "u8",
         "value": 11
       }
+    },
+    {
+      "name": "ResizeProofUpload",
+      "accounts": [
+        {
+          "name": "solver",
+          "isMut": true,
+          "isSigner": true,
+          "docs": [
+            "Owner of the upload; pays its rent"
+          ]
+        },
+        {
+          "name": "bounty",
+          "isMut": false,
+          "isSigner": false,
+          "docs": [
+            "The bounty the proof is for"
+          ]
+        },
+        {
+          "name": "proofUpload",
+          "isMut": true,
+          "isSigner": false,
+          "docs": [
+            "Proof upload PDA for (bounty, solver)"
+          ]
+        },
+        {
+          "name": "systemProgram",
+          "isMut": false,
+          "isSigner": false,
+          "docs": [
+            "System Program"
+          ]
+        }
+      ],
+      "args": [
+        {
+          "name": "length",
+          "type": "u32"
+        }
+      ],
+      "discriminant": {
+        "type": "u8",
+        "value": 12
+      }
+    },
+    {
+      "name": "WriteProofUpload",
+      "accounts": [
+        {
+          "name": "solver",
+          "isMut": false,
+          "isSigner": true,
+          "docs": [
+            "Owner of the upload"
+          ]
+        },
+        {
+          "name": "proofUpload",
+          "isMut": true,
+          "isSigner": false,
+          "docs": [
+            "Proof upload PDA for (bounty, solver)"
+          ]
+        }
+      ],
+      "args": [
+        {
+          "name": "offset",
+          "type": "u32"
+        },
+        {
+          "name": "chunk",
+          "type": "bytes"
+        }
+      ],
+      "discriminant": {
+        "type": "u8",
+        "value": 13
+      }
+    },
+    {
+      "name": "CloseProofUpload",
+      "accounts": [
+        {
+          "name": "solver",
+          "isMut": true,
+          "isSigner": true,
+          "docs": [
+            "Owner of the upload; gets the rent back"
+          ]
+        },
+        {
+          "name": "proofUpload",
+          "isMut": true,
+          "isSigner": false,
+          "docs": [
+            "Proof upload PDA for (bounty, solver); closed"
+          ]
+        }
+      ],
+      "args": [],
+      "discriminant": {
+        "type": "u8",
+        "value": 14
+      }
+    },
+    {
+      "name": "SubmitUploadedProofSol",
+      "accounts": [
+        {
+          "name": "solver",
+          "isMut": true,
+          "isSigner": true,
+          "docs": [
+            "The wallet the proof was made for; gets the prize and pays the record's rent"
+          ]
+        },
+        {
+          "name": "bounty",
+          "isMut": true,
+          "isSigner": false,
+          "docs": [
+            "Bounty being solved"
+          ]
+        },
+        {
+          "name": "winnerRecord",
+          "isMut": true,
+          "isSigner": false,
+          "docs": [
+            "Winner record PDA for (bounty, solver)"
+          ]
+        },
+        {
+          "name": "proofUpload",
+          "isMut": false,
+          "isSigner": false,
+          "docs": [
+            "Proof upload PDA for (bounty, solver); holds the whole proof"
+          ]
+        },
+        {
+          "name": "systemProgram",
+          "isMut": false,
+          "isSigner": false,
+          "docs": [
+            "System Program"
+          ]
+        }
+      ],
+      "args": [],
+      "discriminant": {
+        "type": "u8",
+        "value": 15
+      }
+    },
+    {
+      "name": "SubmitUploadedProofToken",
+      "accounts": [
+        {
+          "name": "solver",
+          "isMut": true,
+          "isSigner": true,
+          "docs": [
+            "The wallet the proof was made for; pays the record's rent"
+          ]
+        },
+        {
+          "name": "bounty",
+          "isMut": true,
+          "isSigner": false,
+          "docs": [
+            "Bounty being solved"
+          ]
+        },
+        {
+          "name": "winnerRecord",
+          "isMut": true,
+          "isSigner": false,
+          "docs": [
+            "Winner record PDA for (bounty, solver)"
+          ]
+        },
+        {
+          "name": "proofUpload",
+          "isMut": false,
+          "isSigner": false,
+          "docs": [
+            "Proof upload PDA for (bounty, solver); holds the whole proof"
+          ]
+        },
+        {
+          "name": "mint",
+          "isMut": false,
+          "isSigner": false,
+          "docs": [
+            "Token mint of the prize"
+          ]
+        },
+        {
+          "name": "vault",
+          "isMut": true,
+          "isSigner": false,
+          "docs": [
+            "Token account that holds the pool"
+          ]
+        },
+        {
+          "name": "solverTokenAccount",
+          "isMut": true,
+          "isSigner": false,
+          "docs": [
+            "Destination owned by the solver"
+          ]
+        },
+        {
+          "name": "tokenProgram",
+          "isMut": false,
+          "isSigner": false,
+          "docs": [
+            "SPL Token or Token-2022"
+          ]
+        },
+        {
+          "name": "systemProgram",
+          "isMut": false,
+          "isSigner": false,
+          "docs": [
+            "System Program"
+          ]
+        }
+      ],
+      "args": [],
+      "discriminant": {
+        "type": "u8",
+        "value": 16
+      }
     }
   ],
   "accounts": [
@@ -864,6 +1104,44 @@
           }
         ]
       }
+    },
+    {
+      "name": "ProofUpload",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "discriminator",
+            "type": "u8"
+          },
+          {
+            "name": "version",
+            "type": "u8"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "reserved",
+            "type": "u8"
+          },
+          {
+            "name": "bounty",
+            "type": "publicKey",
+            "attrs": [
+              "idl-type"
+            ]
+          },
+          {
+            "name": "solver",
+            "type": "publicKey",
+            "attrs": [
+              "idl-type"
+            ]
+          }
+        ]
+      }
     }
   ],
   "errors": [
@@ -1066,6 +1344,11 @@
       "code": 6039,
       "name": "InvalidVerifyingKey",
       "msg": "A verifying key in this build does not fit its scheme and board size"
+    },
+    {
+      "code": 6040,
+      "name": "UploadOutOfBounds",
+      "msg": "The chunk would go past the end of the proof upload"
     }
   ],
   "metadata": {

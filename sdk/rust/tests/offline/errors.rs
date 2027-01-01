@@ -67,14 +67,15 @@ fn every_code_of_the_program_maps_to_its_error() {
 
 #[test]
 fn the_whole_range_of_codes_maps_and_nothing_beyond_it() {
-    for code in 6000..=6039u32 {
+    for code in 6000..=6040u32 {
         let got = custom(code).program_error();
         assert!(got.is_some(), "code {code} is the program's");
         assert_eq!(got.unwrap() as u32, code);
     }
     assert_eq!(ProgramError::InvalidVault as u32, 6031);
     assert_eq!(ProgramError::InvalidVerifyingKey as u32, 6039);
-    for code in [0u32, 1, 5999, 6040, 7000, u32::MAX] {
+    assert_eq!(ProgramError::UploadOutOfBounds as u32, 6040);
+    for code in [0u32, 1, 5999, 6041, 7000, u32::MAX] {
         assert_eq!(custom(code).program_error(), None, "code {code}");
     }
 }

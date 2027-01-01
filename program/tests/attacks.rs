@@ -746,7 +746,7 @@ fn attack_row_19_creator_withdraws_early_or_takes_back_won_prizes() {
         );
     }
     // There is no cancel or any other instruction.
-    for d in [12u8, 13, 100, 255] {
+    for d in [17u8, 18, 100, 255] {
         let ix = Instruction {
             program_id: program_id(),
             accounts: vec![],
