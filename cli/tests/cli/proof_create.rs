@@ -336,7 +336,7 @@ fn a_scheme_that_is_no_number_of_two_bytes_is_wrong_usage() {
 #[test]
 fn a_scheme_the_cli_does_not_know_is_wrong_usage_before_the_chain_is_read() {
     let fx = Fx::devnet();
-    for scheme in ["0", "5", "6", "255", "65002", "65003", "65535"] {
+    for scheme in ["0", "6", "7", "255", "65002", "65003", "65535"] {
         usage(
             &fx,
             &["--scheme", scheme, "--expires-in", "2h"],

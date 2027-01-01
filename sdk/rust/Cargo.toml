@@ -10,6 +10,9 @@ litesvm = ["dep:litesvm"]
 # `sudoku_bounty_sdk::ArkworksGroth16`: the native prover of scheme 1, with its proving keys
 # compiled in (spec 7.5 "Provers"). Off by default: the keys add about 7 MB to a binary.
 arkworks = ["dep:sudoku-circuit-arkworks"]
+# `sudoku_bounty_sdk::Plonky3Stark`: the native prover of scheme 5 (spec 15.17). Off by default:
+# it brings Plonky3's crates.
+plonky3 = ["dep:sudoku-circuit-plonky3"]
 
 # Exact pins, the versions the workspace already resolves to, except `ureq` (spec 4.2).
 [dependencies]
@@ -40,11 +43,13 @@ solana-transaction-error = { version = "=3.4.0", features = ["serde"] }
 litesvm = { workspace = true, optional = true }
 # The circuit and prover of scheme 1, a crate of this workspace (spec 15.12).
 sudoku-circuit-arkworks = { path = "../../circuits/arkworks", optional = true }
+# The constraints, prover and proof converter of scheme 5, a crate of this workspace (spec 15.17).
+sudoku-circuit-plonky3 = { path = "../../circuits/plonky3", optional = true }
 
 [dev-dependencies]
-# Turns the `litesvm` and `arkworks` features on for the tests of this crate (the proof-mode tests
-# use the real prover of scheme 1).
-sudoku-bounty-sdk = { path = ".", features = ["litesvm", "arkworks"] }
+# Turns the `litesvm`, `arkworks` and `plonky3` features on for the tests of this crate (the
+# proof-mode tests use the real provers of schemes 1 and 5).
+sudoku-bounty-sdk = { path = ".", features = ["litesvm", "arkworks", "plonky3"] }
 litesvm.workspace = true
 solana-account = "=4.7.0"
 solana-address = { version = "=2.8.0", features = ["atomic"] }

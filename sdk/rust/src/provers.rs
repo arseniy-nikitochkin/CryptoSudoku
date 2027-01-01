@@ -1,7 +1,7 @@
 //! Proof schemes and provers (spec 7.5 "Provers", 15.2). The table holds the schemes this SDK
 //! knows. A prover is registered by the caller with
 //! [`ClientBuilder::prover`](crate::ClientBuilder::prover); the native prover of scheme 1 is behind
-//! the crate feature `arkworks`.
+//! the crate feature `arkworks`, that of scheme 5 behind `plonky3`.
 
 use std::fmt;
 
@@ -23,6 +23,9 @@ pub struct ProofScheme {
     /// kept its secrets and forge proofs, so a bounty that accepts the scheme is not safe for real
     /// funds.
     pub one_party_setup: bool,
+    /// Whether its proof is too large for one transaction (spec 7.5 "Proofs that are uploaded"):
+    /// `solve` then writes it to an upload account first, in about 50 transactions.
+    pub uploaded: bool,
 }
 
 impl ProofScheme {
@@ -32,6 +35,9 @@ impl ProofScheme {
     }
 }
 
+/// The id of the STARK scheme (spec 15.17).
+pub(crate) const STARK_SCHEME: u16 = 5;
+
 /// The schemes this SDK knows. Whether the deployed program accepts one is the program's answer.
 pub const PROOF_SCHEMES: &[ProofScheme] = &[
     ProofScheme {
@@ -39,31 +45,42 @@ pub const PROOF_SCHEMES: &[ProofScheme] = &[
         name: "Groth16 over BLS12-381, arkworks",
         box_sides: &[2, 3, 4],
         one_party_setup: true,
+        uploaded: false,
     },
     ProofScheme {
         id: 2,
         name: "Groth16 over BLS12-381, gnark",
         box_sides: &[2, 3, 4],
         one_party_setup: true,
+        uploaded: false,
     },
     ProofScheme {
         id: 3,
         name: "Groth16 over BLS12-381, Circom",
         box_sides: &[2, 3, 4],
         one_party_setup: true,
+        uploaded: false,
     },
     ProofScheme {
         id: 4,
         name: "PLONK over BLS12-381, gnark",
         box_sides: &[2, 3],
         one_party_setup: false,
+        uploaded: false,
+    },
+    ProofScheme {
+        id: STARK_SCHEME,
+        name: "STARK with hashes only, Plonky3",
+        box_sides: &[2],
+        one_party_setup: false,
+        uploaded: true,
     },
 ];
 
-/// The schemes this SDK has a prover for, behind a crate feature: scheme 1 with `ArkworksGroth16`.
-/// Any other scheme of the table can only be proved in a browser or with the TypeScript SDK (spec
-/// 15.2, "Rust SDK"; 15.14 to 15.16).
-const NATIVE_PROVERS: &[u16] = &[1];
+/// The schemes this SDK has a prover for, behind a crate feature: scheme 1 with `ArkworksGroth16`
+/// and scheme 5 with `Plonky3Stark`. Any other scheme of the table can only be proved in a browser
+/// or with the TypeScript SDK (spec 15.2, "Rust SDK"; 15.14 to 15.16).
+const NATIVE_PROVERS: &[u16] = &[1, STARK_SCHEME];
 
 /// Whether this SDK has a prover for the scheme.
 pub(crate) fn has_native_prover(id: u16) -> bool {

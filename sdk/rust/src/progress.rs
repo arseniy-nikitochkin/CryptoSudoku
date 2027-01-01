@@ -34,6 +34,12 @@ pub enum TransactionLabel {
     SubmitProof,
     /// Closes a winner record whose bounty is gone.
     CloseWinnerRecord,
+    /// Brings a proof upload to the size of the proof, creating it when there is none.
+    OpenProofUpload,
+    /// Writes one part of a proof to its upload.
+    WriteProofUpload,
+    /// Closes a proof upload that won nothing.
+    CloseProofUpload,
 }
 
 /// An action of the client.
@@ -168,6 +174,14 @@ pub enum Progress {
         duration: Duration,
         /// The proof's size in bytes.
         proof_len: usize,
+    },
+    /// How much of the proof its upload holds, by a read of the upload: before each round of
+    /// writing, and when all of it is there.
+    Uploaded {
+        /// Parts that are written.
+        written: u32,
+        /// Parts of the proof, one transaction each.
+        parts: u32,
     },
     /// The last report of an action. Only a `Reached` at finalized commitment can follow, from the
     /// [`Finalization`](crate::Finalization) handle.

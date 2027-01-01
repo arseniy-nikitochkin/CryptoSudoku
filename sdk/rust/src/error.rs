@@ -76,22 +76,24 @@ pub enum Error {
     /// The mint cannot be used for a bounty, or is not one (`docs/spec.md` 5.6). Nothing was sent.
     #[error(transparent)]
     UnsupportedMint(Box<UnsupportedMint>),
-    /// A token account is missing or would make the transfer fail. Nothing was sent.
+    /// A token account is missing or would make the transfer fail. Nothing was sent,
+    /// except what an uploaded proof had written before.
     #[error(transparent)]
     TokenAccount(Box<TokenAccountError>),
     /// The client has no wallet, and the action needs one. A separate fee payer does not stand in
     /// for it.
     #[error("this action needs a wallet, and the client has none")]
     WalletRequired,
-    /// The wallet or the fee payer refused, or its signature does not fit the message. Nothing
-    /// was sent.
+    /// The wallet or the fee payer refused, or its signature does not fit the message. What it
+    /// was asked to sign was not sent. Earlier transactions of a proof's upload can have landed.
     #[error("not signed: {0}")]
     SigningFailed(String),
-    /// An account is missing or is not what the program writes. Nothing was sent.
+    /// An account is missing or is not what the program writes. Nothing was sent, except
+    /// what an uploaded proof had written before.
     #[error(transparent)]
     InvalidAccount(Box<InvalidAccount>),
     /// The chain's clock does not allow the action now. Nothing was sent, or nothing
-    /// that was sent landed.
+    /// that was sent landed, except what an uploaded proof had written before.
     #[error(transparent)]
     WrongPhase(Box<WrongPhase>),
     /// A bounty with this `id` exists already: nothing was sent, so a repeated create cannot fund a
@@ -102,6 +104,15 @@ pub enum Error {
     /// now. Nothing was sent. Wait for it, then call again.
     #[error("a commit of {solver} on {bounty} is still pending")]
     CommitPending {
+        /// The bounty.
+        bounty: Address,
+        /// The solver.
+        solver: Address,
+    },
+    /// Another `solve` of this client (or of a clone) is using this wallet's proof upload for the
+    /// bounty right now. Nothing was sent. Wait for it, then call again.
+    #[error("a solve of {solver} on {bounty} is using its proof upload")]
+    UploadInUse {
         /// The bounty.
         bounty: Address,
         /// The solver.
@@ -361,6 +372,13 @@ pub enum StateReason {
     BountyFull,
     /// Proof mode: the wallet has won this bounty instance already.
     AlreadyWon,
+    /// Another client of the same wallet closed or resized the proof upload while `solve` wrote it.
+    UploadChanged,
+    /// A part of the proof was not written within the signatures allowed to it.
+    UploadIncomplete,
+    /// The scheme's proof is uploaded in many transactions, so there is no instruction form of
+    /// `solve` for it.
+    UploadRequired,
 }
 
 /// Why a prover failed ([`Error::Prover`]).
@@ -535,6 +553,18 @@ impl TransactionFailure {
             }
             _ => None,
         }
+    }
+
+    /// An account that belongs to another program than the one called expects. For a submission from
+    /// an upload this is what an upload that was closed meanwhile looks like.
+    pub(crate) fn is_wrong_owner(&self) -> bool {
+        matches!(
+            self.error,
+            Some(TransactionError::InstructionError(
+                _,
+                InstructionError::InvalidAccountOwner
+            ))
+        ) || self.names("InvalidAccountOwner")
     }
 
     /// Whether the text of an error this SDK does not know names `name`.

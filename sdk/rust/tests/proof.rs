@@ -26,3 +26,11 @@ mod refusals;
 mod solve;
 #[path = "proof/support.rs"]
 mod support;
+#[path = "proof/upload_landing.rs"]
+mod upload_landing;
+#[path = "proof/upload_states.rs"]
+mod upload_states;
+#[path = "proof/upload_support.rs"]
+mod upload_support;
+#[path = "proof/upload_wins.rs"]
+mod upload_wins;

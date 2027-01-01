@@ -15,6 +15,7 @@ mod output;
 mod proof_create;
 mod proof_e2e;
 mod proof_solve;
+mod proof_stark;
 mod secrets;
 mod singles;
 mod store;

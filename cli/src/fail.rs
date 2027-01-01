@@ -104,7 +104,9 @@ pub fn from_sdk(error: &Error, endpoint: &Endpoint) -> Fail {
         Error::Network { .. } => failed(endpoint.scrub_line(&error.to_string())),
         Error::TransactionFailed(failure) => {
             let stage = match failure.stage {
-                FailureStage::Simulation => "the simulation failed, nothing was sent to the chain",
+                FailureStage::Simulation => {
+                    "this transaction failed its simulation and was not sent to the chain"
+                }
                 FailureStage::Execution => "the transaction landed with an error and paid its fee",
                 FailureStage::Expiry => "no version of the transaction landed",
             };
