@@ -52,6 +52,8 @@ export interface SdkContext {
   readonly pendingCommits: Set<string>;
   /** The slot of the latest commit this client saw land, by `bounty/solver` (spec 7.2 "Old answers"). */
   readonly landedCommits: Map<string, bigint>;
+  /** `bounty/solver` keys of the proof uploads that a `solve` of this client is using (spec 7.5). */
+  readonly uploading: Set<string>;
   /** Milliseconds a failed read is repeated for (spec 7.2 "Failed reads"). */
   readonly readTimeoutMs: number;
   /** The slots the running call has seen; set by `scope`. */

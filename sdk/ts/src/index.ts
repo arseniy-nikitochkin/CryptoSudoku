@@ -12,6 +12,7 @@ export type {
   AssetKind,
   BountyAccount,
   BountyMode,
+  ProofUploadAccount,
   SubmissionAccount,
   WinnerRecordAccount,
 } from "./accounts.ts";

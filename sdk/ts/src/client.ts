@@ -17,7 +17,7 @@ import {
 } from "@solana/kit";
 import { rpcConnection } from "@solana/kit-plugin-rpc";
 import { SUDOKU_BOUNTY_PROGRAM_ADDRESS } from "@sudoku-bounty/client";
-import { requireMode } from "./accounts.ts";
+import { type ProofUploadAccount, requireMode } from "./accounts.ts";
 import {
   type ActionResult,
   buildRecover,
@@ -31,6 +31,7 @@ import {
   closeBounty,
   commit,
   createBounty,
+  isUploaded,
   type RecoverRentResult,
   type RevealInput,
   type RevealResult,
@@ -82,6 +83,7 @@ import {
   type GetStatusOptions,
   getStatus,
   listBounties,
+  listProofUploads,
   listSubmissions,
   listWinnerRecords,
   type ProofBountyStatus,
@@ -167,14 +169,17 @@ export interface SudokuBountyInstructions {
   claim(input: ClaimInput): Promise<Built>;
   /** `close_bounty_*`. */
   closeBounty(input: { bounty: Address }): Promise<Built>;
-  /** `close_submission`, or `close_winner_record`, by the checks of `recoverRent`; `closes` says which. */
-  recoverRent(input: {
-    bounty: Address;
-  }): Promise<Built & { closes: "submission" | "winner-record" }>;
+  /**
+   * `close_proof_upload`, `close_submission` or `close_winner_record`, by the checks of
+   * `recoverRent`; `closes` says which.
+   */
+  recoverRent(input: { bounty: Address }): Promise<Built & { closes: RecoverRentResult["closed"] }>;
   /**
    * By the bounty's mode: in commit-reveal `commit` for the solution, without the guards of
    * `commit`; in proof mode the checks of `solve`, the proof from the registered prover (the
-   * signal ends it), and `submit_proof_*` with the solver's token account created when missing.
+   * signal ends it), and `submit_proof_*` with the solver's token account created when missing. A
+   * scheme whose proof is uploaded is refused before proving (`InvalidStateError`
+   * "upload-required"): use the client's `solve`.
    */
   solve(
     input: { bounty: Address; solution: Uint8Array },
@@ -221,6 +226,11 @@ export interface SudokuBountyApi {
     input: { bounty: Address } | { solver: Address },
     options?: ReadCallOptions,
   ): Promise<WinnerRecordListing[]>;
+  /** The proof uploads of a solver, whose rent `recoverRent` returns. */
+  listProofUploads(
+    input: { solver: Address },
+    options?: ReadCallOptions,
+  ): Promise<ProofUploadAccount[]>;
   describeAsset(mint: Address, options?: ReadCallOptions): Promise<AssetDescription>;
   /**
    * Deletes stored solutions that spec 8 allows deleting, judged on one finalized read of the
@@ -285,6 +295,7 @@ function createContext(client: object, config: SudokuBountyConfig): SdkContext {
     },
     pendingCommits: new Set(),
     landedCommits: new Map(),
+    uploading: new Set(),
     readTimeoutMs: config.readTimeoutMs ?? DEFAULT_READ_TIMEOUT_MS,
     nextTxId: () => `tx-${++counter}`,
   };
@@ -390,6 +401,13 @@ function buildInstructionApi(root: SdkContext): SudokuBountyInstructions {
         const built = await buildCommit(ctx, bounty, identity, commitment);
         return { ...built, mode: "commit-reveal", commitment };
       }
+      if (isUploaded(bounty.scheme)) {
+        throw new InvalidStateError(
+          "upload-required",
+          "The proof of this bounty's scheme does not fit one transaction. Use the client's solve, which uploads it first.",
+          null,
+        );
+      }
       const prover = await solveChecks(ctx, read, input.solution, payer, identity.address);
       const { proof, provingMs } = await runProver(
         prover,
@@ -432,6 +450,8 @@ export function createApi(ctx: SdkContext): SudokuBountyApi {
     listSubmissions: (input, options) => listSubmissions(ctx, input, "confirmed", options?.signal),
     listWinnerRecords: (input, options) =>
       listWinnerRecords(ctx, input, "confirmed", options?.signal),
+    listProofUploads: (input, options) =>
+      listProofUploads(ctx, input, "confirmed", options?.signal),
     describeAsset: (mint, options) => describeAsset(ctx, mint, "confirmed", options?.signal),
     pruneSolutions: (filter, options) => pruneSolutions(ctx, filter, options),
     instructions: buildInstructionApi(ctx),

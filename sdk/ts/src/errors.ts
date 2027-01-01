@@ -143,6 +143,7 @@ export const PROGRAM_ERROR_NAMES: Readonly<Record<number, string>> = {
   6037: "InvalidProofPoint",
   6038: "InvalidProof",
   6039: "InvalidVerifyingKey",
+  6040: "UploadOutOfBounds",
 };
 
 /** The program error name for a custom code, or null when the code is not the program's. */
@@ -172,6 +173,7 @@ export type ErrorKind =
   | "solution-not-found"
   | "solution-mismatch"
   | "invalid-state"
+  | "upload-in-use"
   | "prover-required"
   | "prover"
   | "transaction-failed"
@@ -503,13 +505,33 @@ export class InvalidStateError extends SudokuBountyError {
     | "not-creator"
     | "not-recoverable"
     | "bounty-full"
-    | "already-won";
+    | "already-won"
+    /** Another client of this wallet closed or resized the proof upload while `solve` wrote it. */
+    | "upload-changed"
+    /** A part of the proof was not written within the signatures allowed to it. */
+    | "upload-incomplete"
+    /** The scheme's proof is uploaded in many transactions: there is no instruction-level `solve`. */
+    | "upload-required";
   /** The program error this would raise, by name, when there is one. */
   readonly programError: string | null;
   constructor(reason: InvalidStateError["reason"], message: string, programError: string | null) {
     super("invalid-state", message);
     this.reason = reason;
     this.programError = programError;
+  }
+}
+
+/**
+ * Another `solve` of this client is using this wallet's proof upload for the bounty right now (spec
+ * 7.5 "Proofs that are uploaded"). Nothing was sent. Wait for it, then call again.
+ */
+export class UploadInUseError extends SudokuBountyError {
+  readonly bounty: Address;
+  readonly solver: Address;
+  constructor(bounty: Address, solver: Address) {
+    super("upload-in-use", `A solve of ${solver} on ${bounty} is using its proof upload.`);
+    this.bounty = bounty;
+    this.solver = solver;
   }
 }
 
